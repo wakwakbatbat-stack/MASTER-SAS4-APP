@@ -7,6 +7,8 @@ import '../services/update_service.dart';
 import '../widgets/fault_banner.dart';
 import 'account_tab.dart';
 import 'dashboard_tab.dart';
+import 'packages_tab.dart';
+import 'usage_tab.dart';
 import 'records_tab.dart';
 import 'tickets_tab.dart';
 
@@ -32,16 +34,21 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  static const _titles = [AppConfig.appName, 'السجلات', 'الدعم الفني', 'حسابي'];
+  static const _titles = [AppConfig.appName, 'الاستهلاك', 'الباقات', 'السجلات', 'حسابي'];
 
   static const _tabs = [
     (Icons.home_outlined, Icons.home_rounded, 'الرئيسية'),
+    (Icons.bar_chart_outlined, Icons.bar_chart, 'الاستهلاك'),
+    (Icons.shopping_bag_outlined, Icons.shopping_bag, 'الباقات'),
     (Icons.receipt_long_outlined, Icons.receipt_long, 'السجلات'),
-    (Icons.support_agent_outlined, Icons.support_agent, 'الدعم'),
     (Icons.person_outline, Icons.person, 'حسابي'),
   ];
 
   void _go(int i) => setState(() => _index = i);
+
+  void _openSupport() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => Scaffold(appBar: AppBar(title: const Text('الدعم الفني')), body: const TicketsTab()),
+      ));
 
   @override
   Widget build(BuildContext context) {
@@ -56,9 +63,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: IndexedStack(
               index: _index,
               children: [
-                DashboardTab(onOpenSupport: () => _go(2), onOpenRecords: () => _go(1)),
+                DashboardTab(onOpenSupport: _openSupport, onOpenRecords: () => _go(3)),
+                const UsageTab(),
+                const PackagesTab(),
                 const RecordsTab(),
-                const TicketsTab(),
                 const AccountTab(),
               ],
             ),
@@ -69,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
         top: false,
         child: Container(
           margin: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
           decoration: BoxDecoration(
             color: AppConfig.surface,
             borderRadius: BorderRadius.circular(24),
@@ -100,8 +108,8 @@ class _HomeScreenState extends State<HomeScreen> {
             AnimatedContainer(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOut,
-              width: 50,
-              height: 46,
+              width: 46,
+              height: 42,
               decoration: BoxDecoration(
                 color: selected ? AppConfig.primary : AppConfig.surface2,
                 borderRadius: BorderRadius.circular(15),
@@ -114,8 +122,11 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 6),
             Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.fade,
+              softWrap: false,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
                 color: selected ? AppConfig.accent : AppConfig.textMuted,
               ),

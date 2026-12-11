@@ -63,4 +63,7 @@ class Endpoints {
   static const String invoices = 'index/invoice';
   static const String journal = 'index/journal';
   static const String tickets = 'ticket';
+  static const String packages = 'packages';
+  static const String changeService = 'service';
+  static const String extend = 'user/extend';
 }

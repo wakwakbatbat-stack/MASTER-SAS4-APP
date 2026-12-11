@@ -95,3 +95,42 @@ Map<String, String> flatScalars(Map<String, dynamic> m, [String prefix = '']) {
   });
   return out;
 }
+
+
+/// حالة الاشتراك ككلمة واحدة (SAS ساعات بيرجّعها Map زي {status: true, traffic: true, ...})
+String? statusLabel(dynamic s) {
+  if (s == null) return null;
+  bool off(dynamic v) => v == false || v == 0 || '$v' == 'false' || '$v' == '0';
+  if (s is Map) {
+    if (off(s['status'])) return 'موقوف';
+    if (off(s['expiration'])) return 'منتهي';
+    if (off(s['traffic'])) return 'الرصيد خلص';
+    if (off(s['uptime'])) return 'الوقت خلص';
+    return 'نشط';
+  }
+  if (s is bool) return s ? 'نشط' : 'موقوف';
+  final t = '$s'.trim();
+  if (t.isEmpty || t.length > 20 || t.startsWith('{')) return null;
+  return t;
+}
+
+/// تقرير الاستهلاك: (تنزيل، رفع). التنزيل غالبًا الأكبر، فبنحدده بالمجموع
+(List<double>, List<double>, List<String>?) parseTraffic(dynamic res) {
+  final body = res is Map && res['data'] != null ? res['data'] : res;
+  List<double> toD(dynamic l) =>
+      l is List ? l.map((e) => (asNum(e is Map ? pick(e, ['value', 'total', 'bytes']) : e) ?? 0).toDouble()).toList() : <double>[];
+  List<double> a = [], b = [];
+  List<String>? labels;
+  if (body is Map && (body['rx'] is List || body['tx'] is List)) {
+    a = toD(body['tx']);
+    b = toD(body['rx']);
+    if (body['labels'] is List) labels = (body['labels'] as List).map((e) => '$e').toList();
+  } else if (body is List) {
+    a = body.map((e) => (asNum(pick(e, ['download', 'tx', 'acctoutputoctets'])) ?? 0).toDouble()).toList();
+    b = body.map((e) => (asNum(pick(e, ['upload', 'rx', 'acctinputoctets'])) ?? 0).toDouble()).toList();
+    final l = body.map((e) => pick(e, ['day', 'month', 'year', 'date', 'label'])).toList();
+    if (l.every((x) => x != null)) labels = l.map((e) => '$e').toList();
+  }
+  final sa = a.fold<double>(0, (x, y) => x + y), sb = b.fold<double>(0, (x, y) => x + y);
+  return sa >= sb ? (a, b, labels) : (b, a, labels);
+}

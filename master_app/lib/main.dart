@@ -41,6 +41,7 @@ class MasterApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
+        visualDensity: VisualDensity.compact,
         colorScheme: scheme,
         brightness: Brightness.dark,
         scaffoldBackgroundColor: AppConfig.background,
@@ -66,7 +67,14 @@ class MasterApp extends StatelessWidget {
           ),
         ),
       ),
-      builder: (context, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
+      // التصميم يتظبط على شاشة الموبايل: حجم الخط ميكبرش مع إعدادات "الخط الكبير" لدرجة تبوّظ الشكل
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 0.85, maxScaleFactor: 1.0)),
+          child: Directionality(textDirection: TextDirection.rtl, child: child!),
+        );
+      },
       home: loggedIn ? const HomeScreen() : const LoginScreen(),
     );
   }

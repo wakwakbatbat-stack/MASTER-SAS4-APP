@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'tickets_tab.dart';
+
 import '../api/sas_api.dart';
 import '../config.dart';
 import '../main.dart' show goToLogin;
@@ -71,6 +73,12 @@ class _AccountTabState extends State<AccountTab> {
               final changed = await Navigator.of(context)
                   .push<bool>(MaterialPageRoute(builder: (_) => EditProfileScreen(user: u)));
               if (changed == true) _load();
+            }),
+            const Divider(height: 1),
+            _tile(Icons.support_agent, 'الدعم الفني', () {
+              Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => Scaffold(appBar: AppBar(title: const Text('الدعم الفني')), body: const TicketsTab()),
+              ));
             }),
             const Divider(height: 1),
             _tile(Icons.lock_reset, 'تغيير كلمة المرور', () {

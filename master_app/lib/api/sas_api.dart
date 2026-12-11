@@ -14,7 +14,10 @@ class SasException implements Exception {
   /// true لو المشكلة في الوصول للسيرفر نفسه (مش رفض من السيرفر).
   final bool network;
 
-  SasException(this.message, {this.unauthorized = false, this.network = false});
+  /// كود HTTP لو السيرفر رد بخطأ (404 = المسار مش موجود)
+  final int? code;
+
+  SasException(this.message, {this.unauthorized = false, this.network = false, this.code});
 
   @override
   String toString() => message;
@@ -125,7 +128,7 @@ class SasApi {
     }
 
     if (res.statusCode >= 400) {
-      throw SasException(translateMessage(body) ?? 'خطأ من السيرفر (${res.statusCode})');
+      throw SasException(translateMessage(body) ?? 'خطأ من السيرفر (${res.statusCode})', code: res.statusCode);
     }
     if (body is Map) {
       final s = body['status'];

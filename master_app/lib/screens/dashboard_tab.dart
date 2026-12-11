@@ -124,7 +124,7 @@ class _DashboardTabState extends State<DashboardTab> {
     final first = '${pick(d, ['firstname', 'first_name']) ?? ''}'.trim();
     final username = pick(d, ['username', 'user.username'])?.toString() ?? '';
     final package = pick(d, ['profile_name', 'profile.name', 'service.name', 'package_name', 'package'])?.toString() ?? '-';
-    final status = pick(d, ['subscription_status', 'status_name', 'status_text'])?.toString();
+    final status = statusLabel(pick(d, ['subscription_status', 'status_name', 'status_text']));
     final expiration = pick(d, ['expiration', 'expires', 'expiryDate', 'expiration_date']);
     final remainingDays = asNum(pick(d, ['remaining_days', 'days_remaining']));
     final remainingTraffic = pick(d, ['remaining_traffic', 'remaining_rxtx', 'remaining_download']);
@@ -168,14 +168,21 @@ class _DashboardTabState extends State<DashboardTab> {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     const Text('الباقة الحالية', style: TextStyle(color: Color(0xFFE0E7FF), fontSize: 12)),
-                    Text(package, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800)),
+                    Text(package,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
                   ]),
                 ),
                 if (status != null)
                   Container(
+                    constraints: const BoxConstraints(maxWidth: 130),
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                     decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
-                    child: Text(status, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                    child: Text(status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
               ]),
               const SizedBox(height: 18),
@@ -238,9 +245,9 @@ class _DashboardTabState extends State<DashboardTab> {
               Expanded(child: actions[i]),
             ],
           ]),
-          if (TopupApi.enabled) ...[
+          ...[
             const SizedBox(height: 16),
-            // ---------- الباقات الإضافية
+            // ---------- الباقات الإضافية (تمديد من SAS)
             InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () async {
