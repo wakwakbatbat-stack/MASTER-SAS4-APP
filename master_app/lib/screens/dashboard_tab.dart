@@ -136,7 +136,7 @@ class _DashboardTabState extends State<DashboardTab> {
 
     final actions = <Widget>[
       _action(Icons.autorenew, 'تجديد الباقة', _activate),
-      if (TopupApi.enabled) _action(Icons.swap_horiz, 'شحن بالتحويل', _openTopup),
+      if (TopupApi.enabled) _action(Icons.swap_horiz, 'تحويل كاش\nأو إنستاباي', _openTopup, iconWidget: const CashInstaIcon()),
       _action(Icons.chat_bubble_outline, 'الدعم', widget.onOpenSupport ?? () {}),
     ];
 
@@ -231,7 +231,7 @@ class _DashboardTabState extends State<DashboardTab> {
           const SizedBox(height: 18),
 
           // ---------- الأزرار
-          Row(children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             for (var i = 0; i < actions.length; i++) ...[
               if (i > 0) const SizedBox(width: 12),
               Expanded(child: actions[i]),
@@ -284,7 +284,7 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
-  Widget _action(IconData icon, String label, VoidCallback onTap) => InkWell(
+  Widget _action(IconData icon, String label, VoidCallback onTap, {Widget? iconWidget}) => InkWell(
         borderRadius: BorderRadius.circular(22),
         onTap: onTap,
         child: Column(children: [
@@ -292,10 +292,11 @@ class _DashboardTabState extends State<DashboardTab> {
             height: 76,
             width: double.infinity,
             decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(22)),
-            child: Icon(icon, size: 30, color: AppConfig.accent),
+            alignment: Alignment.center,
+            child: iconWidget ?? Icon(icon, size: 30, color: AppConfig.accent),
           ),
           const SizedBox(height: 8),
-          Text(label, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+          Text(label, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, height: 1.3)),
         ]),
       );
 
@@ -331,6 +332,38 @@ class _DashboardTabState extends State<DashboardTab> {
         ),
         const SizedBox(width: 8),
         Text(text, textDirection: TextDirection.ltr, style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+      ]),
+    );
+  }
+}
+
+
+/// أيقونة "تحويل كاش أو إنستاباي": تدرّج من أحمر المحفظة لبنفسجي إنستاباي،
+/// تليفون محفظة + برق التحويل اللحظي (تصميم خاص، مش شعار أي شركة)
+class CashInstaIcon extends StatelessWidget {
+  const CashInstaIcon({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 46,
+      height: 46,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        gradient: const LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [Color(0xFFE60000), Color(0xFF7B2FBF)],
+        ),
+        boxShadow: [BoxShadow(color: const Color(0xFF7B2FBF).withValues(alpha: 0.45), blurRadius: 12, offset: const Offset(0, 4))],
+      ),
+      child: const Stack(alignment: Alignment.center, children: [
+        Icon(Icons.phone_android, size: 26, color: Colors.white),
+        Positioned(
+          left: 4,
+          bottom: 3,
+          child: Icon(Icons.bolt, size: 18, color: Color(0xFFFFD54F)),
+        ),
       ]),
     );
   }

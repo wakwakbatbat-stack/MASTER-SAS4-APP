@@ -279,7 +279,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('شحن رصيد بالتحويل')),
+      appBar: AppBar(title: const Text('تحويل كاش أو إنستاباي')),
       body: _loading
           ? const LoadingView()
           : _info == null
