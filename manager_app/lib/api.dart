@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/services.dart';
@@ -128,6 +129,17 @@ class Api {
       throw ApiError((j is Map ? j['detail']?.toString() : null) ?? 'خطأ (${res.statusCode})');
     }
     return j;
+  }
+
+  /// تحميل ملف (زي صورة التحويل) بمفتاح المدير
+  static Future<Uint8List> bytes(String path) async {
+    final p = await Settings.prefs();
+    final base = Resolver.current ?? await Resolver.resolve();
+    final res = await http
+        .get(Uri.parse('$base$path'), headers: {'X-Manager-Key': p.getString(Settings.kKey) ?? ''})
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) throw ApiError('الصورة مش متاحة (${res.statusCode})');
+    return res.bodyBytes;
   }
 
   static Future<List<dynamic>> list(String path) async {

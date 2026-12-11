@@ -65,11 +65,12 @@ class SasUserVerifier:
         self._lock = threading.Lock()
 
     def verify(self, token: str):
+        """يرجّع dict فيه id, username, name, phone — أو None لو التوكن مش صالح."""
         now = time.time()
         with self._lock:
             c = self._cache.get(token)
-            if c and c[2] > now:
-                return c[0], c[1]
+            if c and c[1] > now:
+                return c[0]
         for ep in ("auth/me", "user", "dashboard"):
             try:
                 r = requests.get(self.base + ep, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
@@ -82,12 +83,22 @@ class SasUserVerifier:
             if not isinstance(j, dict):
                 continue
             d = j.get("data") if isinstance(j.get("data"), dict) else j
-            username = d.get("username") or (d.get("user") or {}).get("username") if isinstance(d, dict) else None
+            if not isinstance(d, dict):
+                continue
+            inner = d.get("user") if isinstance(d.get("user"), dict) else {}
+            username = d.get("username") or inner.get("username")
             if username:
-                uid = d.get("id") or d.get("user_id") or (d.get("user") or {}).get("id")
+                name = " ".join(x for x in [d.get("firstname") or inner.get("firstname") or "",
+                                             d.get("lastname") or inner.get("lastname") or ""] if x).strip()
+                u = {
+                    "id": d.get("id") or d.get("user_id") or inner.get("id"),
+                    "username": username,
+                    "name": name,
+                    "phone": d.get("phone") or d.get("mobile") or inner.get("phone") or "",
+                }
                 with self._lock:
-                    self._cache[token] = (uid, username, now + 300)
-                return uid, username
+                    self._cache[token] = (u, now + 300)
+                return u
         return None
 
 

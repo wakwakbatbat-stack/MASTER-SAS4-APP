@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -55,16 +56,17 @@ class _RequestsPageState extends State<RequestsPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('إضافة الرصيد يدويًا'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('اتأكد إن التحويل وصلك فعلًا من ${r['sender']} قبل ما تضيف.'),
+        title: const Text('إضافة الرصيد'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (r['has_proof'] == true) SizedBox(width: 300, child: ProofThumb(id: r['id'], height: 220)),
+          Text('${r['customer_name'] ?? r['username']} — ${money(r['amount'])}\nاتأكد إن التحويل وصلك فعلًا من ${r['sender']} قبل ما توافق.'),
           const SizedBox(height: 12),
           TextField(
             controller: ctrl,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'المبلغ'),
           ),
-        ]),
+        ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('إضافة')),
@@ -109,6 +111,8 @@ class _RequestsPageState extends State<RequestsPage> {
 
   Color _color(String s) => switch (s) {
         'completed' => Colors.green,
+        'review' => Colors.blue,
+        'awaiting_proof' => Colors.deepOrange,
         'pending' => Colors.orange,
         'failed' => Colors.red,
         'rejected' => Colors.red.shade300,
@@ -119,8 +123,8 @@ class _RequestsPageState extends State<RequestsPage> {
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null && _items.isEmpty) return ErrorBox(_error!, _load);
-    final pending = _items.where((r) => r['status'] == 'pending').length;
-    final failed = _items.where((r) => r['status'] == 'failed').length;
+    final pending = _items.where((r) => r['status'] == 'pending' || r['status'] == 'awaiting_proof').length;
+    final failed = _items.where((r) => r['status'] == 'failed' || r['status'] == 'review').length;
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
@@ -145,7 +149,11 @@ class _RequestsPageState extends State<RequestsPage> {
 
   Widget _card(Map r) {
     final s = r['status']?.toString() ?? '';
-    final actionable = s == 'pending' || s == 'failed';
+    final actionable = s == 'pending' || s == 'failed' || s == 'review' || s == 'awaiting_proof';
+    final customer = [
+      if ((r['customer_name'] ?? '').toString().isNotEmpty) '${r['customer_name']}',
+      if ((r['customer_phone'] ?? '').toString().isNotEmpty) '${r['customer_phone']}',
+    ].join('  •  ');
     return CardBox(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
@@ -156,7 +164,17 @@ class _RequestsPageState extends State<RequestsPage> {
           Pill(r['status_name']?.toString() ?? s, _color(s)),
         ]),
         const SizedBox(height: 6),
+        if (customer.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Row(children: [
+              const Icon(Icons.person_outline, size: 16),
+              const SizedBox(width: 4),
+              Expanded(child: Text(customer, style: const TextStyle(fontWeight: FontWeight.w600))),
+            ]),
+          ),
         Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: Colors.grey.shade700)),
+        if (r['has_proof'] == true) ProofThumb(id: r['id']),
         Text('#${r['id']}  •  ${r['created']}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
         if ((r['note'] ?? '').toString().isNotEmpty && s == 'failed')
           Padding(
@@ -170,7 +188,11 @@ class _RequestsPageState extends State<RequestsPage> {
               child: FilledButton.icon(
                 onPressed: () => _approve(r),
                 icon: const Icon(Icons.check, size: 18),
-                label: Text(s == 'failed' ? 'إعادة الإضافة' : 'إضافة يدويًا'),
+                label: Text(switch (s) {
+                  'failed' => 'إعادة الإضافة',
+                  'review' => 'موافقة وإضافة الرصيد',
+                  _ => 'إضافة يدويًا',
+                }),
               ),
             ),
             const SizedBox(width: 8),
@@ -178,6 +200,51 @@ class _RequestsPageState extends State<RequestsPage> {
           ]),
         ],
       ]),
+    );
+  }
+}
+
+
+/// صورة التحويل اللي رفعها العميل — دوس عليها تتكبر
+class ProofThumb extends StatefulWidget {
+  final dynamic id;
+  final double height;
+  const ProofThumb({super.key, required this.id, this.height = 140});
+  @override
+  State<ProofThumb> createState() => _ProofThumbState();
+}
+
+class _ProofThumbState extends State<ProofThumb> {
+  static final Map<String, Future<Uint8List>> _cache = {};
+  late final Future<Uint8List> _f =
+      _cache.putIfAbsent('${widget.id}', () => Api.bytes('/api/manager/requests/${widget.id}/proof'));
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: FutureBuilder<Uint8List>(
+        future: _f,
+        builder: (c, snap) {
+          if (snap.hasError) return Text('تعذر تحميل الصورة', style: TextStyle(color: Colors.red.shade700));
+          if (!snap.hasData) {
+            return SizedBox(height: widget.height, child: const Center(child: CircularProgressIndicator()));
+          }
+          return GestureDetector(
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => Scaffold(
+                backgroundColor: Colors.black,
+                appBar: AppBar(title: const Text('صورة التحويل')),
+                body: InteractiveViewer(maxScale: 5, child: Center(child: Image.memory(snap.data!))),
+              ),
+            )),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(snap.data!, height: widget.height, width: double.infinity, fit: BoxFit.cover),
+            ),
+          );
+        },
+      ),
     );
   }
 }

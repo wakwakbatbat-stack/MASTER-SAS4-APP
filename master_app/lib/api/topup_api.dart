@@ -27,7 +27,7 @@ class TopupApi {
     return list;
   }
 
-  Future<dynamic> _req(String method, String path, [Map<String, dynamic>? body]) async {
+  Future<dynamic> _req(String method, String path, [Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 10)]) async {
     for (final base in _order) {
       final uri = Uri.parse('$base$path');
       http.Response res;
@@ -37,7 +37,7 @@ class TopupApi {
           'DELETE' => http.delete(uri, headers: _headers),
           _ => http.get(uri, headers: _headers),
         };
-        res = await f.timeout(const Duration(seconds: 10));
+        res = await f.timeout(timeout);
       } catch (_) {
         continue; // جرّب العنوان اللي بعده
       }
@@ -69,6 +69,10 @@ class TopupApi {
           await _req('POST', '/api/topup', {'method': method, 'sender': sender, 'amount': amount}) as Map);
 
   Future<void> cancel(dynamic id) => _req('DELETE', '/api/topup/$id');
+
+  /// رفع صورة التحويل بعد انتهاء مهلة التأكيد التلقائي
+  Future<void> uploadProof(dynamic id, String base64Image) =>
+      _req('POST', '/api/topup/$id/proof', {'image_base64': base64Image}, const Duration(seconds: 60));
 
   /// رسائل المدير اللي لسه العميل مشافهاش
   Future<List<dynamic>> messages() async {

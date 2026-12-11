@@ -3,6 +3,7 @@
 العميل: يسجّل طلب (الطريقة + الرقم المحوَّل منه + المبلغ).
 المدير: يبعت رسائل التحويل اللي بتوصل موبايله، والسيرفر يطابقها ويضيف الرصيد في SAS4.
 """
+import base64
 import hashlib
 import logging
 import os
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from sas_client import SasAdmin, SasError, SasUserVerifier
@@ -24,7 +26,11 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 SAS_HOST = os.getenv("SAS_HOST", "http://127.0.0.1")
 MANAGER_KEY = os.getenv("MANAGER_KEY", "")
 DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "topup.db"))
-TTL_MIN = int(os.getenv("REQUEST_TTL_MINUTES", "60"))
+WAIT_SECONDS = int(os.getenv("TOPUP_WAIT_SECONDS", "300"))       # مدة انتظار رسالة التحويل
+PROOF_HOURS = int(os.getenv("PROOF_WINDOW_HOURS", "24"))          # مدة رفع صورة التحويل بعدها
+PROOF_DIR = os.getenv("PROOF_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "proofs"))
+os.makedirs(PROOF_DIR, exist_ok=True)
+OPEN_STATUSES = ("pending", "awaiting_proof", "review")
 SMS_WINDOW_MIN = int(os.getenv("SMS_MATCH_WINDOW_MINUTES", "120"))
 MIN_AMOUNT = float(os.getenv("MIN_AMOUNT", "10"))
 MAX_AMOUNT = float(os.getenv("MAX_AMOUNT", "5000"))
@@ -86,6 +92,11 @@ CREATE TABLE IF NOT EXISTS templates(
   name TEXT, method TEXT NOT NULL, sender TEXT, template TEXT NOT NULL, created_at INTEGER
 );
 """)
+for col in ("customer_name TEXT", "customer_phone TEXT", "proof_path TEXT", "proof_at INTEGER"):
+    try:
+        _db.execute(f"ALTER TABLE requests ADD COLUMN {col}")
+    except sqlite3.OperationalError:
+        pass
 _db.commit()
 
 
@@ -109,7 +120,9 @@ def fmt(ts):
 
 METHOD_NAMES = {"vodafone": "فودافون كاش", "instapay": "إنستاباي"}
 STATUS_NAMES = {
-    "pending": "في انتظار التحويل",
+    "pending": "في انتظار تأكيد التحويل",
+    "awaiting_proof": "لم يصل التأكيد — ارفع صورة التحويل",
+    "review": "قيد المراجعة من الإدارة",
     "completed": "تمت إضافة الرصيد",
     "rejected": "مرفوض",
     "expired": "انتهت مدة الطلب",
@@ -125,7 +138,10 @@ def present_request(r):
         "status_name": STATUS_NAMES.get(r["status"], r["status"]),
         "created": fmt(r["created_at"]),
         "updated": fmt(r["updated_at"]),
-        "expires_at": r["created_at"] + TTL_MIN * 60 if r["status"] == "pending" else None,
+        "wait_until": r["created_at"] + WAIT_SECONDS if r["status"] == "pending" else None,
+        "server_now": now(),
+        "has_proof": bool(r.get("proof_path")),
+        "proof_deadline": fmt(r["created_at"] + PROOF_HOURS * 3600) if r["status"] == "awaiting_proof" else None,
     }
 
 
@@ -134,8 +150,12 @@ def present_sms(s):
 
 
 def expire_old():
-    q("UPDATE requests SET status='expired', updated_at=? WHERE status='pending' AND created_at < ?",
-      (now(), now() - TTL_MIN * 60), commit=True)
+    t = now()
+    # بعد 300 ثانية من غير رسالة تحويل: العميل يقدر يرفع صورة التحويل
+    q("UPDATE requests SET status='awaiting_proof', updated_at=? WHERE status='pending' AND created_at < ?",
+      (t, t - WAIT_SECONDS), commit=True)
+    q("UPDATE requests SET status='expired', updated_at=? WHERE status='awaiting_proof' AND created_at < ?",
+      (t, t - PROOF_HOURS * 3600), commit=True)
 
 
 # ---------------------------------------------------------------- matching
@@ -162,7 +182,8 @@ def try_match():
     """يطابق الرسائل اللي لسه متطابقتش مع الطلبات المعلّقة."""
     with _match_lock:
         expire_old()
-        pending = q("SELECT * FROM requests WHERE status='pending' ORDER BY created_at")
+        # الرسالة لو اتأخرت ووصلت بعد المهلة أو بعد رفع الصورة، برضه بتأكد الطلب
+        pending = q("SELECT * FROM requests WHERE status IN ('pending','awaiting_proof','review') ORDER BY created_at")
         if not pending:
             return
         smss = q("SELECT * FROM sms WHERE status='unmatched' AND received_at > ? ORDER BY received_at",
@@ -198,7 +219,7 @@ def client_user(authorization: str = Header(default="")):
         raise HTTPException(503, str(e))
     if not u:
         raise HTTPException(401, "انتهت الجلسة، سجّل دخول تاني")
-    return {"id": u[0], "username": u[1]}
+    return u
 
 
 def manager_auth(x_manager_key: str = Header(default="")):
@@ -224,7 +245,7 @@ def current_pay_info():
     for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note')"):
         info[row["key"].removeprefix("pay_")] = row["value"] or ""
         updated = max(updated or 0, row["updated_at"] or 0)
-    info.update({"currency": CURRENCY, "ttl_minutes": TTL_MIN, "updated": fmt(updated)})
+    info.update({"currency": CURRENCY, "wait_seconds": WAIT_SECONDS, "updated": fmt(updated)})
     return info
 
 
@@ -242,24 +263,45 @@ def create_topup(body: TopupIn, user=Depends(client_user)):
     if not (MIN_AMOUNT <= body.amount <= MAX_AMOUNT):
         raise HTTPException(400, f"المبلغ لازم يكون بين {MIN_AMOUNT:g} و {MAX_AMOUNT:g} {CURRENCY}")
     sender = body.sender.strip()
+    pay = current_pay_info()
+    own_numbers = {normalize_phone(pay.get("vodafone") or "")} - {""}
+    own_ipa = (pay.get("instapay") or "").strip().lower()
+    wrong_number = "خطأ في الرقم، برجاء إدخال رقمك الذي تريد التحويل منه"
+    if normalize_phone(sender) and normalize_phone(sender) in own_numbers:
+        raise HTTPException(400, wrong_number)
+    if own_ipa and sender.lower() in (own_ipa, own_ipa.split("@")[0]):
+        raise HTTPException(400, wrong_number)
     if method == "vodafone":
         sender = normalize_phone(sender)
         if not sender:
-            raise HTTPException(400, "اكتب رقم فودافون كاش اللي حوّلت منه صح (11 رقم)")
+            raise HTTPException(400, "اكتب رقم فودافون كاش اللي هتحوّل منه صح (11 رقم)")
     elif len(sender) < 3:
-        raise HTTPException(400, "اكتب رقم الموبايل أو عنوان إنستاباي اللي حوّلت منه")
+        raise HTTPException(400, "اكتب رقم الموبايل أو عنوان إنستاباي اللي هتحوّل منه")
 
     expire_old()
-    if q("SELECT id FROM requests WHERE username=? AND status='pending'", (user["username"],), one=True):
-        raise HTTPException(409, "عندك طلب لسه في الانتظار. استنى لحد ما يخلص أو الغيه")
-    other = q("SELECT id FROM requests WHERE status='pending' AND lower(sender)=lower(?) AND username<>?",
-              (sender, user["username"]), one=True)
+    marks = ",".join("?" * len(OPEN_STATUSES))
+    if q(f"SELECT id FROM requests WHERE username=? AND status IN ({marks})", (user["username"], *OPEN_STATUSES), one=True):
+        raise HTTPException(409, "عندك طلب لسه مفتوح. كمّله أو الغيه الأول")
+    other = q(f"SELECT id FROM requests WHERE status IN ({marks}) AND lower(sender)=lower(?) AND username<>?",
+              (*OPEN_STATUSES, sender, user["username"]), one=True)
     if other:
         raise HTTPException(409, "الرقم ده عليه طلب تاني قيد المراجعة، كلّم الدعم")
 
-    rid = q("INSERT INTO requests(username, sas_user_id, method, sender, amount, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
-            (user["username"], str(user["id"]) if user["id"] else None, method, sender, round(body.amount, 2), now(), now()),
-            commit=True)
+    name, phone = user.get("name") or "", user.get("phone") or ""
+    if not name or not phone:
+        try:
+            for u in load_users():
+                if str(u["username"]).lower() == user["username"].lower():
+                    name = name or (u.get("name") or "")
+                    phone = phone or (u.get("phone") or "")
+                    break
+        except Exception:
+            pass
+
+    rid = q("INSERT INTO requests(username, sas_user_id, method, sender, amount, created_at, updated_at, customer_name, customer_phone) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (user["username"], str(user["id"]) if user["id"] else None, method, sender, round(body.amount, 2), now(), now(),
+             name, phone), commit=True)
     log.info("new request %s: %s %s %s from %s", rid, user["username"], method, body.amount, sender)
     try_match()  # لو رسالة التحويل وصلت قبل الطلب
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
@@ -277,10 +319,52 @@ def cancel_topup(rid: int, user=Depends(client_user)):
     r = q("SELECT * FROM requests WHERE id=? AND username=?", (rid, user["username"]), one=True)
     if not r:
         raise HTTPException(404, "الطلب مش موجود")
-    if r["status"] != "pending":
+    if r["status"] not in ("pending", "awaiting_proof"):
         raise HTTPException(400, "الطلب ده مينفعش يتلغي")
     q("UPDATE requests SET status='cancelled', updated_at=? WHERE id=?", (now(), rid), commit=True)
     return {"ok": True}
+
+
+class ProofIn(BaseModel):
+    image_base64: str
+
+
+@app.post("/api/topup/{rid}/proof")
+def upload_proof(rid: int, body: ProofIn, user=Depends(client_user)):
+    """بعد انتهاء مهلة الـ 300 ثانية: العميل يرفع صورة التحويل وتروح للمدير يراجعها."""
+    expire_old()
+    r = q("SELECT * FROM requests WHERE id=? AND username=?", (rid, user["username"]), one=True)
+    if not r:
+        raise HTTPException(404, "الطلب مش موجود")
+    if r["status"] == "pending":
+        raise HTTPException(400, "استنى لحد ما مهلة التأكيد التلقائي تخلص")
+    if r["status"] not in ("awaiting_proof", "review"):
+        raise HTTPException(400, "الطلب ده مينفعش يترفعله صورة")
+    try:
+        data = base64.b64decode(body.image_base64.split(",")[-1], validate=False)
+    except Exception:
+        raise HTTPException(400, "الصورة مش سليمة")
+    if len(data) > 6 * 1024 * 1024:
+        raise HTTPException(400, "الصورة كبيرة قوي (أقصى حاجة 6 ميجا)")
+    ext = "jpg" if data[:3] == b"\xff\xd8\xff" else "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else \
+        "webp" if data[8:12] == b"WEBP" else None
+    if not ext:
+        raise HTTPException(400, "لازم تكون صورة (JPG أو PNG)")
+    path = os.path.join(PROOF_DIR, f"{rid}.{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    q("UPDATE requests SET status='review', proof_path=?, proof_at=?, updated_at=? WHERE id=?",
+      (path, now(), now(), rid), commit=True)
+    log.info("proof uploaded for request %s", rid)
+    return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
+
+
+@app.get("/api/manager/requests/{rid}/proof", dependencies=[Depends(manager_auth)])
+def get_proof(rid: int):
+    r = q("SELECT proof_path FROM requests WHERE id=?", (rid,), one=True)
+    if not r or not r["proof_path"] or not os.path.exists(r["proof_path"]):
+        raise HTTPException(404, "مفيش صورة للطلب ده")
+    return FileResponse(r["proof_path"])
 
 
 # ---------------------------------------------------------------- الرسائل المنبثقة للعملاء
@@ -410,7 +494,8 @@ def list_requests(status: str | None = None):
     if status:
         rows = q("SELECT * FROM requests WHERE status=? ORDER BY id DESC LIMIT 200", (status,))
     else:
-        rows = q("SELECT * FROM requests ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, id DESC LIMIT 200")
+        rows = q("SELECT * FROM requests ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'failed' THEN 1 WHEN 'pending' THEN 2 "
+                 "WHEN 'awaiting_proof' THEN 3 ELSE 4 END, id DESC LIMIT 200")
     return {"data": [present_request(r) for r in rows]}
 
 
@@ -421,7 +506,7 @@ def approve(rid: int, body: ApproveIn):
         raise HTTPException(404, "الطلب مش موجود")
     if r["status"] == "completed":
         raise HTTPException(400, "الطلب ده اتضاف قبل كده")
-    ok, err = complete_request(r, amount=body.amount, by="manual")
+    ok, err = complete_request(r, amount=body.amount, by="manual-proof" if r.get("proof_path") else "manual")
     if not ok:
         raise HTTPException(502, err)
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
@@ -429,7 +514,7 @@ def approve(rid: int, body: ApproveIn):
 
 @app.post("/api/manager/requests/{rid}/reject", dependencies=[Depends(manager_auth)])
 def reject(rid: int, body: RejectIn):
-    q("UPDATE requests SET status='rejected', note=?, updated_at=? WHERE id=? AND status IN ('pending','failed')",
+    q("UPDATE requests SET status='rejected', note=?, updated_at=? WHERE id=? AND status IN ('pending','awaiting_proof','review','failed')",
       (body.note, now(), rid), commit=True)
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
 

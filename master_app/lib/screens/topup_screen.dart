@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../api/sas_api.dart';
 import '../api/topup_api.dart';
@@ -26,6 +28,9 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   final _sender = TextEditingController();
   final _amount = TextEditingController();
   Timer? _poll;
+  Timer? _tick;
+  int _clockOffset = 0; // فرق ساعة السيرفر عن الموبايل
+  bool _uploading = false;
   final Set<String> _announced = {};
 
   @override
@@ -39,6 +44,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    _tick?.cancel();
     super.dispose();
   }
 
@@ -75,7 +81,19 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
     if (_method == 'instapay' && !ipa && vf) _method = 'vodafone';
   }
 
-  bool get _hasPending => _requests.any((r) => r is Map && r['status'] == 'pending');
+  bool _hasStatus(List<String> st) => _requests.any((r) => r is Map && st.contains(r['status']));
+  bool get _hasPending => _hasStatus(['pending', 'review']);
+  bool get _hasOpen => _hasStatus(['pending', 'awaiting_proof', 'review']);
+
+  int get _nowServer => DateTime.now().millisecondsSinceEpoch ~/ 1000 + _clockOffset;
+
+  /// الثواني الباقية على انتهاء مهلة التأكيد التلقائي
+  int _remaining(Map r) {
+    final until = r['wait_until'];
+    if (until is! num) return 0;
+    final left = until.toInt() - _nowServer;
+    return left < 0 ? 0 : left;
+  }
 
   Future<void> _load() async {
     try {
@@ -93,9 +111,16 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
 
   void _setRequests(List<dynamic> list, {bool announce = true}) {
     for (final r in list) {
+      if (r is Map && r['server_now'] is num) {
+        _clockOffset = (r['server_now'] as num).toInt() - DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        break;
+      }
+    }
+    for (final r in list) {
       if (r is! Map) continue;
       final key = '${r['id']}';
-      final wasPending = _requests.any((o) => o is Map && '${o['id']}' == key && o['status'] == 'pending');
+      final wasPending = _requests.any(
+          (o) => o is Map && '${o['id']}' == key && ['pending', 'awaiting_proof', 'review'].contains(o['status']));
       if (announce && wasPending && r['status'] == 'completed' && !_announced.contains(key)) {
         _announced.add(key);
         WidgetsBinding.instance.addPostFrameCallback((_) => _showDone(r));
@@ -106,16 +131,72 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
 
   void _schedulePoll() {
     _poll?.cancel();
+    _tick?.cancel();
     if (_hasPending) {
-      _poll = Timer.periodic(const Duration(seconds: 8), (_) async {
-        try {
-          final list = await TopupApi.instance.myRequests();
-          if (!mounted) return;
-          setState(() => _setRequests(list));
-          if (!_hasPending) _poll?.cancel();
-        } catch (_) {}
+      final every = _hasStatus(['pending']) ? 8 : 20;
+      _poll = Timer.periodic(Duration(seconds: every), (_) => _refreshRequests());
+    }
+    // عداد الـ 300 ثانية
+    if (_hasStatus(['pending'])) {
+      _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        final expired = _requests.any((r) => r is Map && r['status'] == 'pending' && _remaining(r) == 0);
+        setState(() {});
+        if (expired) {
+          _tick?.cancel();
+          Future.delayed(const Duration(seconds: 2), _refreshRequests);
+        }
       });
     }
+  }
+
+  Future<void> _refreshRequests() async {
+    try {
+      final list = await TopupApi.instance.myRequests();
+      if (!mounted) return;
+      final before = _requests.map((r) => r is Map ? '${r['id']}:${r['status']}' : '').join(',');
+      setState(() => _setRequests(list));
+      final after = _requests.map((r) => r is Map ? '${r['id']}:${r['status']}' : '').join(',');
+      if (before != after) _schedulePoll();
+    } catch (_) {}
+  }
+
+  Future<void> _uploadProof(dynamic id) async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, imageQuality: 80);
+    if (picked == null) return;
+    setState(() => _uploading = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      await TopupApi.instance.uploadProof(id, base64Encode(bytes));
+      if (mounted) showSnack(context, 'تم رفع صورة التحويل، الطلب قيد المراجعة من الإدارة');
+      await _refreshRequests();
+      _schedulePoll();
+    } on SasException catch (e) {
+      if (mounted) showSnack(context, e.message, error: true);
+    }
+    if (mounted) setState(() => _uploading = false);
+  }
+
+  /// الرقم اللي العميل كتبه هو رقم التحويل بتاعنا؟
+  bool _isOwnNumber(String input) {
+    String digits(String s) {
+      var d = s.replaceAll(RegExp(r'[^0-9٠-٩]'), '');
+      const ar = '٠١٢٣٤٥٦٧٨٩';
+      for (var i = 0; i < 10; i++) {
+        d = d.replaceAll(ar[i], '$i');
+      }
+      if (d.startsWith('0020')) d = d.substring(4);
+      if (d.startsWith('20') && d.length == 12) d = d.substring(2);
+      if (d.length == 10 && d.startsWith('1')) d = '0$d';
+      return d;
+    }
+
+    final vf = digits('${_info?['vodafone'] ?? ''}');
+    final ipa = '${_info?['instapay'] ?? ''}'.trim().toLowerCase();
+    final i = input.trim().toLowerCase();
+    if (vf.isNotEmpty && digits(i) == vf) return true;
+    if (ipa.isNotEmpty && (i == ipa || i == ipa.split('@').first)) return true;
+    return false;
   }
 
   void _showDone(Map r) {
@@ -135,7 +216,11 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   Future<void> _submit() async {
     final amount = double.tryParse(_amount.text.trim().replaceAll(',', '.'));
     if (_sender.text.trim().isEmpty || amount == null) {
-      showSnack(context, 'اكتب الرقم اللي حوّلت منه والمبلغ', error: true);
+      showSnack(context, 'اكتب الرقم اللي هتحوّل منه والمبلغ', error: true);
+      return;
+    }
+    if (_isOwnNumber(_sender.text)) {
+      showSnack(context, 'خطأ في الرقم، برجاء إدخال رقمك الذي تريد التحويل منه', error: true);
       return;
     }
     setState(() => _sending = true);
@@ -167,6 +252,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
         showSnack(context, 'تم تسجيل الطلب، أول ما التحويل يوصل هيتضاف الرصيد تلقائي');
       }
       _amount.clear();
+      _sender.clear(); // كل مرة العميل بيكتب الرقم من جديد
       _schedulePoll();
     } on SasException catch (e) {
       if (mounted) showSnack(context, e.message, error: true);
@@ -205,7 +291,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
                   onRefresh: _load,
                   child: ListView(padding: const EdgeInsets.only(top: 16, bottom: 24), children: [
                     _payInfoCard(),
-                    if (!_hasPending &&
+                    if (!_hasOpen &&
                         ((_info?['vodafone'] ?? '').toString().isNotEmpty || (_info?['instapay'] ?? '').toString().isNotEmpty))
                       _formCard(),
                     if (_requests.isNotEmpty)
@@ -277,7 +363,8 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
           keyboardType: isVf ? TextInputType.phone : TextInputType.emailAddress,
           textDirection: TextDirection.ltr,
           decoration: InputDecoration(
-            labelText: isVf ? 'رقم فودافون كاش اللي حوّلت منه' : 'رقمك أو عنوان إنستاباي اللي حوّلت منه',
+            labelText: isVf ? 'رقم فودافون كاش بتاعك اللي هتحوّل منه' : 'رقمك أو عنوان إنستاباي اللي هتحوّل منه',
+            helperText: 'اكتب رقمك انت، مش رقم التحويل اللي فوق',
             hintText: isVf ? '010xxxxxxxx' : 'name@instapay',
             prefixIcon: const Icon(Icons.person_pin_outlined),
           ),
@@ -308,13 +395,15 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
     final color = switch (status) {
       'completed' => Colors.green,
       'pending' => Colors.orange,
-      'failed' => Colors.blue,
+      'awaiting_proof' => Colors.deepOrange,
+      'review' || 'failed' => Colors.blue,
       _ => Colors.grey,
     };
     final icon = switch (status) {
       'completed' => Icons.check_circle,
       'pending' => Icons.hourglass_top,
-      'failed' => Icons.support_agent,
+      'awaiting_proof' => Icons.upload_file,
+      'review' || 'failed' => Icons.support_agent,
       _ => Icons.cancel_outlined,
     };
     return Container(
@@ -337,16 +426,56 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
         Text(r['created']?.toString() ?? '', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
         if (status == 'pending') ...[
           const SizedBox(height: 8),
-          const LinearProgressIndicator(minHeight: 3),
-          const SizedBox(height: 6),
+          Builder(builder: (_) {
+            final left = _remaining(r);
+            final total = (_info?['wait_seconds'] as num?)?.toInt() ?? 300;
+            final mm = (left ~/ 60).toString().padLeft(2, '0');
+            final ss = (left % 60).toString().padLeft(2, '0');
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              LinearProgressIndicator(value: total > 0 ? 1 - left / total : null, minHeight: 4),
+              const SizedBox(height: 6),
+              Row(children: [
+                Expanded(
+                  child: Text('حوّل دلوقتي — مستنيين رسالة التحويل... باقي $mm:$ss',
+                      style: const TextStyle(fontSize: 12)),
+                ),
+                TextButton(onPressed: () => _cancel(r['id']), child: const Text('إلغاء')),
+              ]),
+            ]);
+          }),
+        ],
+        if (status == 'awaiting_proof') ...[
+          const SizedBox(height: 8),
+          const Text(
+            'لم يصل تأكيد التحويل تلقائيًا. لو حوّلت فعلًا، ارفع صورة (سكرين شوت) من رسالة أو إيصال التحويل وهتتراجع من الإدارة.',
+            style: TextStyle(fontSize: 12),
+          ),
+          if (r['proof_deadline'] != null)
+            Text('متاح لحد ${r['proof_deadline']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+          const SizedBox(height: 8),
           Row(children: [
-            const Expanded(
-              child: Text('مستنيين رسالة التحويل توصل... الصفحة بتتحدث لوحدها',
-                  style: TextStyle(fontSize: 12)),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _uploading ? null : () => _uploadProof(r['id']),
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: Text(_uploading ? 'جاري الرفع...' : 'رفع صورة التحويل'),
+              ),
             ),
+            const SizedBox(width: 8),
             TextButton(onPressed: () => _cancel(r['id']), child: const Text('إلغاء')),
           ]),
         ],
+        if (status == 'review') ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(minHeight: 3),
+          const SizedBox(height: 6),
+          const Text('صورة التحويل وصلت للإدارة، وأول ما تتم الموافقة هيتضاف الرصيد.', style: TextStyle(fontSize: 12)),
+        ],
+        if (status == 'rejected' && (r['note'] ?? '').toString().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('السبب: ${r['note']}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+          ),
       ]),
     );
   }
