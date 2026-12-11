@@ -25,6 +25,10 @@ jobs:
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
+    env:
+      # مفتاح توقيع ثابت (Settings ← Secrets and variables ← Actions). لازم عشان التحديث التلقائي يتسطّب فوق القديم
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +51,20 @@ jobs:
 
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
-      - run: flutter build apk --release
+      # رقم النسخة = رقم الـ build على GitHub، فكل build أحدث من اللي قبله
+      - run: flutter build apk --release --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }}
+
+      - name: Sign with fixed key
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/release.jks
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          OUT=build/app/outputs/flutter-apk
+          "$BT/apksigner" sign --ks /tmp/release.jks --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS \
+            --ks-key-alias master --out $OUT/app-signed.apk $OUT/app-release.apk
+          mv $OUT/app-signed.apk $OUT/app-release.apk
+          "$BT/apksigner" verify --print-certs $OUT/app-release.apk | head -3
+          rm -f /tmp/release.jks
 
       - uses: actions/upload-artifact@v4
         with:

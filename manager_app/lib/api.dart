@@ -39,6 +39,7 @@ class Native {
   static Future<bool> isBatteryOptimized() async => (await _ch.invokeMethod<bool>('isBatteryOptimized')) ?? false;
   static Future<void> openBatterySettings() => _ch.invokeMethod('openBatterySettings');
   static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
+  static Future<void> openUrl(String url) => _ch.invokeMethod('openUrl', {'url': url});
 }
 
 String _clean(String? u) {

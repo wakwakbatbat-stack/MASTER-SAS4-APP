@@ -4,7 +4,7 @@ set -e
 DIR=/opt/master-topup
 PORT=${PORT:-8090}
 apt-get update -y && apt-get install -y python3 python3-venv
-mkdir -p $DIR && cp -r ./*.py requirements.txt $DIR/
+mkdir -p $DIR && cp -r ./*.py ./panel.html requirements.txt $DIR/
 [ -f $DIR/.env ] || cp .env.example $DIR/.env
 if ! grep -q '^MANAGER_KEY=.\+' $DIR/.env; then
   KEY=$(openssl rand -hex 24); sed -i "s/^MANAGER_KEY=.*/MANAGER_KEY=$KEY/" $DIR/.env

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../config.dart';
 import '../main.dart' show navigatorKey;
 import '../services/message_watcher.dart';
+import '../services/update_service.dart';
 import '../widgets/fault_banner.dart';
 import 'account_tab.dart';
 import 'dashboard_tab.dart';
@@ -22,6 +23,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     MessageWatcher.instance.start(navigatorKey);
+    WidgetsBinding.instance.addPostFrameCallback((_) => UpdateService.check(context));
   }
 
   @override

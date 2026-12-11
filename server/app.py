@@ -14,8 +14,11 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from fastapi.responses import FileResponse
+import json
+import shutil
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from sas_client import SasAdmin, SasError, SasUserVerifier
@@ -30,6 +33,9 @@ WAIT_SECONDS = int(os.getenv("TOPUP_WAIT_SECONDS", "300"))       # مدة انت
 PROOF_HOURS = int(os.getenv("PROOF_WINDOW_HOURS", "24"))          # مدة رفع صورة التحويل بعدها
 PROOF_DIR = os.getenv("PROOF_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "proofs"))
 os.makedirs(PROOF_DIR, exist_ok=True)
+RELEASE_DIR = os.getenv("RELEASE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "releases"))
+os.makedirs(RELEASE_DIR, exist_ok=True)
+APPS = {"client": "تطبيق العميل (Master)", "manager": "تطبيق المدير"}
 OPEN_STATUSES = ("pending", "awaiting_proof", "review")
 SMS_WINDOW_MIN = int(os.getenv("SMS_MATCH_WINDOW_MINUTES", "120"))
 MIN_AMOUNT = float(os.getenv("MIN_AMOUNT", "10"))
@@ -674,6 +680,88 @@ def delete_message(mid: int):
     q("DELETE FROM messages WHERE id=?", (mid,), commit=True)
     q("DELETE FROM message_acks WHERE message_id=?", (mid,), commit=True)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- تحديثات التطبيقات
+def get_release(app_name):
+    row = q("SELECT value FROM settings WHERE key=?", (f"release_{app_name}",), one=True)
+    if not row:
+        return None
+    try:
+        return json.loads(row["value"])
+    except ValueError:
+        return None
+
+
+@app.get("/api/app/latest")
+def app_latest(response: Response, app: str = "client"):
+    """التطبيق بيسأل: فيه نسخة أحدث؟"""
+    response.headers["Cache-Control"] = "no-store"
+    r = get_release(app)
+    if not r or not os.path.exists(os.path.join(RELEASE_DIR, f"{app}.apk")):
+        return {"available": False}
+    return {"available": True, **r, "url": f"/api/app/download/{app}"}
+
+
+@app.get("/api/app/download/{app_name}")
+def app_download(app_name: str):
+    path = os.path.join(RELEASE_DIR, f"{app_name}.apk")
+    if app_name not in APPS or not os.path.exists(path):
+        raise HTTPException(404, "مفيش تحديث")
+    return FileResponse(path, media_type="application/vnd.android.package-archive", filename=f"{app_name}.apk")
+
+
+@app.post("/api/manager/app/upload", dependencies=[Depends(manager_auth)])
+def app_upload(app: str = Form("client"), notes: str = Form(""), force: bool = Form(False),
+               version_code: int | None = Form(None), file: UploadFile = File(...)):
+    if app not in APPS:
+        raise HTTPException(400, "اختار التطبيق")
+    tmp = os.path.join(RELEASE_DIR, f".{app}.upload")
+    h = hashlib.sha256()
+    size = 0
+    with open(tmp, "wb") as out:
+        while chunk := file.file.read(1024 * 1024):
+            h.update(chunk)
+            size += len(chunk)
+            if size > 200 * 1024 * 1024:
+                out.close()
+                os.remove(tmp)
+                raise HTTPException(400, "الملف كبير قوي")
+            out.write(chunk)
+    vc, vn, pkg = version_code, None, None
+    try:
+        from pyaxmlparser import APK
+        a = APK(tmp)
+        vc = int(a.version_code) if a.version_code else vc
+        vn, pkg = a.version_name, a.package
+    except Exception as e:
+        log.warning("could not read apk metadata: %s", e)
+    if not vc:
+        os.remove(tmp)
+        raise HTTPException(400, "مقدرتش أقرا رقم النسخة من الملف. اتأكد إنه APK سليم")
+    old = get_release(app)
+    if old and old.get("package") and pkg and old["package"] != pkg:
+        os.remove(tmp)
+        raise HTTPException(400, f"الملف ده لتطبيق تاني ({pkg})، مش {APPS[app]}")
+    shutil.move(tmp, os.path.join(RELEASE_DIR, f"{app}.apk"))
+    meta = {"version_code": vc, "version_name": vn or str(vc), "package": pkg, "notes": notes.strip(),
+            "force": bool(force), "size": size, "sha256": h.hexdigest(), "uploaded": fmt(now())}
+    q("INSERT INTO settings(key, value, updated_at) VALUES(?,?,?) "
+      "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+      (f"release_{app}", json.dumps(meta, ensure_ascii=False), now()), commit=True)
+    log.info("new %s release %s (%s bytes)", app, vc, size)
+    return meta
+
+
+@app.get("/api/manager/app/releases", dependencies=[Depends(manager_auth)])
+def app_releases():
+    return {k: get_release(k) for k in APPS}
+
+
+@app.get("/panel", response_class=HTMLResponse)
+def panel():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.html"), encoding="utf-8") as f:
+        return f.read()
 
 
 @app.get("/api/manager/templates", dependencies=[Depends(manager_auth)])

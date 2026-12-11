@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوحة التحديثات — Master</title>
+<style>
+  :root { --p:#0B3D91; --a:#00A383; --bg:#f3f5fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Tahoma, sans-serif; background:var(--bg); color:#1d2433; }
+  header { background:var(--p); color:#fff; padding:18px 20px; }
+  header h1 { margin:0; font-size:20px; }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  .card { background:#fff; border-radius:16px; padding:18px; margin-bottom:14px; box-shadow:0 4px 14px rgba(0,0,0,.05); }
+  h2 { font-size:16px; margin:0 0 12px; }
+  label { display:block; font-size:14px; color:#555; margin:10px 0 6px; }
+  input[type=text], input[type=password], select, textarea { width:100%; padding:11px 12px; border:1px solid #d6dbe6; border-radius:10px; font:inherit; background:#fff; }
+  textarea { min-height:90px; resize:vertical; }
+  .row { display:flex; gap:10px; align-items:center; }
+  button { background:var(--a); color:#fff; border:0; border-radius:10px; padding:12px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .muted { color:#777; font-size:13px; }
+  .bar { height:8px; background:#e6e9f0; border-radius:8px; overflow:hidden; margin-top:12px; display:none; }
+  .bar > div { height:100%; width:0; background:var(--a); transition:width .2s; }
+  .msg { margin-top:12px; font-size:14px; }
+  .ok { color:#0a7a50; } .err { color:#c62828; }
+  .rel { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid #eef0f5; }
+  .rel:last-child { border-bottom:0; }
+  .pill { background:#e8f6f2; color:var(--a); border-radius:20px; padding:2px 10px; font-size:12px; }
+  .force { background:#fdecea; color:#c62828; }
+</style>
+</head>
+<body>
+<header><h1>لوحة تحديثات التطبيقات</h1></header>
+<main>
+  <div class="card">
+    <h2>مفتاح المدير</h2>
+    <div class="row">
+      <input id="key" type="password" placeholder="MANAGER_KEY" dir="ltr">
+      <button id="saveKey" type="button">دخول</button>
+    </div>
+    <p class="muted">بيتحفظ في المتصفح ده بس.</p>
+  </div>
+
+  <div class="card">
+    <h2>النسخ المنشورة دلوقتي</h2>
+    <div id="releases" class="muted">اكتب مفتاح المدير الأول.</div>
+  </div>
+
+  <div class="card">
+    <h2>رفع تحديث جديد</h2>
+    <label for="app">التطبيق</label>
+    <select id="app">
+      <option value="client">تطبيق العميل (Master)</option>
+    </select>
+    <label for="file">ملف الـ APK (من GitHub ← Actions ← Artifacts)</label>
+    <input id="file" type="file" accept=".apk,application/vnd.android.package-archive">
+    <label for="notes">إيه الجديد؟ (بيظهر للعميل)</label>
+    <textarea id="notes" placeholder="مثال: تحسينات في السرعة وإصلاح مشاكل"></textarea>
+    <label class="row" style="margin-top:12px"><input id="force" type="checkbox" style="width:auto"> تحديث إجباري (العميل مش هيقدر يستخدم التطبيق من غير ما يحدّث)</label>
+    <div style="margin-top:14px"><button id="upload" type="button">رفع ونشر التحديث</button></div>
+    <div class="bar" id="bar"><div></div></div>
+    <div class="msg" id="msg"></div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const keyInput = $('key');
+try { keyInput.value = localStorage.getItem('mgrKey') || ''; } catch (e) {}
+
+function key() { return keyInput.value.trim(); }
+
+async function loadReleases() {
+  if (!key()) return;
+  const box = $('releases');
+  try {
+    const r = await fetch('/api/manager/app/releases', { headers: { 'X-Manager-Key': key() } });
+    const j = await r.json();
+    if (!r.ok) { box.innerHTML = '<span class="err">' + (j.detail || 'خطأ') + '</span>'; return; }
+    const names = { client: 'تطبيق العميل', manager: 'تطبيق المدير' };
+    box.innerHTML = '';
+    for (const k of Object.keys(names)) {
+      const v = j[k];
+      const div = document.createElement('div');
+      div.className = 'rel';
+      const left = document.createElement('div');
+      left.innerHTML = '<b>' + names[k] + '</b><br><span class="muted">' +
+        (v ? ('نسخة ' + v.version_name + ' (' + v.version_code + ') — ' + (v.uploaded || '')) : 'مفيش نسخة منشورة') + '</span>';
+      const right = document.createElement('div');
+      if (v) right.innerHTML = v.force ? '<span class="pill force">إجباري</span>' : '<span class="pill">اختياري</span>';
+      div.append(left, right);
+      box.append(div);
+    }
+  } catch (e) { box.innerHTML = '<span class="err">تعذر الاتصال بالسيرفر</span>'; }
+}
+
+$('saveKey').onclick = () => { try { localStorage.setItem('mgrKey', key()); } catch (e) {} loadReleases(); };
+
+$('upload').onclick = () => {
+  const f = $('file').files[0];
+  const msg = $('msg');
+  msg.className = 'msg';
+  if (!key()) { msg.textContent = 'اكتب مفتاح المدير'; msg.classList.add('err'); return; }
+  if (!f) { msg.textContent = 'اختار ملف الـ APK'; msg.classList.add('err'); return; }
+  const fd = new FormData();
+  fd.append('app', $('app').value);
+  fd.append('notes', $('notes').value);
+  fd.append('force', $('force').checked ? 'true' : 'false');
+  fd.append('file', f);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/manager/app/upload');
+  xhr.setRequestHeader('X-Manager-Key', key());
+  const bar = $('bar'), fill = bar.firstElementChild;
+  bar.style.display = 'block'; fill.style.width = '0';
+  $('upload').disabled = true;
+  msg.textContent = 'جاري الرفع...';
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) fill.style.width = (e.loaded / e.total * 100) + '%'; };
+  xhr.onload = () => {
+    $('upload').disabled = false;
+    let j = {};
+    try { j = JSON.parse(xhr.responseText); } catch (e) {}
+    if (xhr.status === 200) {
+      msg.textContent = 'تم نشر النسخة ' + j.version_name + ' — العملاء هيوصلهم التحديث أول ما يفتحوا التطبيق.';
+      msg.classList.add('ok');
+      loadReleases();
+    } else {
+      msg.textContent = j.detail || ('فشل الرفع (' + xhr.status + ')');
+      msg.classList.add('err');
+    }
+  };
+  xhr.onerror = () => { $('upload').disabled = false; msg.textContent = 'تعذر الاتصال بالسيرفر'; msg.classList.add('err'); };
+  xhr.send(fd);
+};
+
+loadReleases();
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api/sas_api.dart';
 import '../config.dart';
 import '../services/session.dart';
+import '../services/update_service.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -26,6 +27,7 @@ class _LoginScreenState extends State<LoginScreen> {
     super.initState();
     Session.savedServer().then((v) => _server.text = v);
     Session.savedUsername().then((v) => _user.text = v);
+    WidgetsBinding.instance.addPostFrameCallback((_) => UpdateService.check(context));
   }
 
   Future<void> _submit() async {

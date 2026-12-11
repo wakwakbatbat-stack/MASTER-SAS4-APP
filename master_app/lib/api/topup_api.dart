@@ -74,6 +74,13 @@ class TopupApi {
   Future<void> uploadProof(dynamic id, String base64Image) =>
       _req('POST', '/api/topup/$id/proof', {'image_base64': base64Image}, const Duration(seconds: 60));
 
+  /// آخر نسخة منشورة من التطبيق
+  Future<Map<String, dynamic>> latestRelease() async =>
+      Map<String, dynamic>.from(await _req('GET', '/api/app/latest?app=client') as Map);
+
+  /// العنوان الكامل لملف على السيرفر اللي شغال دلوقتي
+  String? absoluteUrl(String path) => _working == null ? null : '$_working$path';
+
   /// رسائل المدير اللي لسه العميل مشافهاش
   Future<List<dynamic>> messages() async {
     final j = await _req('GET', '/api/messages');
