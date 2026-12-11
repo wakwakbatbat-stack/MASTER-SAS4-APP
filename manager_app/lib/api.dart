@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,7 +14,11 @@ class ApiError implements Exception {
 }
 
 class Settings {
-  static const kServer = 'server_url';
+  static const kServer = 'server_url'; // قديم — بيتعامل كخارجي
+  static const kLocal = 'server_local';
+  static const kExternal = 'server_external';
+  static const localTimeout = Duration(seconds: 5);
+  static const externalTimeout = Duration(seconds: 12);
   static const kKey = 'manager_key';
   static const kSenders = 'allowed_senders';
   static const kQueue = 'sms_queue';
@@ -35,14 +40,67 @@ class Native {
   static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
 }
 
-class Api {
-  static Future<dynamic> req(String method, String path, [Map<String, dynamic>? body]) async {
+String _clean(String? u) {
+  var b = (u ?? '').trim();
+  if (b.isEmpty) return b;
+  if (!b.startsWith('http://') && !b.startsWith('https://')) b = 'http://$b';
+  while (b.endsWith('/')) {
+    b = b.substring(0, b.length - 1);
+  }
+  return b;
+}
+
+/// اختيار عنوان سيرفر الشحن: واي فاي ← الداخلي (5 ث) ثم الخارجي (12 ث)، داتا ← الخارجي على طول.
+class Resolver {
+  static String? current;
+  static String via = '';
+  static Future<String>? _inFlight;
+
+  static Future<String> resolve() {
+    final f = _inFlight;
+    if (f != null) return f;
+    final n = _do();
+    _inFlight = n;
+    n.then((_) => _inFlight = null, onError: (_) => _inFlight = null);
+    return n;
+  }
+
+  static Future<String> _do() async {
     final p = await Settings.prefs();
-    var base = (p.getString(Settings.kServer) ?? '').trim();
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
+    final local = _clean(p.getString(Settings.kLocal));
+    var external = _clean(p.getString(Settings.kExternal));
+    if (external.isEmpty) external = _clean(p.getString(Settings.kServer));
+    if (local.isEmpty && external.isEmpty) throw ApiError('اكتب عنوان سيرفر الشحن في الإعدادات');
+
+    final conn = await Connectivity().checkConnectivity();
+    if (!conn.any((c) => c != ConnectivityResult.none)) throw ApiError('مفيش اتصال بالإنترنت');
+    final onWifi = conn.contains(ConnectivityResult.wifi) || conn.contains(ConnectivityResult.ethernet);
+
+    final candidates = <(String, String, Duration)>[
+      if (onWifi && local.isNotEmpty) (local, 'الشبكة الداخلية', Settings.localTimeout),
+      if (external.isNotEmpty) (external, 'الإنترنت', Settings.externalTimeout),
+      if (!onWifi && external.isEmpty && local.isNotEmpty) (local, 'الشبكة الداخلية', Settings.localTimeout),
+    ];
+    for (final c in candidates) {
+      try {
+        final r = await http.get(Uri.parse('${c.$1}/api/payment-info')).timeout(c.$3);
+        if (r.statusCode == 200 && r.body.trimLeft().startsWith('{')) {
+          current = c.$1;
+          via = c.$2;
+          return c.$1;
+        }
+      } catch (_) {}
     }
-    if (base.isEmpty) throw ApiError('اكتب عنوان سيرفر الشحن في الإعدادات');
+    current = null;
+    via = '';
+    throw ApiError('يوجد عطل: سيرفر الشحن مش بيرد (لا الداخلي ولا الخارجي)');
+  }
+}
+
+class Api {
+  static Future<dynamic> req(String method, String path, [Map<String, dynamic>? body, bool retried = false]) async {
+    final p = await Settings.prefs();
+    final base = Resolver.current ?? await Resolver.resolve();
     final key = p.getString(Settings.kKey) ?? '';
     final uri = Uri.parse('$base$path');
     final headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Manager-Key': key};
@@ -53,8 +111,11 @@ class Api {
         'DELETE' => http.delete(uri, headers: headers),
         _ => http.get(uri, headers: headers),
       };
-      res = await f.timeout(const Duration(seconds: 20));
+      res = await f.timeout(const Duration(seconds: 30));
     } catch (_) {
+      // العنوان الحالي وقع: دوّر على التاني وجرّب مرة كمان
+      Resolver.current = null;
+      if (!retried) return req(method, path, body, true);
       throw ApiError('تعذّر الوصول لسيرفر الشحن');
     }
     dynamic j;

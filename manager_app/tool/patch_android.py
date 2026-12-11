@@ -18,7 +18,7 @@ shutil.copy("native/SmsReceiver.kt", target / "SmsReceiver.kt")
 # 2) المانيفست
 mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
-perms = ["INTERNET", "RECEIVE_SMS", "READ_SMS", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]
+perms = ["INTERNET", "ACCESS_NETWORK_STATE", "RECEIVE_SMS", "READ_SMS", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)

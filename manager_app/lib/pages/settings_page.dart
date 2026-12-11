@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'templates_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -10,7 +11,8 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
-  final _server = TextEditingController();
+  final _local = TextEditingController();
+  final _external = TextEditingController();
   final _key = TextEditingController();
   final _senders = TextEditingController();
   final _payVf = TextEditingController();
@@ -42,7 +44,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   Future<void> _load() async {
     final p = await Settings.prefs();
-    _server.text = p.getString(Settings.kServer) ?? '';
+    _local.text = p.getString(Settings.kLocal) ?? '';
+    _external.text = p.getString(Settings.kExternal) ?? p.getString(Settings.kServer) ?? '';
     _key.text = p.getString(Settings.kKey) ?? '';
     _senders.text = p.getString(Settings.kSenders) ?? Settings.defaultSenders;
     if (p.getString(Settings.kSenders) == null) await p.setString(Settings.kSenders, Settings.defaultSenders);
@@ -94,7 +97,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   Future<void> _save() async {
     final p = await Settings.prefs();
-    await p.setString(Settings.kServer, _server.text.trim());
+    await p.setString(Settings.kLocal, _local.text.trim());
+    await p.setString(Settings.kExternal, _external.text.trim());
+    await p.remove(Settings.kServer);
+    Resolver.current = null;
     await p.setString(Settings.kKey, _key.text.trim());
     await p.setString(Settings.kSenders, _senders.text.trim());
     if (mounted) snack(context, 'تم الحفظ');
@@ -106,9 +112,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     setState(() => _status = 'جاري الفحص...');
     try {
       final r = await Api.req('GET', '/api/manager/ping') as Map;
+      final via = Resolver.via.isEmpty ? '' : ' (عن طريق ${Resolver.via})';
       setState(() => _status = r['sas'] == true
-          ? '✓ متصل بسيرفر الشحن، ودخول الأدمن على SAS شغال'
-          : '⚠ متصل بسيرفر الشحن، بس دخول SAS فشل: ${r['error']}');
+          ? '✓ متصل بسيرفر الشحن$via، ودخول الأدمن على SAS شغال'
+          : '⚠ متصل بسيرفر الشحن$via، بس دخول SAS فشل: ${r['error']}');
     } on ApiError catch (e) {
       setState(() => _status = '✗ ${e.message}');
     }
@@ -125,6 +132,18 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.text_snippet_outlined, color: kAccent),
+          title: const Text('قوالب رسائل التحويل'),
+          subtitle: const Text('علّم التطبيق شكل رسائل فودافون كاش والبنك'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => Scaffold(appBar: AppBar(title: const Text('قوالب الرسائل')), body: const TemplatesPage()),
+          )),
+        ),
+      ),
       CardBox(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('بيانات التحويل اللي بتظهر للعملاء', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -166,10 +185,25 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           const Text('سيرفر الشحن', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
           TextField(
-            controller: _server,
+            controller: _local,
             textDirection: TextDirection.ltr,
             keyboardType: TextInputType.url,
-            decoration: const InputDecoration(labelText: 'العنوان', hintText: 'http://41.x.x.x:8090'),
+            decoration: const InputDecoration(
+              labelText: 'الـ IP الداخلي',
+              hintText: 'http://192.168.1.20:8090',
+              helperText: 'بيتجرب الأول على الواي فاي (5 ثواني)',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _external,
+            textDirection: TextDirection.ltr,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'الـ IP الخارجي',
+              hintText: 'http://41.x.x.x:8090',
+              helperText: 'على الداتا على طول، أو بعد فشل الداخلي (12 ثانية)',
+            ),
           ),
           const SizedBox(height: 10),
           TextField(

@@ -1,12 +1,14 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'pages/profiles_page.dart';
 import 'pages/requests_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sms_page.dart';
-import 'pages/templates_page.dart';
+import 'pages/users_page.dart';
 
 const kPrimary = Color(0xFF1E1E2E);
 const kAccent = Color(0xFF00A383);
@@ -50,6 +52,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _index = 0;
   Timer? _timer;
+  StreamSubscription<List<ConnectivityResult>>? _net;
 
   @override
   void initState() {
@@ -57,11 +60,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _flush();
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => _flush());
+    // لما الشبكة تتغير (واي فاي ↔ داتا) نعيد اختيار العنوان
+    _net = Connectivity().onConnectivityChanged.listen((_) {
+      Resolver.current = null;
+      _flush();
+    });
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _net?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -82,17 +91,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    const titles = ['طلبات الشحن', 'رسائل التحويل', 'قوالب الرسائل', 'الإعدادات'];
+    const titles = ['المشتركين', 'البروفيلات', 'طلبات الشحن', 'رسائل التحويل', 'الإعدادات'];
     return Scaffold(
       appBar: AppBar(title: Text(titles[_index])),
-      body: IndexedStack(index: _index, children: const [RequestsPage(), SmsPage(), TemplatesPage(), SettingsPage()]),
+      body: IndexedStack(index: _index, children: const [UsersPage(), ProfilesPage(), RequestsPage(), SmsPage(), SettingsPage()]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
+        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         destinations: const [
+          NavigationDestination(icon: Icon(Icons.people_outline), selectedIcon: Icon(Icons.people), label: 'المشتركين'),
+          NavigationDestination(icon: Icon(Icons.speed_outlined), selectedIcon: Icon(Icons.speed), label: 'البروفيلات'),
           NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'الطلبات'),
           NavigationDestination(icon: Icon(Icons.sms_outlined), label: 'الرسائل'),
-          NavigationDestination(icon: Icon(Icons.text_snippet_outlined), label: 'القوالب'),
           NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'الإعدادات'),
         ],
       ),

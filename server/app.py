@@ -406,6 +406,109 @@ def set_pay_info(body: PayInfoIn):
     return current_pay_info()
 
 
+# ---------------------------------------------------------------- المشتركين والبروفيلات
+_cache = {}
+_cache_lock = threading.Lock()
+
+
+def cached(key, ttl, fn, refresh=False):
+    with _cache_lock:
+        c = _cache.get(key)
+        if c and not refresh and c[0] > time.time():
+            return c[1]
+    val = fn()
+    with _cache_lock:
+        _cache[key] = (time.time() + ttl, val)
+    return val
+
+
+def _first(d, *keys):
+    for k in keys:
+        cur = d
+        for part in k.split("."):
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        if cur not in (None, ""):
+            return cur
+    return None
+
+
+def norm_profile(p):
+    return {
+        "id": _first(p, "id", "profile_id"),
+        "name": _first(p, "name", "profile_name") or "-",
+        "price": _first(p, "price", "unit_price", "cost"),
+        "type": _first(p, "type", "service_type"),
+        "speed": _first(p, "speed", "downrate", "download_rate", "rate_limit"),
+        "traffic": _first(p, "traffic", "traffic_limit", "quota"),
+        "duration": _first(p, "duration", "expiration_value", "expiration_amount"),
+        "enabled": _first(p, "enabled", "status"),
+    }
+
+
+def norm_user(u, profiles_by_id):
+    pid = _first(u, "profile_id", "profile_details.id", "profile.id")
+    pname = _first(u, "profile_details.name", "profile_name", "profile.name") or \
+        (profiles_by_id.get(str(pid), {}).get("name") if pid is not None else None)
+    name = " ".join(x for x in [_first(u, "firstname") or "", _first(u, "lastname") or ""] if x).strip()
+    return {
+        "id": _first(u, "id"),
+        "username": _first(u, "username") or "-",
+        "name": name or _first(u, "name"),
+        "profile_id": pid,
+        "profile_name": pname or "-",
+        "expiration": _first(u, "expiration"),
+        "remaining_days": _first(u, "remaining_days"),
+        "balance": _first(u, "balance"),
+        "phone": _first(u, "phone", "mobile"),
+        "parent": _first(u, "parent_username", "parent_details.username"),
+        "enabled": _first(u, "enabled"),
+        "online": _first(u, "online_status", "online"),
+        "mac": _first(u, "mac", "mac_address"),
+        "ip": _first(u, "static_ip", "framedipaddress"),
+    }
+
+
+def load_profiles(refresh=False):
+    return cached("profiles", 300, lambda: [norm_profile(p) for p in sas_admin.list_profiles()], refresh)
+
+
+def load_users(refresh=False):
+    def fn():
+        try:
+            by_id = {str(p["id"]): p for p in load_profiles()}
+        except SasError:
+            by_id = {}
+        return [norm_user(u, by_id) for u in sas_admin.list_users()]
+    return cached("users", 60, fn, refresh)
+
+
+@app.get("/api/manager/users", dependencies=[Depends(manager_auth)])
+def manager_users(refresh: bool = False):
+    try:
+        users = load_users(refresh)
+    except SasError as e:
+        raise HTTPException(502, str(e))
+    return {"data": users, "total": len(users)}
+
+
+@app.get("/api/manager/profiles", dependencies=[Depends(manager_auth)])
+def manager_profiles(refresh: bool = False):
+    try:
+        profiles = load_profiles(refresh)
+    except SasError as e:
+        raise HTTPException(502, str(e))
+    counts = {}
+    try:
+        for u in load_users(refresh):
+            k = str(u["profile_id"]) if u["profile_id"] is not None else u["profile_name"]
+            counts[k] = counts.get(k, 0) + 1
+    except SasError:
+        pass
+    for p in profiles:
+        p["users_count"] = counts.get(str(p["id"]), counts.get(p["name"], 0))
+    return {"data": profiles, "total": len(profiles)}
+
+
 @app.get("/api/manager/templates", dependencies=[Depends(manager_auth)])
 def list_templates():
     return {"data": q("SELECT * FROM templates ORDER BY id")}
