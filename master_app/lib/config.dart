@@ -7,7 +7,7 @@ class AppConfig {
 
   /// الـ IP الداخلي لسيرفر SAS (بيتجرب الأول لما الموبايل يكون على واي فاي).
   /// مثال: ['http://192.168.1.10']
-  static const List<String> localServers = [];
+  static const List<String> localServers = ['http://192.168.70.77'];
 
   /// الـ IP الخارجي أو الدومين (بيتجرب لو الداخلي مردش، أو لو المشترك على موبايل داتا).
   /// مثال: ['http://41.33.10.20:8080']
