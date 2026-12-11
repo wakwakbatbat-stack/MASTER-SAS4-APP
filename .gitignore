@@ -4,3 +4,5 @@ pubspec.lock
 __pycache__/
 *.db
 .env
+server/proofs/
+server/releases/
