@@ -8,16 +8,19 @@ import '../utils/data.dart';
 import '../widgets/common.dart';
 import 'topup_screen.dart';
 
+/// الصفحة الرئيسية — تصميم "بطاقة المحفظة" (داكن)
 class DashboardTab extends StatefulWidget {
-  const DashboardTab({super.key});
+  /// فتح تبويب الدعم / السجلات من الصفحة الرئيسية
+  final VoidCallback? onOpenSupport;
+  final VoidCallback? onOpenRecords;
+  const DashboardTab({super.key, this.onOpenSupport, this.onOpenRecords});
   @override
   State<DashboardTab> createState() => _DashboardTabState();
 }
 
 class _DashboardTabState extends State<DashboardTab> {
   Map<String, dynamic>? _data;
-  List<double> _dailyDown = [];
-  List<double> _dailyUp = [];
+  List<Map> _ops = [];
   String? _error;
   bool _loading = true;
 
@@ -56,7 +59,7 @@ class _DashboardTabState extends State<DashboardTab> {
         merged.addAll(asMap(r));
       }
       _data = merged;
-      await _loadTraffic(merged);
+      await _loadOps();
     } on SasException catch (e) {
       if (e.unauthorized) {
         goToLogin();
@@ -67,73 +70,48 @@ class _DashboardTabState extends State<DashboardTab> {
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _loadTraffic(Map<String, dynamic> d) async {
-    final now = DateTime.now();
-    try {
-      final res = await SasApi.instance.post(Endpoints.traffic, {
-        'report_type': 'daily',
-        'month': now.month,
-        'year': now.year,
-        'user_id': pick(d, ['id', 'user_id', 'user.id']),
-      });
-      final body = res is Map && res['data'] != null ? res['data'] : res;
-      List<double> toD(dynamic l) => l is List ? l.map((e) => (asNum(e) ?? 0).toDouble()).toList() : <double>[];
-      if (body is Map && (body['rx'] is List || body['tx'] is List)) {
-        // في SAS: rx = رفع من المشترك، tx = تحميل للمشترك
-        _dailyUp = toD(body['rx']);
-        _dailyDown = toD(body['tx']);
-      } else if (body is List) {
-        _dailyDown = body.map((e) => (asNum(pick(e, ['download', 'tx', 'acctoutputoctets'])) ?? 0).toDouble()).toList();
-        _dailyUp = body.map((e) => (asNum(pick(e, ['upload', 'rx', 'acctinputoctets'])) ?? 0).toDouble()).toList();
-      }
-    } catch (_) {
-      // تقرير الاستهلاك اختياري
+  /// آخر العمليات من كشف الحساب (ولو مش متاح: المدفوعات)
+  Future<void> _loadOps() async {
+    for (final ep in [Endpoints.journal, Endpoints.payments]) {
+      try {
+        final res = await SasApi.instance.post(ep, {
+          'page': 1,
+          'count': 6,
+          'sortBy': 'created_at',
+          'direction': 'desc',
+          'search': '',
+        });
+        final list = asList(res).whereType<Map>().toList();
+        if (list.isNotEmpty) {
+          _ops = list;
+          return;
+        }
+      } catch (_) {}
     }
-  }
-
-  Future<void> _redeem() async {
-    final ctrl = TextEditingController();
-    final pin = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('شحن بكارت'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          textDirection: TextDirection.ltr,
-          decoration: const InputDecoration(labelText: 'رقم الكارت', prefixIcon: Icon(Icons.credit_card)),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(90, 44)),
-            onPressed: () => Navigator.pop(c, ctrl.text.trim()),
-            child: const Text('شحن'),
-          ),
-        ],
-      ),
-    );
-    if (pin == null || pin.isEmpty || !mounted) return;
-    await _run(() => SasApi.instance.post(Endpoints.redeem, {'pin': pin}), 'تم شحن الكارت بنجاح');
+    _ops = [];
   }
 
   Future<void> _activate() async {
-    final ok = await confirm(context, 'تجديد الاشتراك', 'هيتم تجديد الباقة الحالية وخصم قيمتها من رصيدك. متأكد؟');
+    final ok = await confirm(context, 'تجديد الباقة', 'هيتم تجديد الباقة الحالية وخصم قيمتها من رصيدك. متأكد؟');
     if (!ok || !mounted) return;
-    await _run(() => SasApi.instance.post(Endpoints.activate, {}), 'تم تجديد الاشتراك بنجاح');
-  }
-
-  Future<void> _run(Future<dynamic> Function() action, String success) async {
     try {
-      final res = await action();
+      final res = await SasApi.instance.post(Endpoints.activate, {});
       if (!mounted) return;
-      showSnack(context, SasApi.translateMessage(res) ?? success);
+      showSnack(context, SasApi.translateMessage(res) ?? 'تم تجديد الباقة بنجاح');
       _load();
     } on SasException catch (e) {
-      if (!mounted) return;
-      showSnack(context, e.message, error: true);
+      if (mounted) showSnack(context, e.message, error: true);
     }
+  }
+
+  Future<void> _openTopup() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TopupScreen()));
+    _load();
+  }
+
+  String _greeting() {
+    final h = DateTime.now().hour;
+    return h < 12 ? 'صباح الخير' : 'مساء الخير';
   }
 
   @override
@@ -142,9 +120,7 @@ class _DashboardTabState extends State<DashboardTab> {
     if (_error != null && _data == null) return ErrorView(message: _error!, onRetry: _load);
     final d = _data ?? {};
 
-    final first = pick(d, ['firstname', 'first_name']) ?? '';
-    final last = pick(d, ['lastname', 'last_name']) ?? '';
-    final fullName = '$first $last'.trim();
+    final first = '${pick(d, ['firstname', 'first_name']) ?? ''}'.trim();
     final username = pick(d, ['username', 'user.username'])?.toString() ?? '';
     final package = pick(d, ['profile_name', 'profile.name', 'service.name', 'package_name', 'package'])?.toString() ?? '-';
     final status = pick(d, ['subscription_status', 'status_name', 'status_text'])?.toString();
@@ -153,104 +129,147 @@ class _DashboardTabState extends State<DashboardTab> {
     final remainingTraffic = pick(d, ['remaining_traffic', 'remaining_rxtx', 'remaining_download']);
     final trafficLimit = asNum(pick(d, ['traffic_limit', 'profile.traffic_limit']));
     final balance = pick(d, ['balance', 'credit']);
-    final online = pick(d, ['online', 'is_online', 'online_status']);
 
-    double? trafficProgress;
     final rem = asNum(remainingTraffic);
-    if (rem != null && trafficLimit != null && trafficLimit > 0) {
-      trafficProgress = (rem / trafficLimit).clamp(0, 1).toDouble();
-    }
+    final hasQuota = rem != null && trafficLimit != null && trafficLimit > 0;
+    final progress = hasQuota ? (rem / trafficLimit).clamp(0, 1).toDouble() : null;
+
+    final actions = <Widget>[
+      _action(Icons.autorenew, 'تجديد الباقة', _activate),
+      if (TopupApi.enabled) _action(Icons.swap_horiz, 'شحن بالتحويل', _openTopup),
+      _action(Icons.chat_bubble_outline, 'الدعم', widget.onOpenSupport ?? () {}),
+    ];
 
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
         children: [
-          _header(fullName.isEmpty ? username : fullName, username, package, status, online),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: Row(children: [
-              Expanded(
-                child: _statCard(
-                  icon: Icons.event_available,
-                  title: 'الأيام المتبقية',
-                  value: remainingDays == null ? '-' : remainingDays.toStringAsFixed(0),
-                  sub: 'ينتهي ${fmtDate(expiration)}',
-                  progress: remainingDays == null ? null : (remainingDays / 30).clamp(0, 1).toDouble(),
-                  color: AppConfig.accent,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _statCard(
-                  icon: Icons.data_usage,
-                  title: 'الرصيد المتبقي',
-                  value: remainingTraffic == null ? 'غير محدود' : fmtBytes(remainingTraffic),
-                  sub: trafficLimit == null || trafficLimit == 0 ? 'الباقة: $package' : 'من ${fmtBytes(trafficLimit)}',
-                  progress: trafficProgress,
-                  color: const Color(0xFF6C5CE7),
-                ),
-              ),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: Row(children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _redeem,
-                  icon: const Icon(Icons.credit_card),
-                  label: const Text('شحن كارت'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-                  onPressed: _activate,
-                  icon: const Icon(Icons.autorenew),
-                  label: const Text('تجديد الباقة'),
-                ),
-              ),
-            ]),
-          ),
-          if (TopupApi.enabled)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(50),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                onPressed: () async {
-                  await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TopupScreen()));
-                  _load();
-                },
-                icon: const Icon(Icons.account_balance_wallet_outlined),
-                label: const Text('شحن رصيد بالتحويل (فودافون كاش / إنستاباي)'),
-              ),
+          // ---------- الترحيب
+          Row(children: [
+            const Text(AppConfig.appName, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+            const Spacer(),
+            Text('${_greeting()}${first.isNotEmpty ? '، $first' : ''}',
+                style: const TextStyle(color: AppConfig.textMuted, fontSize: 14)),
+          ]),
+          const SizedBox(height: 18),
+
+          // ---------- بطاقة الاشتراك
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: AppConfig.primary,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [BoxShadow(color: AppConfig.primary.withValues(alpha: 0.35), blurRadius: 40, offset: const Offset(0, 16))],
             ),
-          SectionCard(
-            title: 'تفاصيل الاشتراك',
-            icon: Icons.info_outline,
-            child: Column(children: [
-              InfoRow('الباقة', package, icon: Icons.wifi),
-              InfoRow('تاريخ الانتهاء', fmtDate(expiration), icon: Icons.event),
-              if (balance != null) InfoRow('الرصيد', fmtMoney(balance), icon: Icons.account_balance_wallet_outlined),
-              if (pick(d, ['framedipaddress', 'static_ip', 'ip']) != null)
-                InfoRow('IP', pick(d, ['framedipaddress', 'static_ip', 'ip']).toString(), icon: Icons.lan_outlined),
-              if (pick(d, ['mac', 'mac_address', 'callingstationid']) != null)
-                InfoRow('MAC', pick(d, ['mac', 'mac_address', 'callingstationid']).toString(), icon: Icons.router_outlined),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('الباقة الحالية', style: TextStyle(color: Color(0xFFE0E7FF), fontSize: 12)),
+                    Text(package, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800)),
+                  ]),
+                ),
+                if (status != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
+                    child: Text(status, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+              ]),
+              const SizedBox(height: 18),
+              Row(children: [
+                const Text('الرصيد المتبقي', style: TextStyle(color: Colors.white, fontSize: 13)),
+                const Spacer(),
+                Text(
+                  remainingTraffic == null
+                      ? 'غير محدود'
+                      : hasQuota
+                          ? '${fmtBytes(rem)} / ${fmtBytes(trafficLimit)}'
+                          : fmtBytes(remainingTraffic),
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+              ]),
+              if (progress != null) ...[
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 8,
+                    color: Colors.white,
+                    backgroundColor: Colors.white.withValues(alpha: 0.22),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('ينتهي', style: TextStyle(color: Color(0xFFE0E7FF), fontSize: 11)),
+                    Text(fmtDate(expiration).split(' ').first,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                    if (remainingDays != null)
+                      Text('باقي ${remainingDays.toStringAsFixed(0)} يوم',
+                          style: const TextStyle(color: Color(0xFFE0E7FF), fontSize: 12)),
+                  ]),
+                ),
+                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  if (balance != null) ...[
+                    const Text('الرصيد', style: TextStyle(color: Color(0xFFE0E7FF), fontSize: 11)),
+                    Text(fmtMoney(balance), style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                  ] else
+                    Text(username,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(color: Colors.white, fontSize: 15, letterSpacing: 2)),
+                ]),
+              ]),
             ]),
           ),
-          if (_dailyDown.isNotEmpty || _dailyUp.isNotEmpty)
-            SectionCard(title: 'استهلاك الشهر الحالي', icon: Icons.bar_chart, child: _trafficChart()),
-          SectionCard(
+          const SizedBox(height: 18),
+
+          // ---------- الأزرار
+          Row(children: [
+            for (var i = 0; i < actions.length; i++) ...[
+              if (i > 0) const SizedBox(width: 12),
+              Expanded(child: actions[i]),
+            ],
+          ]),
+          const SizedBox(height: 18),
+
+          // ---------- آخر العمليات
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(20)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                const Text('آخر العمليات', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const Spacer(),
+                if (widget.onOpenRecords != null)
+                  TextButton(onPressed: widget.onOpenRecords, child: const Text('الكل')),
+              ]),
+              if (_ops.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text('مفيش عمليات لسه', textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
+                )
+              else
+                ..._ops.map(_opRow),
+            ]),
+          ),
+          const SizedBox(height: 14),
+
+          // ---------- كل البيانات
+          Container(
+            decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(20)),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Theme(
               data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                leading: const Icon(Icons.list_alt, color: AppConfig.primary),
+                leading: const Icon(Icons.list_alt, color: AppConfig.accent),
                 title: const Text('كل بيانات الحساب', style: TextStyle(fontWeight: FontWeight.bold)),
                 children: flatScalars(d)
                     .entries
@@ -265,149 +284,54 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
-  Widget _header(String name, String username, String package, String? status, dynamic online) {
-    final isOnline = online == true || online == 1 || online?.toString() == '1' || online?.toString() == 'true';
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 16, 16, 14),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
+  Widget _action(IconData icon, String label, VoidCallback onTap) => InkWell(
         borderRadius: BorderRadius.circular(22),
-        gradient: const LinearGradient(colors: [AppConfig.primary, Color(0xFF1976D2)]),
-      ),
-      child: Row(children: [
-        CircleAvatar(
-          radius: 28,
-          backgroundColor: Colors.white24,
-          child: Text(name.isEmpty ? '?' : name.characters.first.toUpperCase(),
-              style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(name, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            if (username.isNotEmpty && username != name)
-              Text(username, style: const TextStyle(color: Colors.white70), textDirection: TextDirection.ltr),
-            const SizedBox(height: 6),
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              _chip(package, Icons.wifi),
-              if (status != null) _chip(status, Icons.verified_user_outlined),
-              if (online != null) _chip(isOnline ? 'متصل الآن' : 'غير متصل', Icons.circle, color: isOnline ? Colors.greenAccent : Colors.white54),
-            ]),
-          ]),
-        ),
-      ]),
-    );
-  }
-
-  Widget _chip(String text, IconData icon, {Color color = Colors.white}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(20)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+        onTap: onTap,
+        child: Column(children: [
+          Container(
+            height: 76,
+            width: double.infinity,
+            decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(22)),
+            child: Icon(icon, size: 30, color: AppConfig.accent),
+          ),
+          const SizedBox(height: 8),
+          Text(label, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
         ]),
       );
 
-  Widget _statCard({
-    required IconData icon,
-    required String title,
-    required String value,
-    required String sub,
-    required Color color,
-    double? progress,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 12, offset: const Offset(0, 4))],
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Icon(icon, color: color, size: 20),
-          const SizedBox(width: 6),
-          Flexible(child: Text(title, style: TextStyle(color: Colors.grey.shade700, fontSize: 13))),
-        ]),
-        const SizedBox(height: 10),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: AlignmentDirectional.centerStart,
-          child: Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+  Widget _opRow(Map o) {
+    final desc = '${pick(o, ['description', 'comment', 'type', 'notes']) ?? 'عملية'}';
+    final cr = asNum(o['cr']);
+    final dr = asNum(o['dr']);
+    final amount = asNum(pick(o, ['amount']));
+    String text;
+    Color color;
+    if (cr != null && cr > 0) {
+      text = '+${fmtMoney(cr)}';
+      color = const Color(0xFF34D399);
+    } else if (dr != null && dr > 0) {
+      text = '−${fmtMoney(dr)}';
+      color = const Color(0xFFF87171);
+    } else if (amount != null) {
+      text = fmtMoney(amount);
+      color = amount < 0 ? const Color(0xFFF87171) : const Color(0xFF34D399);
+    } else {
+      text = fmtDate(o['created_at']);
+      color = AppConfig.textMuted;
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+            if (o['created_at'] != null)
+              Text(fmtDate(o['created_at']), style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
+          ]),
         ),
-        if (progress != null) ...[
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(value: progress, minHeight: 7, color: color, backgroundColor: color.withValues(alpha: 0.15)),
-          ),
-        ],
-        const SizedBox(height: 8),
-        Text(sub, style: TextStyle(color: Colors.grey.shade600, fontSize: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+        const SizedBox(width: 8),
+        Text(text, textDirection: TextDirection.ltr, style: TextStyle(color: color, fontWeight: FontWeight.w700)),
       ]),
     );
   }
-
-  Widget _trafficChart() {
-    final days = _dailyDown.length > _dailyUp.length ? _dailyDown.length : _dailyUp.length;
-    double maxV = 1;
-    double totalDown = 0, totalUp = 0;
-    for (var i = 0; i < days; i++) {
-      final dn = i < _dailyDown.length ? _dailyDown[i] : 0.0;
-      final up = i < _dailyUp.length ? _dailyUp[i] : 0.0;
-      totalDown += dn;
-      totalUp += up;
-      if (dn + up > maxV) maxV = dn + up;
-    }
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-        _legend('تحميل', fmtBytes(totalDown), AppConfig.primary),
-        _legend('رفع', fmtBytes(totalUp), AppConfig.accent),
-      ]),
-      const SizedBox(height: 14),
-      SizedBox(
-        height: 140,
-        child: Directionality(
-          textDirection: TextDirection.ltr,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: List.generate(days, (i) {
-              final dn = i < _dailyDown.length ? _dailyDown[i] : 0.0;
-              final up = i < _dailyUp.length ? _dailyUp[i] : 0.0;
-              return Expanded(
-                child: Tooltip(
-                  message: 'يوم ${i + 1}\n↓ ${fmtBytes(dn)}\n↑ ${fmtBytes(up)}',
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1),
-                    child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-                      Container(height: 120 * up / maxV, color: AppConfig.accent),
-                      Container(
-                        height: 120 * dn / maxV,
-                        decoration: const BoxDecoration(
-                          color: AppConfig.primary,
-                          borderRadius: BorderRadius.vertical(bottom: Radius.circular(2)),
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text('${i + 1}', style: const TextStyle(fontSize: 7)),
-                    ]),
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ),
-    ]);
-  }
-
-  Widget _legend(String label, String value, Color color) => Column(children: [
-        Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 6),
-          Text(label, style: TextStyle(color: Colors.grey.shade700)),
-        ]),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
-      ]);
 }

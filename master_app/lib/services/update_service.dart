@@ -138,7 +138,7 @@ class _UpdateDialogState extends State<_UpdateDialog> with WidgetsBindingObserve
               Text('النسخة ${r['version_name']}  •  ${fmtBytes(r['size'])}', textAlign: TextAlign.center),
               if (notes.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                Text(notes, textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade700)),
+                Text(notes, textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
               ],
               if (widget.force)
                 const Padding(

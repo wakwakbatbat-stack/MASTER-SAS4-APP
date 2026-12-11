@@ -39,9 +39,9 @@ class EmptyView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListView(children: [
         const SizedBox(height: 120),
-        Icon(Icons.inbox_outlined, size: 56, color: Colors.grey.shade400),
+        Icon(Icons.inbox_outlined, size: 56, color: AppConfig.textMuted),
         const SizedBox(height: 8),
-        Text(text, textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600)),
+        Text(text, textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
       ]);
 }
 
@@ -57,9 +57,9 @@ class SectionCard extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 14),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppConfig.surface,
         borderRadius: BorderRadius.circular(18),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 12, offset: const Offset(0, 4))],
+        boxShadow: const [],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -92,8 +92,8 @@ class InfoRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (icon != null) ...[Icon(icon, size: 18, color: Colors.grey.shade600), const SizedBox(width: 8)],
-          Text(label, style: TextStyle(color: Colors.grey.shade700)),
+          if (icon != null) ...[Icon(icon, size: 18, color: AppConfig.textMuted), const SizedBox(width: 8)],
+          Text(label, style: TextStyle(color: AppConfig.textMuted)),
           const SizedBox(width: 12),
           Expanded(
             child: Text(value,

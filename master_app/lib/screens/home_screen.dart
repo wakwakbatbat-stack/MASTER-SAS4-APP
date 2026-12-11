@@ -34,28 +34,94 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const _titles = [AppConfig.appName, 'السجلات', 'الدعم الفني', 'حسابي'];
 
+  static const _tabs = [
+    (Icons.home_outlined, Icons.home_rounded, 'الرئيسية'),
+    (Icons.receipt_long_outlined, Icons.receipt_long, 'السجلات'),
+    (Icons.support_agent_outlined, Icons.support_agent, 'الدعم'),
+    (Icons.person_outline, Icons.person, 'حسابي'),
+  ];
+
+  void _go(int i) => setState(() => _index = i);
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(_titles[_index])),
-      body: Column(children: [
-        const FaultBanner(),
-        Expanded(
-          child: IndexedStack(
-            index: _index,
-            children: const [DashboardTab(), RecordsTab(), TicketsTab(), AccountTab()],
+      // الرئيسية ليها عنوانها جوه الصفحة نفسها
+      appBar: _index == 0 ? null : AppBar(title: Text(_titles[_index])),
+      body: SafeArea(
+        bottom: false,
+        child: Column(children: [
+          const FaultBanner(),
+          Expanded(
+            child: IndexedStack(
+              index: _index,
+              children: [
+                DashboardTab(onOpenSupport: () => _go(2), onOpenRecords: () => _go(1)),
+                const RecordsTab(),
+                const TicketsTab(),
+                const AccountTab(),
+              ],
+            ),
           ),
+        ]),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppConfig.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          ),
+          child: Row(children: [
+            for (var i = 0; i < _tabs.length; i++) Expanded(child: _navItem(i)),
+          ]),
         ),
-      ]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.speed_outlined), selectedIcon: Icon(Icons.speed), label: 'الرئيسية'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'السجلات'),
-          NavigationDestination(icon: Icon(Icons.support_agent_outlined), selectedIcon: Icon(Icons.support_agent), label: 'الدعم'),
-          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'حسابي'),
-        ],
+      ),
+    );
+  }
+
+  /// كل أيقونة جوه مربع؛ المختارة مليانة بلون التطبيق
+  Widget _navItem(int i) {
+    final (icon, selectedIcon, label) = _tabs[i];
+    final selected = i == _index;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _go(i),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+              width: 50,
+              height: 46,
+              decoration: BoxDecoration(
+                color: selected ? AppConfig.primary : AppConfig.surface2,
+                borderRadius: BorderRadius.circular(15),
+                boxShadow: selected
+                    ? [BoxShadow(color: AppConfig.primary.withValues(alpha: 0.45), blurRadius: 14, offset: const Offset(0, 5))]
+                    : null,
+              ),
+              child: Icon(selected ? selectedIcon : icon, size: 24, color: selected ? Colors.white : AppConfig.textMuted),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                color: selected ? AppConfig.accent : AppConfig.textMuted,
+              ),
+            ),
+          ]),
+        ),
       ),
     );
   }

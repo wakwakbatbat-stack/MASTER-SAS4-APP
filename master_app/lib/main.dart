@@ -29,8 +29,11 @@ class MasterApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = ColorScheme.fromSeed(
       seedColor: AppConfig.primary,
+      brightness: Brightness.dark,
       primary: AppConfig.primary,
+      onPrimary: Colors.white,
       secondary: AppConfig.accent,
+      surface: AppConfig.surface,
     );
     return MaterialApp(
       title: AppConfig.appName,
@@ -39,16 +42,19 @@ class MasterApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFFF3F5FA),
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: AppConfig.background,
+        fontFamilyFallback: const ['Cairo'],
         appBarTheme: const AppBarTheme(
-          backgroundColor: AppConfig.primary,
+          backgroundColor: AppConfig.background,
           foregroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
           centerTitle: true,
           elevation: 0,
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white,
+          fillColor: AppConfig.surface2,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         ),

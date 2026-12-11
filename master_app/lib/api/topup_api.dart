@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
@@ -21,14 +22,29 @@ class TopupApi {
         'Authorization': 'Bearer ${SasApi.instance.token ?? ''}',
       };
 
-  List<String> get _order {
-    final list = AppConfig.topupServers.map((e) => e.endsWith('/') ? e.substring(0, e.length - 1) : e).toList();
-    if (_working != null && list.remove(_working)) list.insert(0, _working!);
-    return list;
+  static bool _isPrivate(String url) {
+    final h = Uri.tryParse(url)?.host ?? '';
+    return h.startsWith('192.168.') || h.startsWith('10.') || RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(h);
   }
 
-  Future<dynamic> _req(String method, String path, [Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 10)]) async {
-    for (final base in _order) {
+  /// نفس طريقة SAS: واي فاي ← الداخلي (5 ث) ثم الخارجي (12 ث). داتا ← الخارجي على طول.
+  Future<List<(String, Duration)>> _order() async {
+    final all = AppConfig.topupServers.map((e) => e.endsWith('/') ? e.substring(0, e.length - 1) : e).toList();
+    var onWifi = true;
+    try {
+      final conn = await Connectivity().checkConnectivity();
+      onWifi = conn.contains(ConnectivityResult.wifi) || conn.contains(ConnectivityResult.ethernet);
+    } catch (_) {}
+    var list = all.where((u) => onWifi || !_isPrivate(u)).toList();
+    if (list.isEmpty) list = all;
+    if (_working != null && list.remove(_working)) list.insert(0, _working!);
+    return list
+        .map((u) => (u, _isPrivate(u) ? Duration(seconds: AppConfig.localTimeoutSeconds) : Duration(seconds: AppConfig.externalTimeoutSeconds)))
+        .toList();
+  }
+
+  Future<dynamic> _req(String method, String path, [Map<String, dynamic>? body, Duration? timeout]) async {
+    for (final (base, wait) in await _order()) {
       final uri = Uri.parse('$base$path');
       http.Response res;
       try {
@@ -37,7 +53,7 @@ class TopupApi {
           'DELETE' => http.delete(uri, headers: _headers),
           _ => http.get(uri, headers: _headers),
         };
-        res = await f.timeout(timeout);
+        res = await f.timeout(timeout ?? wait);
       } catch (_) {
         continue; // جرّب العنوان اللي بعده
       }

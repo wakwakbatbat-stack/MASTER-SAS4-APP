@@ -24,7 +24,7 @@ class RecordsTab extends StatelessWidget {
       length: 4,
       child: Column(children: [
         Material(
-          color: Colors.white,
+          color: AppConfig.surface,
           child: const TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,

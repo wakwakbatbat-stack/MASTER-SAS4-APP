@@ -41,7 +41,7 @@ sudo systemctl restart master-topup
 ## 2) تطبيق العميل
 في `master_app/lib/config.dart`:
 - `localServers` و`externalServers`: عناوين SAS
-- `topupServers`: عنوان سيرفر الشحن، زي `['http://41.x.x.x:8090']`
+- `topupServers`: عنوان سيرفر الشحن الداخلي والخارجي (نفس طريقة SAS: واي فاي ← الداخلي أولًا، داتا ← الخارجي)
 
 ## 3) تطبيق المدير
 1. نزّله على موبايلك اللي عليه خط فودافون كاش ورسائل البنك.

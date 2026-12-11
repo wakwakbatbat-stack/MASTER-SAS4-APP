@@ -30,10 +30,15 @@ class AppConfig {
   /// سيرفر الشحن بالتحويل (master-topup على سيرفر Ubuntu). بيتجرب بالترتيب.
   /// مثال: ['http://192.168.1.20:8090', 'http://41.33.10.20:8090']
   /// لو فاضي، زرار "شحن بالتحويل" مش هيظهر.
-  static const List<String> topupServers = [];
+  static const List<String> topupServers = ['http://192.168.70.77:8090', 'http://prince2ahmed.ddns.net:8090'];
 
-  static const Color primary = Color(0xFF0B3D91);
-  static const Color accent = Color(0xFF00B894);
+  // ألوان التصميم (بطاقة المحفظة — داكن)
+  static const Color primary = Color(0xFF4F46E5);
+  static const Color accent = Color(0xFFA5B4FC);
+  static const Color background = Color(0xFF0E1117);
+  static const Color surface = Color(0xFF171B24);
+  static const Color surface2 = Color(0xFF1F2430);
+  static const Color textMuted = Color(0xFF9CA3AF);
   static const String currency = 'ج.م';
 
   /// رقم الدعم (واتساب/اتصال) يظهر في صفحة "حسابي". سيبه فاضي لو مش عايزه.

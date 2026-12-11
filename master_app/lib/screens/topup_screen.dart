@@ -317,7 +317,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
         if (vf.isEmpty && ipa.isEmpty)
           const Text('الشحن بالتحويل متوقف مؤقتًا', style: TextStyle(color: Colors.red)),
         const SizedBox(height: 8),
-        Text((_info?['note'] ?? '').toString(), style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
+        Text((_info?['note'] ?? '').toString(), style: TextStyle(color: AppConfig.textMuted, fontSize: 13)),
       ]),
     );
   }
@@ -331,7 +331,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+              Text(label, style: TextStyle(fontSize: 12, color: AppConfig.textMuted)),
               Text(value, textDirection: TextDirection.ltr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             ]),
           ),
@@ -422,8 +422,8 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
         ]),
         const SizedBox(height: 6),
         Text('${r['method_name']} • ${r['sender']}', textDirection: TextDirection.ltr, textAlign: TextAlign.right,
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
-        Text(r['created']?.toString() ?? '', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+            style: TextStyle(color: AppConfig.textMuted, fontSize: 13)),
+        Text(r['created']?.toString() ?? '', style: TextStyle(color: AppConfig.textMuted, fontSize: 12)),
         if (status == 'pending') ...[
           const SizedBox(height: 8),
           Builder(builder: (_) {
@@ -451,7 +451,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
             style: TextStyle(fontSize: 12),
           ),
           if (r['proof_deadline'] != null)
-            Text('متاح لحد ${r['proof_deadline']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            Text('متاح لحد ${r['proof_deadline']}', style: TextStyle(fontSize: 11, color: AppConfig.textMuted)),
           const SizedBox(height: 8),
           Row(children: [
             Expanded(

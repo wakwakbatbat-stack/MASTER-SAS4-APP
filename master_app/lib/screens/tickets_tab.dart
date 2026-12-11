@@ -106,7 +106,7 @@ class _TicketsTabState extends State<TicketsTab> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(subject, style: const TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 4),
-              Text(fmtDate(date), style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+              Text(fmtDate(date), style: TextStyle(color: AppConfig.textMuted, fontSize: 12)),
             ]),
           ),
           if (status != null)
@@ -247,7 +247,7 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
             if (pick(t, ['body', 'message', 'description']) != null)
               Text(pick(t, ['body', 'message', 'description']).toString()),
             const SizedBox(height: 8),
-            Text(fmtDate(pick(t, ['created_at'])), style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+            Text(fmtDate(pick(t, ['created_at'])), style: TextStyle(color: AppConfig.textMuted, fontSize: 12)),
           ]),
         ),
         ..._messages.map((m) {
@@ -260,7 +260,7 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
               padding: const EdgeInsets.all(12),
               constraints: const BoxConstraints(maxWidth: 320),
               decoration: BoxDecoration(
-                color: fromAdmin ? AppConfig.primary.withValues(alpha: 0.08) : Colors.white,
+                color: fromAdmin ? AppConfig.primary.withValues(alpha: 0.25) : AppConfig.surface,
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -268,7 +268,7 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
                   const Text('الدعم الفني', style: TextStyle(fontWeight: FontWeight.bold, color: AppConfig.primary, fontSize: 12)),
                 Text(pick(m, ['body', 'message', 'reply', 'comment'])?.toString() ?? ''),
                 const SizedBox(height: 4),
-                Text(fmtDate(pick(m, ['created_at'])), style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
+                Text(fmtDate(pick(m, ['created_at'])), style: TextStyle(color: AppConfig.textMuted, fontSize: 11)),
               ]),
             ),
           );

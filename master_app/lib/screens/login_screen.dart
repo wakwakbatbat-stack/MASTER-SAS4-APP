@@ -57,7 +57,7 @@ class _LoginScreenState extends State<LoginScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [AppConfig.primary, Color(0xFF1565C0), Color(0xFFF3F5FA)],
+            colors: [AppConfig.primary, Color(0xFF2E2A8A), AppConfig.background],
             stops: [0, 0.35, 0.35],
           ),
         ),
@@ -81,7 +81,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: AppConfig.surface,
                         borderRadius: BorderRadius.circular(22),
                         boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 20)],
                       ),
