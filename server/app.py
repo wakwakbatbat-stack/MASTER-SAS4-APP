@@ -1,0 +1,428 @@
+"""سيرفر الشحن بالتحويل — الوسيط بين تطبيق العميل (Master) وتطبيق المدير.
+
+العميل: يسجّل طلب (الطريقة + الرقم المحوَّل منه + المبلغ).
+المدير: يبعت رسائل التحويل اللي بتوصل موبايله، والسيرفر يطابقها ويضيف الرصيد في SAS4.
+"""
+import hashlib
+import logging
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from pydantic import BaseModel
+
+from sas_client import SasAdmin, SasError, SasUserVerifier
+from sms_parser import normalize_phone, parse_sms, sender_matches
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+SAS_HOST = os.getenv("SAS_HOST", "http://127.0.0.1")
+MANAGER_KEY = os.getenv("MANAGER_KEY", "")
+DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "topup.db"))
+TTL_MIN = int(os.getenv("REQUEST_TTL_MINUTES", "60"))
+SMS_WINDOW_MIN = int(os.getenv("SMS_MATCH_WINDOW_MINUTES", "120"))
+MIN_AMOUNT = float(os.getenv("MIN_AMOUNT", "10"))
+MAX_AMOUNT = float(os.getenv("MAX_AMOUNT", "5000"))
+ALLOWED_SENDERS = [s.strip().lower() for s in os.getenv("ALLOWED_SMS_SENDERS", "").split(",") if s.strip()]
+TZ = ZoneInfo(os.getenv("TZ_NAME", "Africa/Cairo"))
+CURRENCY = os.getenv("CURRENCY", "ج.م")
+
+PAY_INFO = {
+    "vodafone": os.getenv("PAY_VODAFONE_NUMBER", ""),
+    "instapay": os.getenv("PAY_INSTAPAY_ADDRESS", ""),
+    "note": os.getenv("PAY_NOTE", "حوّل المبلغ الأول، وبعدها سجّل الطلب بنفس الرقم اللي حوّلت منه."),
+    "min": MIN_AMOUNT,
+    "max": MAX_AMOUNT,
+}
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("topup")
+
+sas_admin = SasAdmin(SAS_HOST, os.getenv("SAS_ADMIN_USER", ""), os.getenv("SAS_ADMIN_PASS", ""),
+                     os.getenv("SAS_DEPOSIT_ENDPOINT", "user/deposit"))
+sas_users = SasUserVerifier(SAS_HOST)
+
+app = FastAPI(title="Master Top-up Server")
+
+# ---------------------------------------------------------------- DB
+_db_lock = threading.RLock()
+_db = sqlite3.connect(DB_PATH, check_same_thread=False)
+_db.row_factory = sqlite3.Row
+_db.executescript("""
+CREATE TABLE IF NOT EXISTS requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL, sas_user_id TEXT,
+  method TEXT NOT NULL, sender TEXT NOT NULL, amount REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  sms_id INTEGER, note TEXT
+);
+CREATE TABLE IF NOT EXISTS sms(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sender TEXT, body TEXT, received_at INTEGER, created_at INTEGER,
+  method TEXT, amount REAL, phone TEXT, ref TEXT, template_id INTEGER,
+  hash TEXT UNIQUE, status TEXT, request_id INTEGER, note TEXT
+);
+CREATE TABLE IF NOT EXISTS settings(
+  key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS templates(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT, method TEXT NOT NULL, sender TEXT, template TEXT NOT NULL, created_at INTEGER
+);
+""")
+_db.commit()
+
+
+def q(sql, args=(), one=False, commit=False):
+    with _db_lock:
+        cur = _db.execute(sql, args)
+        if commit:
+            _db.commit()
+            return cur.lastrowid
+        rows = [dict(r) for r in cur.fetchall()]
+        return (rows[0] if rows else None) if one else rows
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def fmt(ts):
+    return datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M") if ts else None
+
+
+METHOD_NAMES = {"vodafone": "فودافون كاش", "instapay": "إنستاباي"}
+STATUS_NAMES = {
+    "pending": "في انتظار التحويل",
+    "completed": "تمت إضافة الرصيد",
+    "rejected": "مرفوض",
+    "expired": "انتهت مدة الطلب",
+    "failed": "تم التحويل — جاري الإضافة يدويًا",
+    "cancelled": "ملغي",
+}
+
+
+def present_request(r):
+    return {
+        **r,
+        "method_name": METHOD_NAMES.get(r["method"], r["method"]),
+        "status_name": STATUS_NAMES.get(r["status"], r["status"]),
+        "created": fmt(r["created_at"]),
+        "updated": fmt(r["updated_at"]),
+        "expires_at": r["created_at"] + TTL_MIN * 60 if r["status"] == "pending" else None,
+    }
+
+
+def present_sms(s):
+    return {**s, "received": fmt(s["received_at"]), "method_name": METHOD_NAMES.get(s["method"] or "", s["method"])}
+
+
+def expire_old():
+    q("UPDATE requests SET status='expired', updated_at=? WHERE status='pending' AND created_at < ?",
+      (now(), now() - TTL_MIN * 60), commit=True)
+
+
+# ---------------------------------------------------------------- matching
+_match_lock = threading.Lock()
+
+
+def complete_request(req, sms_id=None, amount=None, by="auto"):
+    amount = amount or req["amount"]
+    comment = f"شحن {METHOD_NAMES.get(req['method'], req['method'])} من {req['sender']} — طلب #{req['id']} ({by})"
+    try:
+        sas_admin.deposit(req["username"], req["sas_user_id"], amount, comment)
+    except SasError as e:
+        log.error("deposit failed for request %s: %s", req["id"], e)
+        q("UPDATE requests SET status='failed', sms_id=COALESCE(?, sms_id), note=?, updated_at=? WHERE id=?",
+          (sms_id, str(e), now(), req["id"]), commit=True)
+        return False, str(e)
+    q("UPDATE requests SET status='completed', amount=?, sms_id=COALESCE(?, sms_id), note=?, updated_at=? WHERE id=?",
+      (amount, sms_id, by, now(), req["id"]), commit=True)
+    log.info("request %s completed: %s %s to %s", req["id"], amount, CURRENCY, req["username"])
+    return True, None
+
+
+def try_match():
+    """يطابق الرسائل اللي لسه متطابقتش مع الطلبات المعلّقة."""
+    with _match_lock:
+        expire_old()
+        pending = q("SELECT * FROM requests WHERE status='pending' ORDER BY created_at")
+        if not pending:
+            return
+        smss = q("SELECT * FROM sms WHERE status='unmatched' AND received_at > ? ORDER BY received_at",
+                 (now() - SMS_WINDOW_MIN * 60,))
+        used = set()
+        for s in smss:
+            for r in pending:
+                if r["id"] in used:
+                    continue
+                if s["method"] and s["method"] != r["method"]:
+                    continue
+                if s["amount"] is None or abs(float(s["amount"]) - float(r["amount"])) > 0.01:
+                    continue
+                if not sender_matches(r["sender"], r["method"], s["phone"] or "", s["body"] or ""):
+                    continue
+                # التحويل لازم يكون بعد (أو قبل بقليل) تسجيل الطلب
+                if s["received_at"] < r["created_at"] - SMS_WINDOW_MIN * 60:
+                    continue
+                used.add(r["id"])
+                q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (r["id"], s["id"]), commit=True)
+                complete_request(r, sms_id=s["id"])
+                break
+
+
+# ---------------------------------------------------------------- auth
+def client_user(authorization: str = Header(default="")):
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "سجّل دخول الأول")
+    try:
+        u = sas_users.verify(token)
+    except SasError as e:
+        raise HTTPException(503, str(e))
+    if not u:
+        raise HTTPException(401, "انتهت الجلسة، سجّل دخول تاني")
+    return {"id": u[0], "username": u[1]}
+
+
+def manager_auth(x_manager_key: str = Header(default="")):
+    if not MANAGER_KEY or x_manager_key != MANAGER_KEY:
+        raise HTTPException(401, "مفتاح المدير غير صحيح")
+    return True
+
+
+# ---------------------------------------------------------------- client API
+class TopupIn(BaseModel):
+    method: str
+    sender: str
+    amount: float
+
+
+PAY_KEYS = ("vodafone", "instapay", "note")
+
+
+def current_pay_info():
+    """بيانات التحويل: اللي المدير غيّرها من التطبيق، وإلا القيم اللي في .env"""
+    info = dict(PAY_INFO)
+    updated = None
+    for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note')"):
+        info[row["key"].removeprefix("pay_")] = row["value"] or ""
+        updated = max(updated or 0, row["updated_at"] or 0)
+    info.update({"currency": CURRENCY, "ttl_minutes": TTL_MIN, "updated": fmt(updated)})
+    return info
+
+
+@app.get("/api/payment-info")
+def payment_info(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return current_pay_info()
+
+
+@app.post("/api/topup")
+def create_topup(body: TopupIn, user=Depends(client_user)):
+    method = body.method.strip().lower()
+    if method not in METHOD_NAMES:
+        raise HTTPException(400, "طريقة الدفع غير معروفة")
+    if not (MIN_AMOUNT <= body.amount <= MAX_AMOUNT):
+        raise HTTPException(400, f"المبلغ لازم يكون بين {MIN_AMOUNT:g} و {MAX_AMOUNT:g} {CURRENCY}")
+    sender = body.sender.strip()
+    if method == "vodafone":
+        sender = normalize_phone(sender)
+        if not sender:
+            raise HTTPException(400, "اكتب رقم فودافون كاش اللي حوّلت منه صح (11 رقم)")
+    elif len(sender) < 3:
+        raise HTTPException(400, "اكتب رقم الموبايل أو عنوان إنستاباي اللي حوّلت منه")
+
+    expire_old()
+    if q("SELECT id FROM requests WHERE username=? AND status='pending'", (user["username"],), one=True):
+        raise HTTPException(409, "عندك طلب لسه في الانتظار. استنى لحد ما يخلص أو الغيه")
+    other = q("SELECT id FROM requests WHERE status='pending' AND lower(sender)=lower(?) AND username<>?",
+              (sender, user["username"]), one=True)
+    if other:
+        raise HTTPException(409, "الرقم ده عليه طلب تاني قيد المراجعة، كلّم الدعم")
+
+    rid = q("INSERT INTO requests(username, sas_user_id, method, sender, amount, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+            (user["username"], str(user["id"]) if user["id"] else None, method, sender, round(body.amount, 2), now(), now()),
+            commit=True)
+    log.info("new request %s: %s %s %s from %s", rid, user["username"], method, body.amount, sender)
+    try_match()  # لو رسالة التحويل وصلت قبل الطلب
+    return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
+
+
+@app.get("/api/topup")
+def my_topups(user=Depends(client_user)):
+    expire_old()
+    rows = q("SELECT * FROM requests WHERE username=? ORDER BY id DESC LIMIT 20", (user["username"],))
+    return {"data": [present_request(r) for r in rows]}
+
+
+@app.delete("/api/topup/{rid}")
+def cancel_topup(rid: int, user=Depends(client_user)):
+    r = q("SELECT * FROM requests WHERE id=? AND username=?", (rid, user["username"]), one=True)
+    if not r:
+        raise HTTPException(404, "الطلب مش موجود")
+    if r["status"] != "pending":
+        raise HTTPException(400, "الطلب ده مينفعش يتلغي")
+    q("UPDATE requests SET status='cancelled', updated_at=? WHERE id=?", (now(), rid), commit=True)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- manager API
+class SmsIn(BaseModel):
+    sender: str = ""
+    body: str
+    received_at: int | None = None  # milliseconds
+
+
+class ApproveIn(BaseModel):
+    amount: float | None = None
+
+
+class RejectIn(BaseModel):
+    note: str | None = None
+
+
+class PayInfoIn(BaseModel):
+    vodafone: str = ""
+    instapay: str = ""
+    note: str = ""
+
+
+class TemplateIn(BaseModel):
+    name: str = ""
+    method: str
+    sender: str = ""
+    template: str
+
+
+@app.get("/api/manager/ping", dependencies=[Depends(manager_auth)])
+def ping():
+    try:
+        sas_admin.login()
+        return {"ok": True, "sas": True}
+    except SasError as e:
+        return {"ok": True, "sas": False, "error": str(e)}
+
+
+@app.post("/api/manager/sms", dependencies=[Depends(manager_auth)])
+def ingest_sms(s: SmsIn):
+    if ALLOWED_SENDERS and not any(a in s.sender.lower() for a in ALLOWED_SENDERS):
+        return {"status": "ignored", "reason": "المرسل مش من الجهات المسموحة"}
+    received = int(s.received_at / 1000) if s.received_at else now()
+    templates = q("SELECT * FROM templates")
+    p = parse_sms(s.sender, s.body, templates)
+    h = hashlib.sha256(f"{p.get('ref') or ''}|{s.sender}|{s.body.strip()}".encode()).hexdigest()
+    status = "unmatched" if p["incoming"] else "ignored"
+    try:
+        sid = q("INSERT INTO sms(sender, body, received_at, created_at, method, amount, phone, ref, template_id, hash, status, note) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (s.sender, s.body, received, now(), p["method"], p["amount"], p["phone"], p["ref"], p["template_id"], h,
+                 status, None if p["incoming"] else p["reason"]), commit=True)
+    except sqlite3.IntegrityError:
+        return {"status": "duplicate", "parsed": p}
+    if p["incoming"]:
+        try_match()
+    row = q("SELECT * FROM sms WHERE id=?", (sid,), one=True)
+    return {"status": row["status"], "request_id": row["request_id"], "parsed": p}
+
+
+class ParseIn(BaseModel):
+    sender: str = ""
+    body: str
+    template: str | None = None
+    method: str | None = None
+
+
+@app.post("/api/manager/parse", dependencies=[Depends(manager_auth)])
+def test_parse(s: ParseIn):
+    """تجربة رسالة — ولو اتبعت قالب، بيتجرب القالب ده لوحده قبل حفظه."""
+    if s.template:
+        templates = [{"id": 0, "method": s.method or "vodafone", "sender": "", "template": s.template}]
+        r = parse_sms(s.sender, s.body, templates)
+        r["template_matched"] = r.get("template_id") == 0
+        return r
+    return parse_sms(s.sender, s.body, q("SELECT * FROM templates"))
+
+
+@app.get("/api/manager/requests", dependencies=[Depends(manager_auth)])
+def list_requests(status: str | None = None):
+    expire_old()
+    if status:
+        rows = q("SELECT * FROM requests WHERE status=? ORDER BY id DESC LIMIT 200", (status,))
+    else:
+        rows = q("SELECT * FROM requests ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, id DESC LIMIT 200")
+    return {"data": [present_request(r) for r in rows]}
+
+
+@app.post("/api/manager/requests/{rid}/approve", dependencies=[Depends(manager_auth)])
+def approve(rid: int, body: ApproveIn):
+    r = q("SELECT * FROM requests WHERE id=?", (rid,), one=True)
+    if not r:
+        raise HTTPException(404, "الطلب مش موجود")
+    if r["status"] == "completed":
+        raise HTTPException(400, "الطلب ده اتضاف قبل كده")
+    ok, err = complete_request(r, amount=body.amount, by="manual")
+    if not ok:
+        raise HTTPException(502, err)
+    return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
+
+
+@app.post("/api/manager/requests/{rid}/reject", dependencies=[Depends(manager_auth)])
+def reject(rid: int, body: RejectIn):
+    q("UPDATE requests SET status='rejected', note=?, updated_at=? WHERE id=? AND status IN ('pending','failed')",
+      (body.note, now(), rid), commit=True)
+    return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
+
+
+@app.get("/api/manager/sms", dependencies=[Depends(manager_auth)])
+def list_sms():
+    return {"data": [present_sms(s) for s in q("SELECT * FROM sms ORDER BY id DESC LIMIT 200")]}
+
+
+@app.get("/api/manager/payment-info", dependencies=[Depends(manager_auth)])
+def get_pay_info():
+    return current_pay_info()
+
+
+@app.post("/api/manager/payment-info", dependencies=[Depends(manager_auth)])
+def set_pay_info(body: PayInfoIn):
+    vf = body.vodafone.strip()
+    if vf and not normalize_phone(vf):
+        raise HTTPException(400, "رقم فودافون كاش مش صحيح (11 رقم)")
+    values = {"vodafone": normalize_phone(vf) if vf else "", "instapay": body.instapay.strip(), "note": body.note.strip()}
+    if not values["vodafone"] and not values["instapay"]:
+        raise HTTPException(400, "لازم تكتب رقم فودافون كاش أو عنوان إنستاباي على الأقل")
+    for k, v in values.items():
+        q("INSERT INTO settings(key, value, updated_at) VALUES(?,?,?) "
+          "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+          (f"pay_{k}", v, now()), commit=True)
+    log.info("payment info updated: %s", values)
+    return current_pay_info()
+
+
+@app.get("/api/manager/templates", dependencies=[Depends(manager_auth)])
+def list_templates():
+    return {"data": q("SELECT * FROM templates ORDER BY id")}
+
+
+@app.post("/api/manager/templates", dependencies=[Depends(manager_auth)])
+def add_template(t: TemplateIn):
+    if t.method not in METHOD_NAMES:
+        raise HTTPException(400, "طريقة الدفع غير معروفة")
+    if "{amount}" not in t.template:
+        raise HTTPException(400, "القالب لازم يكون فيه {amount} مكان المبلغ")
+    tid = q("INSERT INTO templates(name, method, sender, template, created_at) VALUES(?,?,?,?,?)",
+            (t.name, t.method, t.sender.strip(), t.template.strip(), now()), commit=True)
+    return q("SELECT * FROM templates WHERE id=?", (tid,), one=True)
+
+
+@app.delete("/api/manager/templates/{tid}", dependencies=[Depends(manager_auth)])
+def delete_template(tid: int):
+    q("DELETE FROM templates WHERE id=?", (tid,), commit=True)
+    return {"ok": True}

@@ -1,0 +1,55 @@
+name: Build APKs
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: master_app
+            org: com.master.sas
+            project: master_app
+            label: Master
+            artifact: Master-APK
+          - dir: manager_app
+            org: com.master
+            project: manager
+            label: المدير
+            artifact: Manager-APK
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: |
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org ${{ matrix.org }} --project-name ${{ matrix.project }} .
+          fi
+          python3 tool/patch_android.py "${{ matrix.label }}"
+
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk

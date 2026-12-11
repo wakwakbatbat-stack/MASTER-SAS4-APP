@@ -1,0 +1,183 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../api.dart';
+import '../main.dart';
+
+class RequestsPage extends StatefulWidget {
+  const RequestsPage({super.key});
+  @override
+  State<RequestsPage> createState() => _RequestsPageState();
+}
+
+class _RequestsPageState extends State<RequestsPage> {
+  List<dynamic> _items = [];
+  String? _error;
+  bool _loading = true;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load(silent: true));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    try {
+      final list = await Api.list('/api/manager/requests');
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _error = null;
+        _loading = false;
+      });
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      if (!silent || _items.isEmpty) {
+        setState(() {
+          _error = e.message;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _approve(Map r) async {
+    final ctrl = TextEditingController(text: '${r['amount']}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('إضافة الرصيد يدويًا'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('اتأكد إن التحويل وصلك فعلًا من ${r['sender']} قبل ما تضيف.'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: ctrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'المبلغ'),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('إضافة')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await Api.req('POST', '/api/manager/requests/${r['id']}/approve', {'amount': double.tryParse(ctrl.text)});
+      if (mounted) snack(context, 'تمت إضافة الرصيد');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
+  Future<void> _reject(Map r) async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('رفض الطلب'),
+        content: TextField(controller: ctrl, decoration: const InputDecoration(labelText: 'السبب (اختياري)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('رفض'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await Api.req('POST', '/api/manager/requests/${r['id']}/reject', {'note': ctrl.text});
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
+  Color _color(String s) => switch (s) {
+        'completed' => Colors.green,
+        'pending' => Colors.orange,
+        'failed' => Colors.red,
+        'rejected' => Colors.red.shade300,
+        _ => Colors.grey,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null && _items.isEmpty) return ErrorBox(_error!, _load);
+    final pending = _items.where((r) => r['status'] == 'pending').length;
+    final failed = _items.where((r) => r['status'] == 'failed').length;
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
+        CardBox(
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            _stat('في الانتظار', '$pending', Colors.orange),
+            _stat('محتاج تدخل', '$failed', Colors.red),
+            _stat('الكل', '${_items.length}', kPrimary),
+          ]),
+        ),
+        if (_items.isEmpty)
+          const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('مفيش طلبات لسه'))),
+        ..._items.map((e) => _card(e as Map)),
+      ]),
+    );
+  }
+
+  Widget _stat(String label, String v, Color c) => Column(children: [
+        Text(v, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: c)),
+        Text(label, style: const TextStyle(fontSize: 12)),
+      ]);
+
+  Widget _card(Map r) {
+    final s = r['status']?.toString() ?? '';
+    final actionable = s == 'pending' || s == 'failed';
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(
+            child: Text('${r['username']}  •  ${money(r['amount'])}',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          ),
+          Pill(r['status_name']?.toString() ?? s, _color(s)),
+        ]),
+        const SizedBox(height: 6),
+        Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: Colors.grey.shade700)),
+        Text('#${r['id']}  •  ${r['created']}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+        if ((r['note'] ?? '').toString().isNotEmpty && s == 'failed')
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('${r['note']}', style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+          ),
+        if (actionable) ...[
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () => _approve(r),
+                icon: const Icon(Icons.check, size: 18),
+                label: Text(s == 'failed' ? 'إعادة الإضافة' : 'إضافة يدويًا'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(onPressed: () => _reject(r), child: const Text('رفض')),
+          ]),
+        ],
+      ]),
+    );
+  }
+}

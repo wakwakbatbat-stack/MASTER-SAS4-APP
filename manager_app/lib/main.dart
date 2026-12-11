@@ -1,0 +1,158 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'api.dart';
+import 'pages/requests_page.dart';
+import 'pages/settings_page.dart';
+import 'pages/sms_page.dart';
+import 'pages/templates_page.dart';
+
+const kPrimary = Color(0xFF1E1E2E);
+const kAccent = Color(0xFF00A383);
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const ManagerApp());
+}
+
+class ManagerApp extends StatelessWidget {
+  const ManagerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'المدير',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: kAccent, primary: kAccent),
+        scaffoldBackgroundColor: const Color(0xFFF3F5F7),
+        appBarTheme: const AppBarTheme(backgroundColor: kPrimary, foregroundColor: Colors.white, centerTitle: true),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      builder: (context, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
+      home: const HomePage(),
+    );
+  }
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  int _index = 0;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _flush();
+    _timer = Timer.periodic(const Duration(minutes: 1), (_) => _flush());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _flush();
+  }
+
+  Future<void> _flush() async {
+    try {
+      final n = await Api.flushQueue();
+      if (n > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم إرسال $n رسالة كانت متأجلة')));
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const titles = ['طلبات الشحن', 'رسائل التحويل', 'قوالب الرسائل', 'الإعدادات'];
+    return Scaffold(
+      appBar: AppBar(title: Text(titles[_index])),
+      body: IndexedStack(index: _index, children: const [RequestsPage(), SmsPage(), TemplatesPage(), SettingsPage()]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'الطلبات'),
+          NavigationDestination(icon: Icon(Icons.sms_outlined), label: 'الرسائل'),
+          NavigationDestination(icon: Icon(Icons.text_snippet_outlined), label: 'القوالب'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'الإعدادات'),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------- أدوات مشتركة ----------
+void snack(BuildContext context, String msg, {bool error = false}) {
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    content: Text(msg),
+    backgroundColor: error ? Colors.red.shade700 : Colors.green.shade700,
+  ));
+}
+
+String money(dynamic v) {
+  final n = v is num ? v : num.tryParse('$v');
+  if (n == null) return '$v';
+  return '${n == n.roundToDouble() ? n.toStringAsFixed(0) : n.toStringAsFixed(2)} ج.م';
+}
+
+class Pill extends StatelessWidget {
+  final String text;
+  final Color color;
+  const Pill(this.text, this.color, {super.key});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+        child: Text(text, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+      );
+}
+
+class CardBox extends StatelessWidget {
+  final Widget child;
+  const CardBox({super.key, required this.child});
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10)],
+        ),
+        child: child,
+      );
+}
+
+class ErrorBox extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const ErrorBox(this.message, this.onRetry, {super.key});
+  @override
+  Widget build(BuildContext context) => ListView(children: [
+        const SizedBox(height: 100),
+        Icon(Icons.cloud_off, size: 56, color: Colors.red.shade300),
+        const SizedBox(height: 10),
+        Text(message, textAlign: TextAlign.center),
+        const SizedBox(height: 10),
+        Center(child: OutlinedButton(onPressed: onRetry, child: const Text('إعادة المحاولة'))),
+      ]);
+}

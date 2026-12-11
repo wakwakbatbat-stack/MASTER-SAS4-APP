@@ -1,0 +1,72 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../config.dart';
+import 'sas_api.dart';
+
+/// الاتصال بسيرفر الشحن بالتحويل. الهوية = توكن SAS بتاع المشترك.
+class TopupApi {
+  TopupApi._();
+  static final TopupApi instance = TopupApi._();
+
+  static bool get enabled => AppConfig.topupServers.isNotEmpty;
+
+  String? _working;
+
+  Map<String, String> get _headers => {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer ${SasApi.instance.token ?? ''}',
+      };
+
+  List<String> get _order {
+    final list = AppConfig.topupServers.map((e) => e.endsWith('/') ? e.substring(0, e.length - 1) : e).toList();
+    if (_working != null && list.remove(_working)) list.insert(0, _working!);
+    return list;
+  }
+
+  Future<dynamic> _req(String method, String path, [Map<String, dynamic>? body]) async {
+    for (final base in _order) {
+      final uri = Uri.parse('$base$path');
+      http.Response res;
+      try {
+        final f = switch (method) {
+          'POST' => http.post(uri, headers: _headers, body: jsonEncode(body ?? {})),
+          'DELETE' => http.delete(uri, headers: _headers),
+          _ => http.get(uri, headers: _headers),
+        };
+        res = await f.timeout(const Duration(seconds: 10));
+      } catch (_) {
+        continue; // جرّب العنوان اللي بعده
+      }
+      _working = base;
+      dynamic j;
+      try {
+        j = jsonDecode(utf8.decode(res.bodyBytes));
+      } catch (_) {
+        throw SasException('رد غير متوقع من سيرفر الشحن');
+      }
+      if (res.statusCode >= 400) {
+        final msg = j is Map ? (j['detail'] ?? j['message'])?.toString() : null;
+        throw SasException(msg ?? 'خطأ (${res.statusCode})', unauthorized: res.statusCode == 401);
+      }
+      return j;
+    }
+    throw SasException('خدمة الشحن بالتحويل مش متاحة دلوقتي، جرّب بعد شوية', network: true);
+  }
+
+  Future<Map<String, dynamic>> paymentInfo() async => Map<String, dynamic>.from(await _req('GET', '/api/payment-info') as Map);
+
+  Future<List<dynamic>> myRequests() async {
+    final j = await _req('GET', '/api/topup');
+    return j is Map && j['data'] is List ? j['data'] as List : const [];
+  }
+
+  Future<Map<String, dynamic>> create(String method, String sender, double amount) async =>
+      Map<String, dynamic>.from(
+          await _req('POST', '/api/topup', {'method': method, 'sender': sender, 'amount': amount}) as Map);
+
+  Future<void> cancel(dynamic id) => _req('DELETE', '/api/topup/$id');
+}
