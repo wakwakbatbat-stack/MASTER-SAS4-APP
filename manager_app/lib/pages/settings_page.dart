@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'messages_page.dart';
 import 'templates_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -132,6 +133,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.campaign_outlined, color: kAccent),
+          title: const Text('رسائل العملاء'),
+          subtitle: const Text('رسائل صيانة أو تنبيه بتظهر للعميل مرة واحدة'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SentMessagesPage())),
+        ),
+      ),
       CardBox(
         child: ListTile(
           contentPadding: EdgeInsets.zero,

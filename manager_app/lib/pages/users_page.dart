@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'messages_page.dart';
 
 /// كل المشتركين: بحث بالاسم/اليوزر/الموبايل + فلترة بالبروفيل والحالة
 class UsersPage extends StatefulWidget {
@@ -137,7 +138,15 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     if (widget.initialProfile != null) {
       return Scaffold(appBar: AppBar(title: Text('مشتركين ${widget.initialProfile}')), body: body);
     }
-    return body;
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: body,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ComposeMessagePage())),
+        icon: const Icon(Icons.campaign_outlined),
+        label: const Text('رسالة للكل'),
+      ),
+    );
   }
 
   Widget _chip(String label, bool selected, VoidCallback onTap) => Padding(
@@ -217,15 +226,26 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
         child: ListView(
           shrinkWrap: true,
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-          children: rows
-              .map((r) => Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(children: [
-                      SizedBox(width: 110, child: Text(r.$1, style: TextStyle(color: Colors.grey.shade700))),
-                      Expanded(child: Text(r.$2, style: const TextStyle(fontWeight: FontWeight.w600))),
-                    ]),
-                  ))
-              .toList(),
+          children: [
+            ...rows.map((r) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    SizedBox(width: 110, child: Text(r.$1, style: TextStyle(color: Colors.grey.shade700))),
+                    Expanded(child: Text(r.$2, style: const TextStyle(fontWeight: FontWeight.w600))),
+                  ]),
+                )),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(c);
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => ComposeMessagePage(username: '${u['username']}'),
+                ));
+              },
+              icon: const Icon(Icons.message_outlined),
+              label: Text('إرسال رسالة لـ ${u['username']}'),
+            ),
+          ],
         ),
       ),
     );

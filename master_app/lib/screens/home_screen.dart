@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../config.dart';
+import '../main.dart' show navigatorKey;
+import '../services/message_watcher.dart';
 import '../widgets/fault_banner.dart';
 import 'account_tab.dart';
 import 'dashboard_tab.dart';
@@ -15,6 +17,18 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    MessageWatcher.instance.start(navigatorKey);
+  }
+
+  @override
+  void dispose() {
+    MessageWatcher.instance.stop();
+    super.dispose();
+  }
 
   static const _titles = [AppConfig.appName, 'السجلات', 'الدعم الفني', 'حسابي'];
 

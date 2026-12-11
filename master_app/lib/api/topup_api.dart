@@ -69,4 +69,13 @@ class TopupApi {
           await _req('POST', '/api/topup', {'method': method, 'sender': sender, 'amount': amount}) as Map);
 
   Future<void> cancel(dynamic id) => _req('DELETE', '/api/topup/$id');
+
+  /// رسائل المدير اللي لسه العميل مشافهاش
+  Future<List<dynamic>> messages() async {
+    final j = await _req('GET', '/api/messages');
+    return j is Map && j['data'] is List ? j['data'] as List : const [];
+  }
+
+  /// العميل قفل الرسالة: متظهرش تاني
+  Future<void> seen(dynamic id) => _req('POST', '/api/messages/$id/seen');
 }

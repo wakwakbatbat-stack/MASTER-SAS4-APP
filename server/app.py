@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS sms(
 CREATE TABLE IF NOT EXISTS settings(
   key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target TEXT NOT NULL,            -- '*' للكل أو اسم المشترك
+  title TEXT, body TEXT NOT NULL, level TEXT DEFAULT 'info',
+  created_at INTEGER, expires_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS message_acks(
+  message_id INTEGER NOT NULL, username TEXT NOT NULL, seen_at INTEGER,
+  PRIMARY KEY(message_id, username)
+);
 CREATE TABLE IF NOT EXISTS templates(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT, method TEXT NOT NULL, sender TEXT, template TEXT NOT NULL, created_at INTEGER
@@ -273,6 +283,42 @@ def cancel_topup(rid: int, user=Depends(client_user)):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- الرسائل المنبثقة للعملاء
+def purge_messages():
+    t = now()
+    with _db_lock:
+        _db.execute("DELETE FROM message_acks WHERE message_id IN (SELECT id FROM messages WHERE expires_at < ?)", (t,))
+        _db.execute("DELETE FROM messages WHERE expires_at < ?", (t,))
+        _db.commit()
+
+
+@app.get("/api/messages")
+def my_messages(response: Response, user=Depends(client_user)):
+    """الرسائل اللي لسه العميل مشافهاش (مرة واحدة بس)."""
+    response.headers["Cache-Control"] = "no-store"
+    purge_messages()
+    rows = q("SELECT m.id, m.title, m.body, m.level, m.created_at FROM messages m "
+             "WHERE (m.target='*' OR lower(m.target)=lower(?)) "
+             "AND NOT EXISTS (SELECT 1 FROM message_acks a WHERE a.message_id=m.id AND lower(a.username)=lower(?)) "
+             "ORDER BY m.id", (user["username"], user["username"]))
+    return {"data": [{**r, "created": fmt(r["created_at"])} for r in rows]}
+
+
+@app.post("/api/messages/{mid}/seen")
+def message_seen(mid: int, user=Depends(client_user)):
+    """العميل قفل الرسالة: متظهرش تاني. ولو كانت ليه هو بس، تتمسح نهائيًا."""
+    m = q("SELECT * FROM messages WHERE id=?", (mid,), one=True)
+    if not m:
+        return {"ok": True}
+    if m["target"] != "*" and m["target"].lower() == user["username"].lower():
+        q("DELETE FROM messages WHERE id=?", (mid,), commit=True)
+        q("DELETE FROM message_acks WHERE message_id=?", (mid,), commit=True)
+    else:
+        q("INSERT OR IGNORE INTO message_acks(message_id, username, seen_at) VALUES(?,?,?)",
+          (mid, user["username"], now()), commit=True)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- manager API
 class SmsIn(BaseModel):
     sender: str = ""
@@ -292,6 +338,14 @@ class PayInfoIn(BaseModel):
     vodafone: str = ""
     instapay: str = ""
     note: str = ""
+
+
+class MessageIn(BaseModel):
+    target: str = "*"          # "*" = كل المشتركين، أو اسم مشترك
+    title: str = ""
+    body: str
+    level: str = "info"        # info | warning | maintenance
+    expires_hours: float = 24
 
 
 class TemplateIn(BaseModel):
@@ -507,6 +561,34 @@ def manager_profiles(refresh: bool = False):
     for p in profiles:
         p["users_count"] = counts.get(str(p["id"]), counts.get(p["name"], 0))
     return {"data": profiles, "total": len(profiles)}
+
+
+@app.post("/api/manager/messages", dependencies=[Depends(manager_auth)])
+def send_message(m: MessageIn):
+    if not m.body.strip():
+        raise HTTPException(400, "اكتب نص الرسالة")
+    target = m.target.strip() or "*"
+    level = m.level if m.level in ("info", "warning", "maintenance") else "info"
+    hours = min(max(m.expires_hours, 0.25), 24 * 30)
+    mid = q("INSERT INTO messages(target, title, body, level, created_at, expires_at) VALUES(?,?,?,?,?,?)",
+            (target, m.title.strip(), m.body.strip(), level, now(), now() + int(hours * 3600)), commit=True)
+    log.info("message %s sent to %s", mid, target)
+    return {"id": mid, "ok": True}
+
+
+@app.get("/api/manager/messages", dependencies=[Depends(manager_auth)])
+def sent_messages():
+    purge_messages()
+    rows = q("SELECT m.*, (SELECT COUNT(*) FROM message_acks a WHERE a.message_id=m.id) AS seen "
+             "FROM messages m ORDER BY m.id DESC LIMIT 100")
+    return {"data": [{**r, "created": fmt(r["created_at"]), "expires": fmt(r["expires_at"])} for r in rows]}
+
+
+@app.delete("/api/manager/messages/{mid}", dependencies=[Depends(manager_auth)])
+def delete_message(mid: int):
+    q("DELETE FROM messages WHERE id=?", (mid,), commit=True)
+    q("DELETE FROM message_acks WHERE message_id=?", (mid,), commit=True)
+    return {"ok": True}
 
 
 @app.get("/api/manager/templates", dependencies=[Depends(manager_auth)])
