@@ -36,3 +36,12 @@ if "SmsReceiver" not in s:
     s = s.replace("</application>", receiver, 1)
 mf.write_text(s, encoding="utf-8")
 print(s)
+
+# lint بيقع جوه بعض المكتبات (زي image_picker) وقت البناء — نوقّف فحص lintVital
+for root in (Path("android/build.gradle.kts"), Path("android/build.gradle")):
+    if root.exists():
+        t = root.read_text(encoding="utf-8")
+        if "lintVital" not in t:
+            t += '\nsubprojects {\n    tasks.configureEach {\n        if (name.contains("lintVital")) enabled = false\n    }\n}\n'
+            root.write_text(t, encoding="utf-8")
+        break
