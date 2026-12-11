@@ -6,6 +6,7 @@ import '../config.dart';
 import '../main.dart' show goToLogin;
 import '../utils/data.dart';
 import '../widgets/common.dart';
+import 'addons_screen.dart';
 import 'topup_screen.dart';
 
 /// الصفحة الرئيسية — تصميم "بطاقة المحفظة" (داكن)
@@ -237,6 +238,37 @@ class _DashboardTabState extends State<DashboardTab> {
               Expanded(child: actions[i]),
             ],
           ]),
+          if (TopupApi.enabled) ...[
+            const SizedBox(height: 16),
+            // ---------- الباقات الإضافية
+            InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () async {
+                final bought = await Navigator.of(context)
+                    .push<bool>(MaterialPageRoute(builder: (_) => AddonsScreen(balance: balance)));
+                if (bought == true) _load();
+              },
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  gradient: const LinearGradient(colors: [Color(0xFF1F2430), Color(0xFF2A2350)]),
+                  border: Border.all(color: AppConfig.primary.withValues(alpha: 0.5)),
+                ),
+                child: const Row(children: [
+                  Icon(Icons.add_chart, color: AppConfig.accent, size: 30),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('باقات إضافية', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                      Text('زوّد جيجات على باقتك من رصيدك', style: TextStyle(color: AppConfig.textMuted, fontSize: 13)),
+                    ]),
+                  ),
+                  Icon(Icons.chevron_left, color: AppConfig.textMuted),
+                ]),
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
 
           // ---------- آخر العمليات

@@ -72,6 +72,15 @@ sudo systemctl restart master-topup
 > وفي GitHub: Settings ← Secrets and variables ← Actions، ضيف `KEYSTORE_B64` (محتوى jks.b64) و`KEYSTORE_PASS` (الباسورد). **احتفظ بملف المفتاح في مكان آمن، لو ضاع مش هتقدر تحدّث التطبيق عند العملاء.**
 > العملاء اللي عندهم نسخة قبل المفتاح لازم يمسحوها ويسطّبوا النسخة الجديدة مرة واحدة يدوي.
 
+## الباقات الإضافية (جيجات زيادة)
+العميل بيشوف الباقات الإضافية (Addons) المتعرّفة في SAS، ويشترك فيها، والسعر بيتخصم من رصيده. لو الرصيد مش كفاية، بيتوجّه لـ"تحويل كاش أو إنستاباي".
+**قبل التفعيل (مرة واحدة):**
+1. من لوحة SAS أضف باقة إضافية يدوي لمشترك تجريبي، وراقب رصيده: هل SAS خصم السعر لوحده؟
+   - لو **آه**: `ADDON_CHARGE=sas` · لو **لأ**: سيبها `withdraw` (السيرفر هيخصم).
+2. (اختياري) بنفس طريقة الإيداع (F12 ← Network + `decrypt_payload.py`) اتأكد إن المسار `user/addon` والحقول `user_id` و`addon_id`.
+3. حط `ADDONS_ENABLED=1` في `.env` واعمل `systemctl restart master-topup`.
+سجل عمليات الشراء: `GET /api/manager/addon-orders`.
+
 ## 4) البناء على GitHub
 ارفع الفولدر كله على Repository خاص. **Actions** هيبني التطبيقين، وهتلاقيهم في Artifacts: `Master-APK` و`Manager-APK`.
 

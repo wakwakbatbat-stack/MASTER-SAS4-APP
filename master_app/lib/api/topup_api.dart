@@ -90,6 +90,12 @@ class TopupApi {
   Future<void> uploadProof(dynamic id, String base64Image) =>
       _req('POST', '/api/topup/$id/proof', {'image_base64': base64Image}, const Duration(seconds: 60));
 
+  /// الباقات الإضافية (Addons)
+  Future<Map<String, dynamic>> addons() async => Map<String, dynamic>.from(await _req('GET', '/api/addons') as Map);
+
+  Future<void> buyAddon(dynamic id) =>
+      _req('POST', '/api/addons/buy', {'addon_id': id is int ? id : int.tryParse('$id') ?? 0}, const Duration(seconds: 30));
+
   /// آخر نسخة منشورة من التطبيق
   Future<Map<String, dynamic>> latestRelease() async =>
       Map<String, dynamic>.from(await _req('GET', '/api/app/latest?app=client') as Map);

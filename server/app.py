@@ -35,6 +35,9 @@ PROOF_DIR = os.getenv("PROOF_DIR", os.path.join(os.path.dirname(os.path.abspath(
 os.makedirs(PROOF_DIR, exist_ok=True)
 RELEASE_DIR = os.getenv("RELEASE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "releases"))
 os.makedirs(RELEASE_DIR, exist_ok=True)
+ADDONS_ENABLED = os.getenv("ADDONS_ENABLED", "0") == "1"   # فعّلها بعد ما تجرب على مشترك تجريبي
+ADDON_ENDPOINT = os.getenv("ADDON_ENDPOINT", "user/addon")
+ADDON_CHARGE = os.getenv("ADDON_CHARGE", "withdraw")       # withdraw = السيرفر يخصم السعر | sas = SAS بيخصم لوحده
 APPS = {"client": "تطبيق العميل (Master)", "manager": "تطبيق المدير"}
 OPEN_STATUSES = ("pending", "awaiting_proof", "review")
 SMS_WINDOW_MIN = int(os.getenv("SMS_MATCH_WINDOW_MINUTES", "120"))
@@ -92,6 +95,11 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE TABLE IF NOT EXISTS message_acks(
   message_id INTEGER NOT NULL, username TEXT NOT NULL, seen_at INTEGER,
   PRIMARY KEY(message_id, username)
+);
+CREATE TABLE IF NOT EXISTS addon_orders(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT, sas_user_id TEXT, addon_id TEXT, addon_name TEXT, price REAL,
+  status TEXT, note TEXT, created_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS templates(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -680,6 +688,92 @@ def delete_message(mid: int):
     q("DELETE FROM messages WHERE id=?", (mid,), commit=True)
     q("DELETE FROM message_acks WHERE message_id=?", (mid,), commit=True)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- الباقات الإضافية (Addons)
+def norm_addon(a):
+    traffic = _first(a, "traffic", "traffic_limit", "quota", "rx_tx", "download")
+    return {
+        "id": _first(a, "id", "addon_id"),
+        "name": _first(a, "name", "addon_name") or "-",
+        "price": _first(a, "price", "unit_price", "cost"),
+        "traffic": traffic,
+        "description": _first(a, "description", "notes", "comment"),
+        "enabled": _first(a, "enabled", "status"),
+    }
+
+
+def load_addons(refresh=False):
+    def fn():
+        rows = [norm_addon(a) for a in sas_admin.list_addons()]
+        # المتوقفة في SAS متظهرش للعميل
+        return [a for a in rows if a["id"] is not None and str(a["enabled"]).lower() not in ("0", "false", "disabled")]
+    return cached("addons", 300, fn, refresh)
+
+
+class AddonBuyIn(BaseModel):
+    addon_id: int
+
+
+@app.get("/api/addons")
+def client_addons(response: Response, user=Depends(client_user)):
+    response.headers["Cache-Control"] = "no-store"
+    if not ADDONS_ENABLED:
+        return {"enabled": False, "data": []}
+    try:
+        return {"enabled": True, "currency": CURRENCY, "data": load_addons()}
+    except SasError as e:
+        raise HTTPException(502, str(e))
+
+
+_addon_lock = threading.Lock()
+
+
+@app.post("/api/addons/buy")
+def buy_addon(body: AddonBuyIn, user=Depends(client_user)):
+    if not ADDONS_ENABLED:
+        raise HTTPException(400, "الباقات الإضافية مش متاحة دلوقتي")
+    try:
+        addon = next((a for a in load_addons() if str(a["id"]) == str(body.addon_id)), None)
+    except SasError as e:
+        raise HTTPException(502, str(e))
+    if not addon:
+        raise HTTPException(404, "الباقة دي مش موجودة")
+    price = float(addon["price"] or 0)
+    with _addon_lock:  # طلب واحد في نفس الوقت عشان الرصيد ميتخصمش مرتين
+        try:
+            uid = user["id"] or sas_admin.find_user_id(user["username"])
+            info = sas_admin.get_user(uid)
+            balance = float(_first(info, "balance", "credit") or 0)
+        except (SasError, ValueError, TypeError) as e:
+            raise HTTPException(502, f"تعذر التأكد من رصيدك: {e}")
+        if price > 0 and balance + 0.001 < price:
+            raise HTTPException(402, f"رصيدك {balance:g} {CURRENCY} مش كفاية. سعر الباقة {price:g} {CURRENCY}، اشحن الأول")
+        comment = f"باقة إضافية {addon['name']} — من التطبيق"
+        oid = q("INSERT INTO addon_orders(username, sas_user_id, addon_id, addon_name, price, status, created_at) VALUES(?,?,?,?,?,?,?)",
+                (user["username"], str(uid), str(addon["id"]), addon["name"], price, "pending", now()), commit=True)
+        try:
+            sas_admin.add_addon(uid, addon["id"], comment, ADDON_ENDPOINT)
+        except SasError as e:
+            q("UPDATE addon_orders SET status='failed', note=? WHERE id=?", (str(e), oid), commit=True)
+            raise HTTPException(502, "تعذر إضافة الباقة، جرّب تاني أو كلّم الدعم")
+        if ADDON_CHARGE == "withdraw" and price > 0:
+            try:
+                sas_admin.withdraw(uid, price, comment)
+            except SasError as e:
+                # الباقة اتضافت بس الخصم فشل: يظهر للمدير
+                q("UPDATE addon_orders SET status='charge_failed', note=? WHERE id=?", (str(e), oid), commit=True)
+                log.error("addon %s added for %s but withdraw failed: %s", addon["id"], user["username"], e)
+                return {"ok": True, "addon": addon}
+        q("UPDATE addon_orders SET status='done' WHERE id=?", (oid,), commit=True)
+    log.info("addon %s (%s) for %s", addon["name"], price, user["username"])
+    return {"ok": True, "addon": addon}
+
+
+@app.get("/api/manager/addon-orders", dependencies=[Depends(manager_auth)])
+def addon_orders():
+    rows = q("SELECT * FROM addon_orders ORDER BY id DESC LIMIT 200")
+    return {"data": [{**r, "created": fmt(r["created_at"])} for r in rows]}
 
 
 # ---------------------------------------------------------------- تحديثات التطبيقات

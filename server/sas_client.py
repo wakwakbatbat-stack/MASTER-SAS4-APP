@@ -205,6 +205,43 @@ class SasAdmin:
             return rows
         raise SasError(f"تعذر قراءة البروفيلات من SAS ({last or status})")
 
+    def list_addons(self):
+        """الباقات الإضافية (Addons) المتعرّفة في SAS."""
+        last = None
+        for kind, path in (("get", "Addon"), ("get", "addon"), ("post", "index/addon"), ("get", "list/addon/0")):
+            if kind == "get":
+                status, j = self._get(path)
+            else:
+                status, j = self._post(path, {"page": 1, "count": 500, "sortBy": "name", "direction": "asc", "search": ""})
+            rows = self._rows(j)
+            if status < 400 and rows:
+                return rows
+            last = status
+        raise SasError(f"تعذر قراءة الباقات الإضافية من SAS ({last})")
+
+    def get_user(self, user_id):
+        status, j = self._get(f"user/{user_id}")
+        if status >= 400:
+            raise SasError(f"تعذر قراءة بيانات المشترك ({status})")
+        return j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else (j if isinstance(j, dict) else {})
+
+    def _ok(self, status, j, what):
+        bad = isinstance(j, dict) and (j.get("status") in (-1, False) or (isinstance(j.get("status"), int) and j["status"] < 0))
+        if status >= 400 or bad:
+            msg = j.get("message") if isinstance(j, dict) else None
+            raise SasError(f"SAS رفض {what} ({status}) {msg or ''}".strip())
+        return j
+
+    def add_addon(self, user_id, addon_id, comment, endpoint="user/addon"):
+        status, j = self._post(endpoint.replace("{id}", str(user_id)),
+                               {"user_id": int(user_id), "addon_id": int(addon_id), "comment": comment})
+        return self._ok(status, j, "إضافة الباقة")
+
+    def withdraw(self, user_id, amount, comment):
+        status, j = self._post("user/withdraw", {"user_id": int(user_id), "amount": amount, "comment": comment,
+                                                "transaction_id": uuid.uuid4().hex})
+        return self._ok(status, j, "خصم الرصيد")
+
     def find_user_id(self, username):
         status, j = self._post("index/user", {
             "page": 1, "count": 10, "sortBy": "username", "direction": "asc",
