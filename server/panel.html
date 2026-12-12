@@ -35,11 +35,17 @@
 <main>
   <div class="card">
     <h2>مفتاح المدير</h2>
-    <div class="row">
-      <input id="key" type="password" placeholder="MANAGER_KEY" dir="ltr">
-      <button id="saveKey" type="button">دخول</button>
+    <div id="keySaved" class="row" style="display:none;align-items:center">
+      <span style="flex:1">✅ المفتاح محفوظ على المتصفح ده</span>
+      <label class="row" style="width:auto;margin:0"><input id="changeKey" type="checkbox" style="width:auto"> تغيير المفتاح</label>
     </div>
-    <p class="muted">بيتحفظ في المتصفح ده بس.</p>
+    <div id="keyBox">
+      <div class="row">
+        <input id="key" type="password" placeholder="MANAGER_KEY" dir="ltr">
+        <button id="saveKey" type="button">حفظ</button>
+      </div>
+      <p class="muted">بيتحفظ في المتصفح ده بس، ومش هيطلبه منك تاني.</p>
+    </div>
   </div>
 
   <div class="card">
@@ -94,7 +100,31 @@ async function loadReleases() {
   } catch (e) { box.innerHTML = '<span class="err">تعذر الاتصال بالسيرفر</span>'; }
 }
 
-$('saveKey').onclick = () => { try { localStorage.setItem('mgrKey', key()); } catch (e) {} loadReleases(); };
+function showKeyState() {
+  let saved = '';
+  try { saved = localStorage.getItem('mgrKey') || ''; } catch (e) {}
+  const has = !!saved && !$('changeKey').checked;
+  $('keySaved').style.display = saved ? 'flex' : 'none';
+  $('keyBox').style.display = has ? 'none' : 'block';
+}
+
+$('changeKey').onchange = () => { if ($('changeKey').checked) { keyInput.value = ''; keyInput.focus(); } else { try { keyInput.value = localStorage.getItem('mgrKey') || ''; } catch (e) {} } showKeyState(); };
+
+$('saveKey').onclick = async () => {
+  if (!key()) return;
+  // نتأكد إن المفتاح صح قبل ما نحفظه
+  try {
+    const r = await fetch('/api/manager/app/releases', { headers: { 'X-Manager-Key': key() } });
+    if (r.status === 401) { $('releases').innerHTML = '<span class="err">مفتاح المدير غير صحيح</span>'; return; }
+  } catch (e) {}
+  try { localStorage.setItem('mgrKey', key()); } catch (e) {}
+  $('changeKey').checked = false;
+  showKeyState();
+  loadReleases();
+};
+
+showKeyState();
+loadReleases();
 
 $('upload').onclick = () => {
   const f = $('file').files[0];
@@ -132,7 +162,6 @@ $('upload').onclick = () => {
   xhr.send(fd);
 };
 
-loadReleases();
 </script>
 </body>
 </html>
