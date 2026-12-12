@@ -54,7 +54,11 @@ class NotifListener : NotificationListenerService() {
                 .put("title", title).put("text", text).put("posted_at", sbn.postTime)
             Thread {
                 try {
-                    if (!Forwarder.send(this, prefs, "/api/manager/notification", json)) Forwarder.enqueue(prefs, json)
+                    if (Forwarder.send(this, prefs, "/api/manager/notification", json)) {
+                        Forwarder.flush(this, prefs)   // النت رجع — ابعت أي إشعارات متأجلة
+                    } else {
+                        Forwarder.enqueue(prefs, json)
+                    }
                 } catch (e: Exception) {
                     Forwarder.enqueue(prefs, json)
                 }
@@ -62,6 +66,12 @@ class NotifListener : NotificationListenerService() {
         } catch (e: Exception) {
             // ما نوقعش الخدمة أبدًا
         }
+    }
+
+    /** لما النظام يشغّل الخدمة (بعد ريستارت أو فتح الشاشة) ابعت المتأجل */
+    override fun onListenerConnected() {
+        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
     }
 
     private fun pkgs(prefs: SharedPreferences, key: String): Set<String> =
@@ -126,6 +136,19 @@ object Forwarder {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** يبعت الإشعارات المتأجلة (وقت ما كان مفيش نت) */
+    @Synchronized
+    fun flush(context: Context, prefs: SharedPreferences) {
+        val arr = try { JSONArray(prefs.getString("flutter.notif_queue", "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
+        if (arr.length() == 0) return
+        val left = JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (!send(context, prefs, "/api/manager/notification", item)) left.put(item)
+        }
+        prefs.edit().putString("flutter.notif_queue", left.toString()).commit()
     }
 
     @Synchronized
