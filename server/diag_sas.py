@@ -47,14 +47,18 @@ for f in files:
     if re.search(r"/(vendor|polyfills|runtime|scripts)\.", f):
         continue
     out(f"\n######## {f}")
-    for key in KEYS:
-        idx = [m.start() for m in re.finditer(re.escape(key), src)][:6]
+    for raw in KEYS:
+        # "كلمة@5000" = هات 5000 حرف بعد الكلمة (للدوال الطويلة)
+        key, after = raw, 1200
+        if "@" in raw and raw.rsplit("@", 1)[1].isdigit():
+            key, after = raw.rsplit("@", 1)[0], min(int(raw.rsplit("@", 1)[1]), 20000)
+        idx = [m.start() for m in re.finditer(re.escape(key), src)][:6 if after <= 1200 else 2]
         if not idx:
             continue
-        out(f"\n===== {key}  ({len(idx)}) =====")
+        out(f"\n===== {raw}  ({len(idx)}) =====")
         print(f"  {key}: {len(idx)}", flush=True)
         for i in idx:
-            out("…" + src[max(0, i - 1200): i + 1200].replace("\n", " ") + "…")
+            out("…" + src[max(0, i - 1200): i + after].replace("\n", " ") + "…")
             out("-----")
 
 # الرد الخام من SAS عن طريق سيرفر الشحن (كلمات السر بتتشال)
