@@ -1047,6 +1047,38 @@ def app_releases():
     return {k: get_release(k) for k in APPS}
 
 
+@app.get("/Master.apk")
+def app_direct_apk():
+    """لينك مباشر لتحميل برنامج العميل (آخر نسخة مرفوعة)."""
+    path = os.path.join(RELEASE_DIR, "client.apk")
+    if not os.path.exists(path):
+        raise HTTPException(404, "لسه مفيش نسخة مرفوعة")
+    return FileResponse(path, media_type="application/vnd.android.package-archive", filename="Master.apk")
+
+
+@app.get("/app", response_class=HTMLResponse)
+def app_landing():
+    """صفحة تحميل البرنامج للعملاء — تتبعت لهم كلينك."""
+    r = get_release("client") or {}
+    ver = r.get("version") or r.get("version_name") or ""
+    has = os.path.exists(os.path.join(RELEASE_DIR, "client.apk"))
+    btn = ('<a class="btn" href="/Master.apk">تحميل البرنامج</a>' if has
+           else '<div class="btn off">البرنامج هيكون متاح قريب</div>')
+    return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>تحميل برنامج Master</title>
+<style>body{{margin:0;font-family:system-ui,sans-serif;background:#0E1117;color:#E5E7EB;display:flex;min-height:100vh;align-items:center;justify-content:center}}
+.c{{width:min(92vw,420px);background:#171B24;border-radius:22px;padding:28px;text-align:center;border:1px solid #262b36}}
+.logo{{width:76px;height:76px;border-radius:22px;margin:0 auto 14px;background:linear-gradient(135deg,#4F46E5,#A5B4FC);display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:800;color:#fff}}
+h1{{margin:0 0 6px;font-size:24px}} p{{color:#9CA3AF;margin:4px 0}}
+.btn{{display:block;margin:22px 0 12px;padding:16px;border-radius:16px;background:#4F46E5;color:#fff;text-decoration:none;font-size:18px;font-weight:700}}
+.off{{background:#374151}} ol{{text-align:right;color:#cbd5e1;font-size:14px;line-height:1.9;padding-right:20px}}</style></head>
+<body><div class="c"><div class="logo">M</div><h1>Master</h1><p>متابعة الاستهلاك والشحن والباقات</p>
+<p style="font-size:13px">{('الإصدار ' + str(ver)) if ver else ''}</p>{btn}
+<ol><li>دوس «تحميل البرنامج» وافتح الملف بعد ما يخلص.</li>
+<li>لو الموبايل طلب، اسمح بـ «تثبيت تطبيقات غير معروفة».</li>
+<li>دوس «تثبيت»، وسجّل دخول بنفس بيانات الإنترنت بتاعتك.</li></ol></div></body></html>"""
+
+
 @app.get("/panel", response_class=HTMLResponse)
 def panel():
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.html"), encoding="utf-8") as f:
