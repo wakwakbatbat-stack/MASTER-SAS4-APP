@@ -59,6 +59,7 @@ class Native {
   static Future<void> checkAlerts() => _ch.invokeMethod('checkAlerts').catchError((_) => null);
   static Future<bool> hasNotifAccess() async => (await _ch.invokeMethod<bool>('hasNotifAccess')) ?? false;
   static Future<void> openNotifAccess() => _ch.invokeMethod('openNotifAccess');
+  static Future<void> rebindListener() => _ch.invokeMethod('rebindListener').catchError((_) => null);
   static Future<List<Map>> listApps() async =>
       ((await _ch.invokeMethod<List>('listApps')) ?? const []).whereType<Map>().toList();
   static Future<bool> isBatteryOptimized() async => (await _ch.invokeMethod<bool>('isBatteryOptimized')) ?? false;

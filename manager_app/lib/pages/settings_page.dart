@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -42,7 +44,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkPerms();
+    if (state == AppLifecycleState.resumed) {
+      _checkPerms();
+      _loadDiag();
+    }
   }
 
   Future<void> _load() async {
@@ -57,6 +62,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       if (mounted) setState(() => _apps = a);
     }).catchError((_) {});
     await _checkPerms();
+    _loadDiag();
     _loadPay();
   }
 
@@ -291,7 +297,87 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           TextButton(onPressed: Native.openAppSettings, child: const Text('فتح إعدادات التطبيق')),
         ]),
       ),
+      CardBox(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const Expanded(child: Text('فحص قراءة الإشعارات', style: TextStyle(fontWeight: FontWeight.bold))),
+            IconButton(onPressed: _loadDiag, icon: const Icon(Icons.refresh), tooltip: 'تحديث'),
+          ]),
+          Text(_listenerLine(), style: TextStyle(color: _diagAt == null ? Colors.orange : kMuted, fontSize: 12)),
+          const SizedBox(height: 6),
+          if (_diag.isEmpty)
+            const Text('لسه مفيش إشعارات وصلت لخدمة القراءة.', style: TextStyle(color: kMuted, fontSize: 12))
+          else
+            for (final d in _diag.reversed.take(15))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  SizedBox(width: 46, child: Text(_hm(d['t']), style: const TextStyle(color: kMuted, fontSize: 11))),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${_appName('${d['pkg']}')}  (${d['pkg']})',
+                          style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                      Text(_diagResult('${d['r']}'),
+                          style: TextStyle(fontSize: 11, color: '${d['r']}' == 'sent' ? kStGreen : ('${d['r']}' == 'ignored' ? kMuted : Colors.orange))),
+                    ]),
+                  ),
+                ]),
+              ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await Native.rebindListener();
+              if (mounted) snack(context, 'تم إعادة تشغيل خدمة قراءة الإشعارات');
+              Future.delayed(const Duration(seconds: 2), _loadDiag);
+            },
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('إعادة تشغيل خدمة القراءة'),
+          ),
+        ]),
+      ),
     ]);
+  }
+
+  List<Map> _diag = [];
+  int? _diagAt, _diagOff;
+
+  Future<void> _loadDiag() async {
+    final p = await Settings.prefs();
+    try {
+      _diag = (jsonDecode(p.getString('notif_debug') ?? '[]') as List).whereType<Map>().toList();
+    } catch (_) {
+      _diag = [];
+    }
+    _diagAt = int.tryParse(p.getString('notif_listener_at') ?? '');
+    _diagOff = int.tryParse(p.getString('notif_listener_off') ?? '');
+    if (mounted) setState(() {});
+  }
+
+  String _hm(dynamic ms) {
+    final v = ms is num ? ms.toInt() : int.tryParse('$ms');
+    if (v == null) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(v);
+    return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _listenerLine() {
+    if (_diagAt == null) return 'خدمة القراءة لسه ماشتغلتش — دوس «إعادة تشغيل خدمة القراءة» أو اقفل قراءة الإشعارات وافتحها تاني';
+    final on = DateTime.fromMillisecondsSinceEpoch(_diagAt!);
+    final off = _diagOff == null ? null : DateTime.fromMillisecondsSinceEpoch(_diagOff!);
+    final stopped = off != null && off.isAfter(on);
+    return stopped
+        ? 'خدمة القراءة وقفت ${off.toString().substring(0, 16)} — دوس «إعادة تشغيل خدمة القراءة»'
+        : 'خدمة القراءة شغالة من ${on.toString().substring(0, 16)}';
+  }
+
+  String _diagResult(String r) {
+    if (r == 'sent') return 'اتبعت للسيرفر ✓';
+    if (r == 'ignored') return 'اتساب — البرنامج ده مش متختار فوق';
+    if (r == 'summary') return 'إشعار تجميعي (اتساب)';
+    if (r == 'empty') return 'إشعار فاضي';
+    if (r == 'dup') return 'متكرر (اتبعت قبل كده)';
+    if (r.startsWith('queued')) return 'اتحفظ ومتبعتش: ${r.substring(r.indexOf(':') + 1)} — هيتبعت لما السيرفر يرد';
+    return r;
   }
 
   String _appName(String pkg) =>

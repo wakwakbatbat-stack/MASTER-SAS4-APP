@@ -27,6 +27,19 @@ class MainActivity : FlutterActivity() {
                     val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
                     result.success(enabled.contains(packageName))
                 }
+                "rebindListener" -> {
+                    // إعادة ربط خدمة قراءة الإشعارات (شاومي أحيانًا بيفصلها بعد التحديث)
+                    try {
+                        val cn = android.content.ComponentName(this, NotifListener::class.java)
+                        val pm = packageManager
+                        pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            android.content.pm.PackageManager.DONT_KILL_APP)
+                        pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            android.content.pm.PackageManager.DONT_KILL_APP)
+                        if (Build.VERSION.SDK_INT >= 24) android.service.notification.NotificationListenerService.requestRebind(cn)
+                    } catch (e: Exception) { }
+                    result.success(null)
+                }
                 "openNotifAccess" -> {
                     try {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))

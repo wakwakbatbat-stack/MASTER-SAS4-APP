@@ -41,23 +41,23 @@ class NotifListener : NotificationListenerService() {
             val method = when {
                 pkg in pkgs(prefs, "flutter.notif_pkgs_vodafone") -> "vodafone"
                 pkg in pkgs(prefs, "flutter.notif_pkgs_instapay") -> "instapay"
-                else -> return
+                else -> { Diag.log(prefs, pkg, "ignored", ""); return }
             }
             val n = sbn.notification ?: return
-            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) { Diag.log(prefs, pkg, "summary", ""); return }
             val ex = n.extras ?: return
             val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
             val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             val lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n") { it.toString() }
             val text = big ?: lines ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-            if (title.isBlank() && text.isBlank()) return
+            if (title.isBlank() && text.isBlank()) { Diag.log(prefs, pkg, "empty", ""); return }
 
             // نفس الإشعار ممكن يتحدث كذا مرة — نبعته مرة واحدة
             val sig = "$pkg|$title|$text"
             synchronized(recent) {
                 val t = System.currentTimeMillis()
                 recent.entries.removeAll { t - it.value > 10 * 60 * 1000 }
-                if (recent.containsKey(sig)) return
+                if (recent.containsKey(sig)) { Diag.log(prefs, pkg, "dup", title); return }
                 recent[sig] = t
             }
             val appName = try {
@@ -69,12 +69,15 @@ class NotifListener : NotificationListenerService() {
             Thread {
                 try {
                     if (Forwarder.send(this, prefs, "/api/manager/notification", json)) {
+                        Diag.log(prefs, pkg, "sent", title)
                         Forwarder.flush(this, prefs)   // النت رجع — ابعت أي إشعارات متأجلة
                         Alerts.check(this)             // لو الإشعار راح «مراجعة» نبّه المدير فورًا
                     } else {
+                        Diag.log(prefs, pkg, "queued:" + Forwarder.lastError, title)
                         Forwarder.enqueue(prefs, json)
                     }
                 } catch (e: Exception) {
+                    Diag.log(prefs, pkg, "queued:" + e.javaClass.simpleName, title)
                     Forwarder.enqueue(prefs, json)
                 }
             }.start()
@@ -86,6 +89,7 @@ class NotifListener : NotificationListenerService() {
     /** لما النظام يشغّل الخدمة (بعد ريستارت أو فتح الشاشة) ابعت المتأجل */
     override fun onListenerConnected() {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        prefs.edit().putString("flutter.notif_listener_at", System.currentTimeMillis().toString()).apply()
         Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
         handler.removeCallbacks(poll)
         handler.post(poll)   // كل دقيقة: فيه طلبات مستنية موافقة؟
@@ -112,6 +116,10 @@ class NotifListener : NotificationListenerService() {
     private var netCb: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onListenerDisconnected() {
+        try {
+            getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit()
+                .putString("flutter.notif_listener_off", System.currentTimeMillis().toString()).apply()
+        } catch (e: Exception) { }
         handler.removeCallbacks(poll)
         try {
             netCb?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) }
@@ -155,13 +163,19 @@ object Forwarder {
         }
     }
 
+    @Volatile var lastError = ""
+
     fun send(context: Context, prefs: SharedPreferences, path: String, json: JSONObject): Boolean {
         val key = prefs.getString("flutter.manager_key", "") ?: ""
-        for ((base, timeout) in candidates(context, prefs)) {
+        val list = candidates(context, prefs)
+        if (list.isEmpty()) { lastError = "no-server"; return false }
+        for ((base, timeout) in list) {
             try {
-                if (post("$base$path", key, json, timeout)) return true
+                val code = post("$base$path", key, json, timeout)
+                if (code in 200..299) return true
+                lastError = "http$code"
             } catch (e: Exception) {
-                // جرّب العنوان اللي بعده
+                lastError = e.javaClass.simpleName
             }
         }
         return false
@@ -188,7 +202,7 @@ object Forwarder {
         return null
     }
 
-    private fun post(url: String, key: String, json: JSONObject, connectTimeout: Int): Boolean {
+    private fun post(url: String, key: String, json: JSONObject, connectTimeout: Int): Int {
         val conn = URL(url).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = "POST"
@@ -198,7 +212,7 @@ object Forwarder {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.setRequestProperty("X-Manager-Key", key)
             conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
-            conn.responseCode in 200..299
+            conn.responseCode
         } finally {
             conn.disconnect()
         }
@@ -230,5 +244,20 @@ object Forwarder {
         val start = maxOf(0, arr.length() - 200)
         for (i in start until arr.length()) out.put(arr.get(i))
         prefs.edit().putString("flutter.notif_queue", out.toString()).commit()
+    }
+}
+
+
+/** سجل تشخيص: كل إشعار وصل للخدمة واتعمل فيه إيه (آخر 40) — بيظهر في الإعدادات */
+object Diag {
+    @Synchronized
+    fun log(prefs: SharedPreferences, pkg: String, result: String, title: String) {
+        try {
+            val arr = try { JSONArray(prefs.getString("flutter.notif_debug", "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
+            arr.put(JSONObject().put("t", System.currentTimeMillis()).put("pkg", pkg).put("r", result).put("title", title.take(60)))
+            val out = JSONArray()
+            for (i in maxOf(0, arr.length() - 40) until arr.length()) out.put(arr.get(i))
+            prefs.edit().putString("flutter.notif_debug", out.toString()).apply()
+        } catch (e: Exception) { }
     }
 }
