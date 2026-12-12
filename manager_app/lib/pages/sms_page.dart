@@ -112,6 +112,59 @@ class _SmsPageState extends State<SmsPage> {
     _load();
   }
 
+  Future<void> _delete(Map s) async {
+    try {
+      await Api.req('DELETE', '/api/manager/notifications/${s['id']}');
+      if (mounted) snack(context, 'تم المسح');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
+  Future<void> _purge() async {
+    final kind = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text('مسح من القائمة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.call_received, color: Colors.orange),
+              title: const Text('التحويلات اللي جت من غير طلب'),
+              onTap: () => Navigator.pop(c, 'unmatched'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.block, color: Colors.grey),
+              title: const Text('المتجاهلة والمتكررة'),
+              onTap: () => Navigator.pop(c, 'ignored'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_sweep_outlined, color: Colors.red),
+              title: const Text('كل اللي متأكدش بطلب'),
+              subtitle: const Text('الإشعارات اللي اتأكد بيها طلب بتفضل', style: TextStyle(fontSize: 12)),
+              onTap: () => Navigator.pop(c, 'all'),
+            ),
+            const SizedBox(height: 8),
+          ]),
+        ),
+      ),
+    );
+    if (kind == null) return;
+    try {
+      final r = await Api.req('POST', '/api/manager/notifications/purge?kind=$kind') as Map;
+      if (mounted) snack(context, 'اتمسح ${r['deleted'] ?? 0} إشعار');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
   Future<void> _notTransfer(Map s) async {
     try {
       await Api.req('POST', '/api/manager/notifications/${s['id']}/not-transfer');
@@ -166,6 +219,15 @@ class _SmsPageState extends State<SmsPage> {
                 ),
               ]),
             ),
+          if (_items.any((e) => e is Map && e['status'] != 'matched'))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: OutlinedButton.icon(
+                onPressed: _purge,
+                icon: const Icon(Icons.delete_sweep_outlined),
+                label: const Text('مسح التحويلات اللي من غير طلب'),
+              ),
+            ),
           if (_items.isEmpty)
             const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('لسه موصلش إشعارات تحويل — اختار البرامج من الإعدادات'))),
           ..._items.map((e) {
@@ -195,6 +257,13 @@ class _SmsPageState extends State<SmsPage> {
                   ),
                   if (s['source'] == 'notification' && ['unmatched', 'uncertain', 'review'].contains(s['status']))
                     TextButton(onPressed: () => _notTransfer(s), child: const Text('مش تحويل')),
+                  if (s['status'] != 'matched')
+                    IconButton(
+                      onPressed: () => _delete(s),
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                      tooltip: 'مسح',
+                      visualDensity: VisualDensity.compact,
+                    ),
                   if (s['source'] == 'notification' && s['status'] == 'ignored' && '${s['note'] ?? ''}'.contains('مش تحويل'))
                     TextButton.icon(
                       onPressed: () => _undoNotTransfer(s),

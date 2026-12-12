@@ -2343,3 +2343,30 @@ def requests_purge():
     for r in rows:
         _delete_request(r)
     return {"ok": True, "deleted": len(rows)}
+
+
+@app.delete("/api/manager/notifications/{nid}", dependencies=[Depends(manager_auth)])
+def notification_delete(nid: int):
+    """مسح إشعار تحويل من القائمة (تحويل جه من غير طلب، أو متجاهل) — الإشعارات اللي اتأكد بيها طلب مبتتمسحش"""
+    n = q("SELECT * FROM sms WHERE id=?", (nid,), one=True)
+    if not n:
+        raise HTTPException(404, "الإشعار مش موجود")
+    if n["status"] == "matched":
+        raise HTTPException(400, "الإشعار ده اتأكد بيه طلب شحن — مينفعش يتمسح")
+    q("UPDATE requests SET sms_id=NULL WHERE sms_id=?", (nid,), commit=True)
+    q("DELETE FROM sms WHERE id=?", (nid,), commit=True)
+    return {"ok": True}
+
+
+@app.post("/api/manager/notifications/purge", dependencies=[Depends(manager_auth)])
+def notifications_purge(kind: str = "all"):
+    """مسح جماعي: unmatched = تحويلات من غير طلب، ignored = المتجاهلة، all = الاتنين + المش متأكد منها"""
+    statuses = {"unmatched": ("unmatched",), "ignored": ("ignored", "duplicate"),
+                "all": ("unmatched", "uncertain", "ignored", "duplicate")}.get(kind)
+    if not statuses:
+        raise HTTPException(400, "نوع غير معروف")
+    rows = q(f"SELECT id FROM sms WHERE status IN ({','.join('?' * len(statuses))})", statuses)
+    for r in rows:
+        q("UPDATE requests SET sms_id=NULL WHERE sms_id=?", (r["id"],), commit=True)
+        q("DELETE FROM sms WHERE id=?", (r["id"],), commit=True)
+    return {"ok": True, "deleted": len(rows)}
