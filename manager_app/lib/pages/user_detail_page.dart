@@ -433,7 +433,8 @@ class _UserDetailPageState extends State<UserDetailPage> {
                           Row(children: [
                             _stat('الأيام المتبقية', days == null ? '-' : '$days يوم'),
                             _stat('رصيد المشترك', ov['balance'] == null ? '-' : money(ov['balance'])),
-                            _stat('الدين', ov['debt'] == null ? '-' : money(ov['debt'])),
+                            if ((num.tryParse('${ov['debt'] ?? ''}') ?? 0) > 0)
+                              _stat('مديونية', money(ov['debt']), color: Colors.red),
                           ]),
                         ]),
             ),
@@ -475,9 +476,9 @@ class _UserDetailPageState extends State<UserDetailPage> {
     );
   }
 
-  Widget _stat(String label, String value) => Expanded(
+  Widget _stat(String label, String value, {Color? color}) => Expanded(
         child: Column(children: [
-          Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: color)),
           const SizedBox(height: 2),
           Text(label, style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
         ]),

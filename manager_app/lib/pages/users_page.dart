@@ -226,6 +226,29 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     return diff <= 0 ? 0 : (diff / 24).ceil();
   }
 
+  /// رصيد المشترك، والمديونية بس لو عليه دين
+  Widget _money(Map ov) {
+    final bal = num.tryParse('${ov['balance'] ?? ''}');
+    final debt = num.tryParse('${ov['debt'] ?? ''}') ?? 0;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(children: [
+        Icon(Icons.account_balance_wallet_outlined, size: 16, color: Colors.grey.shade600),
+        const SizedBox(width: 4),
+        Text('الرصيد: ${bal == null ? '-' : money(bal)}',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: (bal ?? 0) < 0 ? Colors.red : null)),
+        const Spacer(),
+        if (debt > 0)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
+            child: Text('مديونية: ${money(debt)}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.red)),
+          ),
+      ]),
+    );
+  }
+
   Widget _usage(Map u) {
     final localDays = _daysFromExpiration(u['expiration']);
     return FutureBuilder<Map?>(
@@ -272,6 +295,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
               alignment: AlignmentDirectional.centerEnd,
               child: Text('${percent.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
             ),
+          if (ov != null) _money(ov),
         ]);
       },
     );
