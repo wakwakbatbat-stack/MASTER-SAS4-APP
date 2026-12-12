@@ -436,7 +436,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
               const SizedBox(height: 6),
               Row(children: [
                 Expanded(
-                  child: Text('حوّل دلوقتي — مستنيين رسالة التحويل... باقي $mm:$ss',
+                  child: Text('حوّل دلوقتي — مستنيين تأكيد التحويل... باقي $mm:$ss',
                       style: const TextStyle(fontSize: 12)),
                 ),
                 TextButton(onPressed: () => _cancel(r['id']), child: const Text('إلغاء')),
@@ -447,7 +447,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
         if (status == 'awaiting_proof') ...[
           const SizedBox(height: 8),
           const Text(
-            'لم يصل تأكيد التحويل تلقائيًا. لو حوّلت فعلًا، ارفع صورة (سكرين شوت) من رسالة أو إيصال التحويل وهتتراجع من الإدارة.',
+            'لم يصل تأكيد التحويل تلقائيًا. لو حوّلت فعلًا، ارفع صورة (سكرين شوت) من إيصال التحويل وهتتراجع من الإدارة.',
             style: TextStyle(fontSize: 12),
           ),
           if (r['proof_deadline'] != null)

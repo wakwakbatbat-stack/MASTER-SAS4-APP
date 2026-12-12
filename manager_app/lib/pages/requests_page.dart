@@ -175,6 +175,26 @@ class _RequestsPageState extends State<RequestsPage> {
           ),
         Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: kMuted)),
         if (r['has_proof'] == true) ProofThumb(id: r['id']),
+        if (r['evidence'] is Map)
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: kSurface2, borderRadius: BorderRadius.circular(10)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const Icon(Icons.notifications_active_outlined, size: 16, color: kAccent),
+                const SizedBox(width: 4),
+                Expanded(child: Text('إشعار ${r['evidence']['app'] ?? ''}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold))),
+                if (r['evidence']['confidence'] != null)
+                  Text('ثقة ${(((r['evidence']['confidence'] as num?) ?? 0) * 100).toStringAsFixed(0)}%',
+                      style: const TextStyle(fontSize: 11, color: kMuted)),
+              ]),
+              const SizedBox(height: 4),
+              Text('${r['evidence']['text']}', style: const TextStyle(fontSize: 13)),
+            ]),
+          ),
+        if (s == 'review' && (r['note'] ?? '').toString().isNotEmpty)
+          Text('${r['note']}', style: TextStyle(color: Colors.purple.shade200, fontSize: 12)),
         Text('#${r['id']}  •  ${r['created']}', style: TextStyle(color: kMuted, fontSize: 12)),
         if ((r['note'] ?? '').toString().isNotEmpty && s == 'failed')
           Padding(

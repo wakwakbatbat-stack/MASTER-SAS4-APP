@@ -1,0 +1,145 @@
+package com.master.manager
+
+import android.app.Notification
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * بيقرا إشعارات برنامج المحفظة وبرنامج إنستاباي اللي المدير اختارهم من الإعدادات
+ * ويبعتها لسيرفر الشحن يحللها ويأكد التحويل. لو مفيش نت بتتحفظ في طابور.
+ */
+class NotifListener : NotificationListenerService() {
+    private val recent = LinkedHashMap<String, Long>()
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        try {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val pkg = sbn.packageName ?: return
+            val method = when {
+                pkg in pkgs(prefs, "flutter.notif_pkgs_vodafone") -> "vodafone"
+                pkg in pkgs(prefs, "flutter.notif_pkgs_instapay") -> "instapay"
+                else -> return
+            }
+            val n = sbn.notification ?: return
+            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+            val ex = n.extras ?: return
+            val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+            val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            val lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n") { it.toString() }
+            val text = big ?: lines ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+            if (title.isBlank() && text.isBlank()) return
+
+            // نفس الإشعار ممكن يتحدث كذا مرة — نبعته مرة واحدة
+            val sig = "$pkg|$title|$text"
+            synchronized(recent) {
+                val t = System.currentTimeMillis()
+                recent.entries.removeAll { t - it.value > 10 * 60 * 1000 }
+                if (recent.containsKey(sig)) return
+                recent[sig] = t
+            }
+            val appName = try {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            } catch (e: Exception) { pkg }
+            val json = JSONObject()
+                .put("package", pkg).put("app_name", appName).put("method", method)
+                .put("title", title).put("text", text).put("posted_at", sbn.postTime)
+            Thread {
+                try {
+                    if (!Forwarder.send(this, prefs, "/api/manager/notification", json)) Forwarder.enqueue(prefs, json)
+                } catch (e: Exception) {
+                    Forwarder.enqueue(prefs, json)
+                }
+            }.start()
+        } catch (e: Exception) {
+            // ما نوقعش الخدمة أبدًا
+        }
+    }
+
+    private fun pkgs(prefs: SharedPreferences, key: String): Set<String> =
+        (prefs.getString(key, "") ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+}
+
+object Forwarder {
+    private fun clean(u: String?): String {
+        var b = (u ?: "").trim()
+        if (b.isEmpty()) return b
+        if (!b.startsWith("http://") && !b.startsWith("https://")) b = "http://$b"
+        return b.trimEnd('/')
+    }
+
+    /** واي فاي ← الداخلي (5 ث) ثم الخارجي (12 ث). داتا ← الخارجي على طول. */
+    private fun candidates(context: Context, prefs: SharedPreferences): List<Pair<String, Int>> {
+        val local = clean(prefs.getString("flutter.server_local", ""))
+        var external = clean(prefs.getString("flutter.server_external", ""))
+        if (external.isEmpty()) external = clean(prefs.getString("flutter.server_url", ""))
+        val onWifi = isWifi(context)
+        val list = mutableListOf<Pair<String, Int>>()
+        if (onWifi && local.isNotEmpty()) list.add(local to 5000)
+        if (external.isNotEmpty()) list.add(external to 12000)
+        if (!onWifi && external.isEmpty() && local.isNotEmpty()) list.add(local to 5000)
+        return list
+    }
+
+    private fun isWifi(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return if (Build.VERSION.SDK_INT >= 23) {
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.type == ConnectivityManager.TYPE_WIFI
+        }
+    }
+
+    fun send(context: Context, prefs: SharedPreferences, path: String, json: JSONObject): Boolean {
+        val key = prefs.getString("flutter.manager_key", "") ?: ""
+        for ((base, timeout) in candidates(context, prefs)) {
+            try {
+                if (post("$base$path", key, json, timeout)) return true
+            } catch (e: Exception) {
+                // جرّب العنوان اللي بعده
+            }
+        }
+        return false
+    }
+
+    private fun post(url: String, key: String, json: JSONObject, connectTimeout: Int): Boolean {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = connectTimeout
+            conn.readTimeout = 15000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("X-Manager-Key", key)
+            conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    @Synchronized
+    fun enqueue(prefs: SharedPreferences, json: JSONObject) {
+        val arr = try {
+            JSONArray(prefs.getString("flutter.notif_queue", "[]") ?: "[]")
+        } catch (e: Exception) {
+            JSONArray()
+        }
+        arr.put(json)
+        // آخر 200 بس
+        val out = JSONArray()
+        val start = maxOf(0, arr.length() - 200)
+        for (i in start until arr.length()) out.put(arr.get(i))
+        prefs.edit().putString("flutter.notif_queue", out.toString()).commit()
+    }
+}

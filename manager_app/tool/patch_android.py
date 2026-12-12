@@ -13,27 +13,39 @@ target.mkdir(parents=True, exist_ok=True)
 for m in mains:
     m.unlink()
 shutil.copy("native/MainActivity.kt", target / "MainActivity.kt")
-shutil.copy("native/SmsReceiver.kt", target / "SmsReceiver.kt")
+shutil.copy("native/NotifListener.kt", target / "NotifListener.kt")
 
 # 2) المانيفست
 mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
-perms = ["INTERNET", "ACCESS_NETWORK_STATE", "RECEIVE_SMS", "READ_SMS", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]
+perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
 if "usesCleartextTraffic" not in s:
     s = s.replace("<application", '<application\n        android:usesCleartextTraffic="true"', 1)
-receiver = """
-        <receiver android:name=".SmsReceiver" android:exported="true"
-            android:permission="android.permission.BROADCAST_SMS">
-            <intent-filter android:priority="999">
-                <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
+service = """
+        <service android:name=".NotifListener" android:exported="true"
+            android:label="المدير — تأكيد التحويلات"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
             </intent-filter>
-        </receiver>
+        </service>
     </application>"""
-if "SmsReceiver" not in s:
-    s = s.replace("</application>", receiver, 1)
+if "NotifListener" not in s:
+    s = s.replace("</application>", service, 1)
+# علشان نقدر نعرض قايمة البرامج المتسطبة ونختار منها
+launcher = """
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>"""
+if "category.LAUNCHER\"/>\n        </intent>\n" not in s.split("<queries>")[-1]:
+    if "<queries>" in s:
+        s = s.replace("<queries>", "<queries>" + launcher, 1)
+    else:
+        s = s.replace("<application", "<queries>" + launcher + "\n    </queries>\n    <application", 1)
 mf.write_text(s, encoding="utf-8")
 print(s)
 

@@ -22,7 +22,9 @@ class Settings {
   static const externalTimeout = Duration(seconds: 12);
   static const kKey = 'manager_key';
   static const kSenders = 'allowed_senders';
-  static const kQueue = 'sms_queue';
+  static const kQueue = 'notif_queue';
+  static const kVfPkgs = 'notif_pkgs_vodafone'; // برنامج المحفظة
+  static const kIpaPkgs = 'notif_pkgs_instapay'; // برنامج إنستاباي
   static const defaultSenders = 'VF-Cash,VFCash,Vodafone,InstaPay';
 
   // متسجلين جوه التطبيق نفسه — مش محتاج تكتبهم تاني بعد إعادة التنزيل.
@@ -54,8 +56,10 @@ class Settings {
 
 class Native {
   static const _ch = MethodChannel('manager/native');
-  static Future<bool> hasSmsPermission() async => (await _ch.invokeMethod<bool>('hasSmsPermission')) ?? false;
-  static Future<void> requestSmsPermission() => _ch.invokeMethod('requestSmsPermission');
+  static Future<bool> hasNotifAccess() async => (await _ch.invokeMethod<bool>('hasNotifAccess')) ?? false;
+  static Future<void> openNotifAccess() => _ch.invokeMethod('openNotifAccess');
+  static Future<List<Map>> listApps() async =>
+      ((await _ch.invokeMethod<List>('listApps')) ?? const []).whereType<Map>().toList();
   static Future<bool> isBatteryOptimized() async => (await _ch.invokeMethod<bool>('isBatteryOptimized')) ?? false;
   static Future<void> openBatterySettings() => _ch.invokeMethod('openBatterySettings');
   static Future<void> openAppSettings() => _ch.invokeMethod('openAppSettings');
@@ -177,7 +181,7 @@ class Api {
     }
   }
 
-  /// يبعت الرسائل اللي اتحفظت وقت ما كان مفيش نت. يرجّع عدد اللي اتبعت.
+  /// يبعت الإشعارات اللي اتحفظت وقت ما كان مفيش نت. يرجّع عدد اللي اتبعت.
   static Future<int> flushQueue() async {
     var p = await Settings.prefs();
     List<dynamic> original;
@@ -191,7 +195,7 @@ class Api {
     var sent = 0;
     for (final item in original) {
       try {
-        await req('POST', '/api/manager/sms', Map<String, dynamic>.from(item as Map));
+        await req('POST', '/api/manager/notification', Map<String, dynamic>.from(item as Map));
         sent++;
       } catch (_) {
         remaining.add(item);

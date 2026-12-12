@@ -16,13 +16,15 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _local = TextEditingController();
   final _external = TextEditingController();
   final _key = TextEditingController();
-  final _senders = TextEditingController();
   final _payVf = TextEditingController();
   final _payIpa = TextEditingController();
   final _payNote = TextEditingController();
   String? _payUpdated;
   bool _paySaving = false;
-  bool _sms = false;
+  bool _notif = false;
+  List<Map> _apps = [];
+  Set<String> _vfPkgs = {};
+  Set<String> _ipaPkgs = {};
   bool _batteryOptimized = true;
   String? _status;
 
@@ -49,8 +51,12 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     _local.text = p.getString(Settings.kLocal) ?? '';
     _external.text = p.getString(Settings.kExternal) ?? p.getString(Settings.kServer) ?? '';
     _key.text = p.getString(Settings.kKey) ?? '';
-    _senders.text = p.getString(Settings.kSenders) ?? Settings.defaultSenders;
-    if (p.getString(Settings.kSenders) == null) await p.setString(Settings.kSenders, Settings.defaultSenders);
+    Set<String> split(String? v) => (v ?? '').split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
+    _vfPkgs = split(p.getString(Settings.kVfPkgs));
+    _ipaPkgs = split(p.getString(Settings.kIpaPkgs));
+    Native.listApps().then((a) {
+      if (mounted) setState(() => _apps = a);
+    }).catchError((_) {});
     await _checkPerms();
     _loadPay();
   }
@@ -91,7 +97,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   Future<void> _checkPerms() async {
     try {
-      _sms = await Native.hasSmsPermission();
+      _notif = await Native.hasNotifAccess();
       _batteryOptimized = await Native.isBatteryOptimized();
     } catch (_) {}
     if (mounted) setState(() {});
@@ -104,7 +110,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     await p.remove(Settings.kServer);
     Resolver.current = null;
     await p.setString(Settings.kKey, _key.text.trim());
-    await p.setString(Settings.kSenders, _senders.text.trim());
     if (mounted) snack(context, 'تم الحفظ');
     _test();
     _loadPay();
@@ -234,16 +239,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             obscureText: true,
             decoration: const InputDecoration(labelText: 'مفتاح المدير (MANAGER_KEY)'),
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _senders,
-            textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(
-              labelText: 'المرسلين المسموحين',
-              helperText: 'مفصولين بفاصلة. ضيف اسم البنك اللي بيبعتلك رسائل إنستاباي',
-              helperMaxLines: 2,
-            ),
-          ),
           const SizedBox(height: 14),
           FilledButton(onPressed: _save, child: const Text('حفظ واختبار')),
           if (_status != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_status!)),
@@ -251,20 +246,107 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       ),
       CardBox(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Text('الصلاحيات', style: TextStyle(fontWeight: FontWeight.bold)),
-          _permTile(_sms, 'قراءة الرسائل', 'مفعّلة — الرسائل بتتبعت تلقائي', 'لازم تتفعل عشان التأكيد التلقائي',
-              () => Native.requestSmsPermission().then((_) => _checkPerms())),
+          const Text('تأكيد التحويل من الإشعارات', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text('اختار البرنامج اللي بيوصلك منه إشعار استلام الفلوس، والتحليل الذكي بيقرا الإشعار ويأكد التحويل للعميل.',
+              style: TextStyle(color: kMuted, fontSize: 12)),
+          const SizedBox(height: 8),
+          _appPicker('برنامج المحفظة (فودافون كاش)', Icons.account_balance_wallet_outlined, _vfPkgs, Settings.kVfPkgs),
+          _appPicker('برنامج إنستاباي', Icons.flash_on_outlined, _ipaPkgs, Settings.kIpaPkgs),
+          const Divider(),
+          _permTile(_notif, 'قراءة الإشعارات', 'مفعّلة — الإشعارات بتتبعت تلقائي', 'لازم تتفعل عشان التأكيد التلقائي',
+              () => Native.openNotifAccess()),
           _permTile(!_batteryOptimized, 'العمل في الخلفية', 'مستثنى من توفير البطارية',
               'فعّلها عشان النظام ميوقفش التطبيق', () => Native.openBatterySettings()),
           const SizedBox(height: 6),
           Text(
-            'لو زرار الصلاحية مش بيظهر حاجة (أندرويد 13+): افتح إعدادات التطبيق ← النقط الـ3 فوق ← '
-            '"السماح بالإعدادات المحظورة"، وبعدين فعّل صلاحية الرسائل.',
+            'لو «المدير» باهت في قايمة قراءة الإشعارات (أندرويد 13+): افتح إعدادات التطبيق ← النقط الـ3 فوق ← '
+            '"السماح بالإعدادات المحظورة"، وبعدين فعّل قراءة الإشعارات.',
             style: TextStyle(color: kMuted, fontSize: 12),
           ),
           TextButton(onPressed: Native.openAppSettings, child: const Text('فتح إعدادات التطبيق')),
         ]),
       ),
     ]);
+  }
+
+  String _appName(String pkg) =>
+      '${_apps.firstWhere((a) => a['package'] == pkg, orElse: () => {'name': pkg})['name']}';
+
+  Widget _appPicker(String title, IconData icon, Set<String> selected, String key) => ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon, color: kAccent),
+        title: Text(title),
+        subtitle: Text(selected.isEmpty ? 'مش متحدد' : selected.map(_appName).join('، '),
+            style: TextStyle(color: selected.isEmpty ? Colors.orange.shade300 : kMuted)),
+        trailing: const Icon(Icons.chevron_left),
+        onTap: () => _pickApps(title, selected, key),
+      );
+
+  Future<void> _pickApps(String title, Set<String> selected, String key) async {
+    if (_apps.isEmpty) {
+      try {
+        _apps = await Native.listApps();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    final chosen = {...selected};
+    var filter = '';
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) {
+          final list = _apps
+              .where((a) => filter.isEmpty || '${a['name']} ${a['package']}'.toLowerCase().contains(filter.toLowerCase()))
+              .toList();
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: SizedBox(
+              height: MediaQuery.of(c).size.height * 0.8,
+              child: Column(children: [
+                Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: TextField(
+                    decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'ابحث عن البرنامج', isDense: true),
+                    onChanged: (v) => set(() => filter = v),
+                  ),
+                ),
+                Expanded(
+                  child: ListView(children: [
+                    for (final a in list)
+                      CheckboxListTile(
+                        value: chosen.contains(a['package']),
+                        onChanged: (v) => set(() => v == true ? chosen.add('${a['package']}') : chosen.remove(a['package'])),
+                        title: Text('${a['name']}'),
+                        subtitle: Text('${a['package']}', style: const TextStyle(fontSize: 11, color: kMuted)),
+                      ),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(c, true),
+                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    child: Text('حفظ (${chosen.length})'),
+                  ),
+                ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+    if (ok != true) return;
+    final p = await Settings.prefs();
+    await p.setString(key, chosen.join(','));
+    setState(() {
+      selected
+        ..clear()
+        ..addAll(chosen);
+    });
+    if (mounted) snack(context, 'تم الحفظ');
   }
 }

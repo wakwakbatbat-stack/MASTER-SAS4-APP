@@ -1,8 +1,6 @@
 package com.master.manager
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -16,12 +14,27 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "manager/native").setMethodCallHandler { call, result ->
             when (call.method) {
-                "hasSmsPermission" -> result.success(hasSms())
-                "requestSmsPermission" -> {
-                    if (Build.VERSION.SDK_INT >= 23) {
-                        requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS), 7)
+                "hasNotifAccess" -> {
+                    val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+                    result.success(enabled.contains(packageName))
+                }
+                "openNotifAccess" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    } catch (e: Exception) {
+                        startActivity(Intent(Settings.ACTION_SETTINGS))
                     }
                     result.success(null)
+                }
+                "listApps" -> {
+                    val pm = packageManager
+                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val apps = pm.queryIntentActivities(intent, 0)
+                        .map { mapOf("package" to it.activityInfo.packageName, "name" to it.loadLabel(pm).toString()) }
+                        .distinctBy { it["package"] }
+                        .filter { it["package"] != packageName }
+                        .sortedBy { it["name"]?.lowercase() }
+                    result.success(apps)
                 }
                 "isBatteryOptimized" -> {
                     if (Build.VERSION.SDK_INT >= 23) {
@@ -51,7 +64,4 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
-
-    private fun hasSms(): Boolean =
-        Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
 }

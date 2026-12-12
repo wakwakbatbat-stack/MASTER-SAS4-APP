@@ -35,6 +35,7 @@ from pydantic import BaseModel
 
 from sas_client import SasAdmin, SasError, SasUserVerifier
 from sms_parser import normalize_phone, parse_sms, sender_matches
+from notif_ai import analyze as analyze_notification, shape_of
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), interpolate=False)
 
@@ -123,6 +124,14 @@ for col in ("customer_name TEXT", "customer_phone TEXT", "proof_path TEXT", "pro
         _db.execute(f"ALTER TABLE requests ADD COLUMN {col}")
     except sqlite3.OperationalError:
         pass
+# الإشعارات بتتخزن في نفس جدول sms مع أعمدة زيادة
+for col in ("source TEXT", "confidence REAL", "package TEXT", "shape TEXT", "amount_index INTEGER"):
+    try:
+        _db.execute(f"ALTER TABLE sms ADD COLUMN {col}")
+    except sqlite3.OperationalError:
+        pass
+_db.execute("""CREATE TABLE IF NOT EXISTS notif_shapes(
+  shape TEXT PRIMARY KEY, method TEXT, amount_index INTEGER, incoming INTEGER, hits INTEGER, updated_at INTEGER)""")
 _db.commit()
 
 
@@ -167,8 +176,18 @@ def present_request(r):
         "wait_until": r["created_at"] + WAIT_SECONDS if r["status"] == "pending" else None,
         "server_now": now(),
         "has_proof": bool(r.get("proof_path")),
+        "evidence": _evidence(r.get("sms_id")),
         "proof_deadline": fmt(r["created_at"] + PROOF_HOURS * 3600) if r["status"] == "awaiting_proof" else None,
     }
+
+
+def _evidence(sms_id):
+    if not sms_id:
+        return None
+    n = q("SELECT sender, body, confidence, source FROM sms WHERE id=?", (sms_id,), one=True)
+    if not n:
+        return None
+    return {"app": n["sender"], "text": n["body"], "confidence": n["confidence"], "source": n["source"] or "sms"}
 
 
 def present_sms(s):
@@ -232,6 +251,39 @@ def try_match():
                 q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (r["id"], s["id"]), commit=True)
                 complete_request(r, sms_id=s["id"])
                 break
+        _match_notifications()
+
+
+AUTO_CONFIDENCE = float(os.getenv("NOTIF_AUTO_CONFIDENCE", "0.75"))
+
+
+def _match_notifications():
+    """الإشعارات اللي ما اتطابقتش برقم المحوِّل:
+    - ثقة عالية + طلب واحد بنفس المبلغ والطريقة + الإشعار مفيهوش رقم مختلف → تأكيد تلقائي
+    - غير كده لو فيه طلب بنفس المبلغ → الطلب يروح «قيد المراجعة» والمدير يقرر"""
+    notifs = q("SELECT * FROM sms WHERE source='notification' AND status IN ('unmatched','uncertain') AND received_at > ? "
+               "ORDER BY received_at", (now() - SMS_WINDOW_MIN * 60,))
+    for n in notifs:
+        if n["amount"] is None:
+            continue
+        cands = [r for r in q("SELECT * FROM requests WHERE status IN ('pending','awaiting_proof') AND method=? "
+                              "AND created_at > ? ORDER BY created_at", (n["method"], n["received_at"] - SMS_WINDOW_MIN * 60))
+                 if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
+        if not cands:
+            continue
+        has_id = bool(n["phone"])
+        sure = (n["confidence"] or 0) >= AUTO_CONFIDENCE and n["status"] == "unmatched"
+        if sure and len(cands) == 1 and not has_id:
+            r = cands[0]
+            q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (r["id"], n["id"]), commit=True)
+            complete_request(r, sms_id=n["id"], by="auto-notification")
+            continue
+        r = cands[0]
+        why = "الإشعار فيه رقم مختلف عن رقم العميل" if has_id else (
+            "أكتر من طلب بنفس المبلغ" if len(cands) > 1 else f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%")
+        q("UPDATE requests SET status='review', sms_id=?, note=?, updated_at=? WHERE id=?",
+          (n["id"], "مراجعة: " + why, now(), r["id"]), commit=True)
+        q("UPDATE sms SET status='review', request_id=? WHERE id=?", (r["id"], n["id"]), commit=True)
 
 
 # ---------------------------------------------------------------- auth
@@ -474,6 +526,62 @@ def ping():
         return {"ok": True, "sas": False, "error": str(e)}
 
 
+class NotifIn(BaseModel):
+    package: str = ""
+    app_name: str = ""
+    method: str
+    title: str = ""
+    text: str = ""
+    posted_at: Optional[int] = None  # milliseconds
+
+
+@app.post("/api/manager/notification", dependencies=[Depends(manager_auth)])
+def ingest_notification(nf: NotifIn):
+    method = nf.method if nf.method in METHOD_NAMES else None
+    body = "\n".join(x for x in (nf.title.strip(), nf.text.strip()) if x)
+    if not body or not method:
+        return {"status": "ignored"}
+    received = int(nf.posted_at / 1000) if nf.posted_at else now()
+    learned = q("SELECT * FROM notif_shapes WHERE shape=?", (shape_of(body),), one=True)
+    a = analyze_notification(nf.title, nf.text, method, learned)
+    if a["amount"] is None or a.get("outgoing") or (not a["incoming"] and a["confidence"] >= 1.0):
+        status = "ignored"          # مفيش مبلغ، أو صادر، أو شكل متعلَّم إنه مش تحويل
+    elif a["incoming"] and a["confidence"] >= AUTO_CONFIDENCE:
+        status = "unmatched"
+    else:
+        status = "uncertain"
+    h = hashlib.sha256(f"notif|{nf.package}|{body}|{received // 60}".encode()).hexdigest()
+    try:
+        sid = q("INSERT INTO sms(sender, body, received_at, created_at, method, amount, phone, ref, template_id, hash, status, note, "
+                "source, confidence, package, shape, amount_index) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (nf.app_name or nf.package, body, received, now(), method, a["amount"], a["phone"], None, None, h, status,
+                 a["reason"], "notification", a["confidence"], nf.package, a["shape"], a["amount_index"]), commit=True)
+    except sqlite3.IntegrityError:
+        return {"status": "duplicate", "analysis": a}
+    if status != "ignored":
+        try_match()
+    row = q("SELECT * FROM sms WHERE id=?", (sid,), one=True)
+    return {"status": row["status"], "request_id": row["request_id"], "analysis": a}
+
+
+def _learn_from(sms_id, incoming=True):
+    n = q("SELECT * FROM sms WHERE id=? AND source='notification'", (sms_id,), one=True) if sms_id else None
+    if not n or not n.get("shape"):
+        return
+    q("INSERT INTO notif_shapes(shape, method, amount_index, incoming, hits, updated_at) VALUES(?,?,?,?,1,?) "
+      "ON CONFLICT(shape) DO UPDATE SET amount_index=excluded.amount_index, incoming=excluded.incoming, "
+      "hits=notif_shapes.hits+1, updated_at=excluded.updated_at",
+      (n["shape"], n["method"], n["amount_index"], 1 if incoming else 0, now()), commit=True)
+
+
+@app.post("/api/manager/notifications/{nid}/not-transfer", dependencies=[Depends(manager_auth)])
+def notification_not_transfer(nid: int):
+    """المدير بيعلّم إن الإشعار ده مش تحويل وارد — والتحليل بيتعلم الشكل ده."""
+    _learn_from(nid, incoming=False)
+    q("UPDATE sms SET status='ignored', note='المدير: مش تحويل' WHERE id=?", (nid,), commit=True)
+    return {"ok": True}
+
+
 @app.post("/api/manager/sms", dependencies=[Depends(manager_auth)])
 def ingest_sms(s: SmsIn):
     if ALLOWED_SENDERS and not any(a in s.sender.lower() for a in ALLOWED_SENDERS):
@@ -535,6 +643,9 @@ def approve(rid: int, body: ApproveIn):
     ok, err = complete_request(r, amount=body.amount, by="manual-proof" if r.get("proof_path") else "manual")
     if not ok:
         raise HTTPException(502, err)
+    if r.get("sms_id") and (body.amount is None or abs(float(body.amount) - float(r["amount"])) <= 0.01):
+        _learn_from(r["sms_id"], incoming=True)
+        q("UPDATE sms SET status='matched' WHERE id=?", (r["sms_id"],), commit=True)
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
 
 

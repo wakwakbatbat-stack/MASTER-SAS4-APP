@@ -41,45 +41,69 @@ class _SmsPageState extends State<SmsPage> {
     }
   }
 
+  /// تجربة: لصق نص إشعار والتحليل الذكي يقراه
   Future<void> _manual() async {
-    final sender = TextEditingController(text: 'VF-Cash');
+    var method = 'vodafone';
     final body = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('إضافة رسالة تحويل يدويًا'),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: sender, decoration: const InputDecoration(labelText: 'المرسل')),
-            const SizedBox(height: 10),
-            TextField(
-              controller: body,
-              minLines: 4,
-              maxLines: 8,
-              decoration: const InputDecoration(labelText: 'نص الرسالة (انسخها من الرسائل)'),
-            ),
-          ]),
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('تجربة إشعار يدويًا'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'vodafone', label: Text('فودافون كاش')),
+                  ButtonSegment(value: 'instapay', label: Text('إنستاباي')),
+                ],
+                selected: {method},
+                onSelectionChanged: (v) => set(() => method = v.first),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: body,
+                minLines: 4,
+                maxLines: 8,
+                decoration: const InputDecoration(labelText: 'نص الإشعار'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('تحليل')),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('إرسال')),
-        ],
       ),
     );
     if (ok != true || body.text.trim().isEmpty) return;
     try {
-      final r = await Api.req('POST', '/api/manager/sms', {'sender': sender.text.trim(), 'body': body.text.trim()});
+      final r = await Api.req('POST', '/api/manager/notification',
+          {'method': method, 'app_name': 'يدوي', 'package': 'manual', 'text': body.text.trim()});
       if (!mounted) return;
       final st = r is Map ? r['status'] : null;
+      final a = r is Map ? (r['analysis'] as Map? ?? {}) : {};
+      final conf = ((a['confidence'] as num?) ?? 0) * 100;
       snack(
           context,
           switch (st) {
             'matched' => 'تمت المطابقة وإضافة الرصيد',
-            'unmatched' => 'اتقرت الرسالة، بس مفيش طلب مطابق لسه',
-            'duplicate' => 'الرسالة دي اتبعتت قبل كده',
-            _ => 'الرسالة متقريتش كتحويل وارد — راجع القوالب',
+            'review' => 'اتحول طلب للمراجعة (ثقة ${conf.toStringAsFixed(0)}%)',
+            'unmatched' || 'uncertain' => 'المبلغ ${a['amount']} — ثقة ${conf.toStringAsFixed(0)}% — مفيش طلب مطابق لسه',
+            'duplicate' => 'الإشعار ده اتبعت قبل كده',
+            _ => 'الإشعار متقريش كتحويل وارد',
           },
-          error: st != 'matched' && st != 'unmatched');
+          error: st == 'ignored' || st == null);
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
+  Future<void> _notTransfer(Map s) async {
+    try {
+      await Api.req('POST', '/api/manager/notifications/${s['id']}/not-transfer');
+      if (mounted) snack(context, 'تمام — التحليل اتعلم إن الشكل ده مش تحويل');
     } on ApiError catch (e) {
       if (mounted) snack(context, e.message, error: true);
     }
@@ -88,16 +112,20 @@ class _SmsPageState extends State<SmsPage> {
 
   Color _color(String? s) => switch (s) {
         'matched' => Colors.green,
+        'review' => Colors.purpleAccent,
         'unmatched' => Colors.orange,
+        'uncertain' => Colors.amber,
         'duplicate' => Colors.blueGrey,
         _ => Colors.grey,
       };
 
   String _label(String? s) => switch (s) {
-        'matched' => 'اتطابقت',
-        'unmatched' => 'مستنية طلب',
-        'duplicate' => 'مكررة',
-        _ => 'متجاهلة',
+        'matched' => 'اتأكد',
+        'review' => 'مراجعة',
+        'unmatched' => 'مستني طلب',
+        'uncertain' => 'مش متأكد',
+        'duplicate' => 'مكرر',
+        _ => 'متجاهل',
       };
 
   @override
@@ -116,7 +144,7 @@ class _SmsPageState extends State<SmsPage> {
               child: Row(children: [
                 const Icon(Icons.schedule_send, color: Colors.orange),
                 const SizedBox(width: 10),
-                Expanded(child: Text('$_queue رسالة متأجلة (كان مفيش نت)')),
+                Expanded(child: Text('$_queue إشعار متأجل (كان مفيش نت)')),
                 TextButton(
                   onPressed: () async {
                     await Api.flushQueue();
@@ -127,7 +155,7 @@ class _SmsPageState extends State<SmsPage> {
               ]),
             ),
           if (_items.isEmpty)
-            const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('لسه موصلش رسائل تحويل'))),
+            const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('لسه موصلش إشعارات تحويل — اختار البرامج من الإعدادات'))),
           ..._items.map((e) {
             final s = e as Map;
             return CardBox(
@@ -144,10 +172,18 @@ class _SmsPageState extends State<SmsPage> {
                 const SizedBox(height: 6),
                 Text('${s['body']}', style: TextStyle(color: kMuted, fontSize: 13)),
                 const SizedBox(height: 4),
-                Text(
-                  '${s['sender']}  •  ${s['received']}${s['request_id'] != null ? '  •  طلب #${s['request_id']}' : ''}',
-                  style: TextStyle(color: kMuted, fontSize: 12),
-                ),
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      '${s['sender']}  •  ${s['received']}'
+                      '${s['confidence'] != null ? '  •  ثقة ${(((s['confidence'] as num?) ?? 0) * 100).toStringAsFixed(0)}%' : ''}'
+                      '${s['request_id'] != null ? '  •  طلب #${s['request_id']}' : ''}',
+                      style: TextStyle(color: kMuted, fontSize: 12),
+                    ),
+                  ),
+                  if (s['source'] == 'notification' && ['unmatched', 'uncertain', 'review'].contains(s['status']))
+                    TextButton(onPressed: () => _notTransfer(s), child: const Text('مش تحويل')),
+                ]),
               ]),
             );
           }),
@@ -160,7 +196,7 @@ class _SmsPageState extends State<SmsPage> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _manual,
         icon: const Icon(Icons.add),
-        label: const Text('رسالة يدوي'),
+        label: const Text('تجربة إشعار'),
       ),
     );
   }
