@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import urllib.request
+import urllib.parse
 
 OUT = "/tmp/sas_diag.txt"
 KEYS = ["addTraffic", "user/activate", "activate(", "user/extend", "extend(", "user/withdraw", "user/deposit",
@@ -23,8 +24,11 @@ def out(s=""):
 
 
 files = [f for f in glob.glob("/opt/sas4/site/admin/frontend/*.js") if os.path.getsize(f) < 30_000_000]
+PROBES = []
 if len(sys.argv) > 2:
-    KEYS = sys.argv[2:]
+    # "probe:index/xxx" = جرّب جدول قراءة بس من SAS (أول 3 صفوف)، والباقي كلمات بندوّر عليها في ملفات اللوحة
+    PROBES = [a[6:] for a in sys.argv[2:] if a.startswith("probe:")]
+    KEYS = [a for a in sys.argv[2:] if not a.startswith("probe:")]
 print("بيقرا ملفات لوحة SAS...", flush=True)
 out("===== files =====")
 for f in files:
@@ -78,6 +82,13 @@ try:
     out(json.dumps(profiles, ensure_ascii=False, indent=1))
 except Exception as e:
     out(f"raw error: {e}")
+
+for pth in PROBES:
+    out(f"\n===== probe {pth} =====")
+    try:
+        out(json.dumps(get("/api/manager/probe?path=" + urllib.parse.quote(pth)), ensure_ascii=False, indent=1)[:6000])
+    except Exception as e:
+        out(f"probe error: {e}")
 
 open(OUT, "w", encoding="utf-8").write("\n".join(lines))
 print(f"\nتم — الملف: {OUT}  ({os.path.getsize(OUT)} بايت)")

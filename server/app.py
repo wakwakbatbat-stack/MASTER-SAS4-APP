@@ -1220,6 +1220,17 @@ def _all_profiles():
     return cached("all_profiles", 300, fn)
 
 
+@app.get("/api/manager/probe", dependencies=[Depends(manager_auth)])
+def sas_probe(path: str):
+    """للتشخيص فقط: قراءة أول 3 صفوف من جدول في SAS (index/... أو report/...) — مفيش أي تعديل."""
+    path = path.strip().lstrip("/")
+    if not re.fullmatch(r"(index|report)/[A-Za-z_]+(/\d+)?", path):
+        raise HTTPException(400, "مسار غير مسموح")
+    status, j = sas_or_502(sas_admin.request, "POST", path,
+                           {"page": 1, "count": 3, "sortBy": "created_at", "direction": "desc", "search": ""})
+    return {"path": path, "status": status, "body": j}
+
+
 @app.get("/api/manager/profiles/all", dependencies=[Depends(manager_auth)])
 def all_profiles_raw():
     """للتشخيص: جدول الباقات زي ما SAS بيرجعه."""
