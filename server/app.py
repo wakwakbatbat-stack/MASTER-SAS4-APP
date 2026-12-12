@@ -1923,3 +1923,219 @@ def ticket_delete(tid: int):
     sas_or_502(sas_admin.call, "DELETE", f"ticket/{tid}", None, "حذف التذكرة")
     _cache.pop("tickets", None)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- مشترك جديد + الكروت (نفس لوحة SAS)
+def _manager_id():
+    """رقم المدير اللي داخل بيه السيرفر (auth → client.id) — بيتحط owner للكروت و parent للمشترك."""
+    def fn():
+        try:
+            status, j = sas_admin.request("GET", "auth")
+            c = (j or {}).get("client") or (_data(j) or {}).get("client") or {}
+            if c.get("id"):
+                return int(c["id"])
+        except Exception:  # noqa
+            pass
+        return 1
+    return cached("mgr_id", 3600, fn)
+
+
+class NewUserIn(BaseModel):
+    username: str
+    password: str
+    profile_id: int
+    firstname: str = ""
+    lastname: str = ""
+    phone: str = ""
+    address: str = ""
+    notes: str = ""
+    enabled: bool = True
+    simultaneous_sessions: int = 1
+
+
+@app.post("/api/manager/users", dependencies=[Depends(manager_auth)])
+def user_create(u: NewUserIn):
+    """نفس فورم user_form في لوحة SAS: POST user"""
+    name = u.username.strip()
+    if not re.fullmatch(r"[a-zA-Z.@_0-9:-]+", name):
+        raise HTTPException(400, "اسم المستخدم: حروف إنجليزي وأرقام و . @ _ - بس")
+    if len(u.password) < 1:
+        raise HTTPException(400, "اكتب كلمة السر")
+    payload = {
+        "username": name, "enabled": 1 if u.enabled else 0, "password": u.password, "confirm_password": u.password,
+        "profile_id": u.profile_id, "parent_id": _manager_id(), "site_id": None, "mac_auth": False,
+        "use_separate_portal_password": False, "group_id": None,
+        "firstname": u.firstname, "lastname": u.lastname, "company": "", "email": "", "phone": u.phone, "city": "",
+        "address": u.address, "apartment": "", "street": "", "contract_id": "", "national_id": "", "notes": u.notes,
+        "simultaneous_sessions": u.simultaneous_sessions, "user_type": 0, "restricted": False,
+    }
+    res = sas_or_502(sas_admin.call, "POST", "user", payload, "إضافة المشترك")
+    _cache.pop("users", None)
+    uid = None
+    try:
+        uid = sas_admin.find_user_id(name)
+    except Exception:  # noqa
+        pass
+    return {"ok": True, "id": uid, "message": res.get("message") if isinstance(res, dict) else None}
+
+
+def _table(path, page=1, count=50, sort="id", direction="desc", search=""):
+    status, j = sas_or_502(sas_admin.request, "POST", path,
+                           {"page": page, "count": count, "sortBy": sort, "direction": direction, "search": search})
+    if status >= 400:
+        raise HTTPException(502, f"SAS رد بخطأ ({status})")
+    return {"data": SasAdmin._rows(j), "total": SasAdmin._total(j)}
+
+
+@app.get("/api/manager/cards/series", dependencies=[Depends(manager_auth)])
+def cards_series(page: int = 1, search: str = ""):
+    return _table("index/series", page, 50, "series_date", "desc", search)
+
+
+@app.get("/api/manager/cards/series/{series}", dependencies=[Depends(manager_auth)])
+def cards_series_get(series: str, page: int = 1, search: str = ""):
+    status, j = sas_or_502(sas_admin.request, "GET", f"cards/series/{series}")
+    cards = _table(f"index/card/{series}", page, 50, "id", "asc", search)
+    return {"series": _data(j), **cards}
+
+
+class CardSearchIn(BaseModel):
+    keyword: str
+    type: str = "serial"
+
+
+@app.post("/api/manager/cards/search", dependencies=[Depends(manager_auth)])
+def cards_search(s: CardSearchIn):
+    status, j = sas_or_502(sas_admin.request, "POST", "cards/search", {"type": s.type, "keyword": s.keyword.strip()})
+    if isinstance(j, dict) and str(j.get("status")) == "-1":
+        raise HTTPException(404, "الكارت مش موجود")
+    return {"data": _data(j)}
+
+
+class CardGenIn(BaseModel):
+    type: int = 0                 # 0 كارت شحن رصيد، 1 مشترك مسبق الدفع
+    qty: int
+    value: float
+    expiration: str               # YYYY-MM-DD
+    prefix: str = ""
+    pin_size: int = 8
+    auto_activate: bool = False
+    profile_id: Optional[int] = None
+    addon_id: Optional[int] = None
+    username_size: int = 8
+    password_size: int = 4
+    sim_sessions: int = 1
+    password_username: bool = False
+    use_fixed_password: bool = False
+    fixed_password: str = ""
+    mac_login: bool = False
+
+
+@app.post("/api/manager/cards/generate", dependencies=[Depends(manager_auth)])
+def cards_generate(g: CardGenIn):
+    """نفس cards_generator_refill_form / cards_generator_user_form: POST card/generate"""
+    if g.qty < 1 or g.qty > 10000:
+        raise HTTPException(400, "العدد من 1 لـ 10000")
+    owner = _manager_id()
+    if g.type == 1:
+        if not g.profile_id:
+            raise HTTPException(400, "اختار الباقة")
+        p = {"type": 1, "qty": g.qty, "value": g.value, "expiration": g.expiration, "profile_id": g.profile_id,
+             "prefix": g.prefix, "username_size": g.username_size, "password_size": g.password_size,
+             "mac_login": 1 if g.mac_login else 0, "sim_sessions": g.sim_sessions, "owner": owner,
+             "password_username": 1 if g.password_username else 0, "use_fixed_password": 1 if g.use_fixed_password else 0,
+             "fixed_password": g.fixed_password}
+    else:
+        p = {"type": 0, "qty": g.qty, "value": g.value, "expiration": g.expiration, "prefix": g.prefix,
+             "pin_size": g.pin_size, "auto_activate": 1 if g.auto_activate else 0,
+             "profile_id": g.profile_id if g.auto_activate else None, "owner": owner, "addon_id": g.addon_id}
+    res = sas_or_502(sas_admin.call, "POST", "card/generate", p, "توليد الكروت")
+    return {"ok": True, "message": res.get("message") if isinstance(res, dict) else None}
+
+
+@app.post("/api/manager/cards/series/{series}/{act}", dependencies=[Depends(manager_auth)])
+def cards_series_act(series: str, act: str):
+    if act not in ("suspend", "release"):
+        raise HTTPException(400, "عملية غير معروفة")
+    sas_or_502(sas_admin.call, "GET", f"series/{act}/{series}", None, "الإيقاف" if act == "suspend" else "التشغيل")
+    return {"ok": True}
+
+
+@app.delete("/api/manager/cards/series/{series}", dependencies=[Depends(manager_auth)])
+def cards_series_delete(series: str):
+    sas_or_502(sas_admin.call, "GET", f"series/delete/{series}", None, "حذف السلسلة")
+    return {"ok": True}
+
+
+class SeriesExpiryIn(BaseModel):
+    series: list
+    new_expiry: str     # YYYY-MM-DD
+
+
+@app.post("/api/manager/cards/expiry", dependencies=[Depends(manager_auth)])
+def cards_series_expiry(e: SeriesExpiryIn):
+    sas_or_502(sas_admin.call, "POST", "series/changeExpiry", {"series": e.series, "new_expiry": e.new_expiry[:10]},
+               "تغيير الانتهاء")
+    return {"ok": True}
+
+
+def _all_series():
+    out, page = [], 1
+    while page <= 50:
+        t = _table("index/series", page, 200, "series_date", "desc")
+        out += t["data"]
+        if len(t["data"]) < 200:
+            break
+        page += 1
+    return out
+
+
+@app.post("/api/manager/cards/purge-expired", dependencies=[Depends(manager_auth)])
+def cards_purge_expired(confirm: bool = False):
+    """السلاسل اللي تاريخ انتهائها عدّى — من غير confirm بيرجّع القائمة بس، وبـ confirm بيحذفها (series/bulkDelete)"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    expired = [s for s in _all_series() if str(s.get("expiration") or "")[:10] and str(s.get("expiration"))[:10] < today]
+    names = [s.get("series") for s in expired if s.get("series")]
+    if confirm and names:
+        sas_or_502(sas_admin.call, "POST", "series/bulkDelete", names, "مسح المنتهي")
+    return {"count": len(names), "series": expired if not confirm else names, "deleted": bool(confirm and names)}
+
+
+# القوالب: cardDesign (GET/POST) و cardDesign/{id} (GET/PUT/DELETE) — {name, items, is_public}
+@app.get("/api/manager/cards/designs", dependencies=[Depends(manager_auth)])
+def designs_list():
+    status, j = sas_or_502(sas_admin.request, "GET", "cardDesign")
+    d = _data(j)
+    return {"data": d if isinstance(d, list) else SasAdmin._rows(j)}
+
+
+@app.get("/api/manager/cards/designs/{did}", dependencies=[Depends(manager_auth)])
+def designs_get(did: int):
+    status, j = sas_or_502(sas_admin.request, "GET", f"cardDesign/{did}")
+    return {"data": _data(j)}
+
+
+class DesignIn(BaseModel):
+    name: str
+    items: list
+    is_public: bool = False
+
+
+@app.post("/api/manager/cards/designs", dependencies=[Depends(manager_auth)])
+def designs_create(d: DesignIn):
+    res = sas_or_502(sas_admin.call, "POST", "cardDesign", {"id": -1, "name": d.name, "items": d.items, "is_public": d.is_public},
+                     "حفظ القالب")
+    return {"ok": True, "id": res.get("id") if isinstance(res, dict) else None}
+
+
+@app.put("/api/manager/cards/designs/{did}", dependencies=[Depends(manager_auth)])
+def designs_update(did: int, d: DesignIn):
+    sas_or_502(sas_admin.call, "PUT", f"cardDesign/{did}", {"id": did, "name": d.name, "items": d.items, "is_public": d.is_public},
+               "حفظ القالب")
+    return {"ok": True}
+
+
+@app.delete("/api/manager/cards/designs/{did}", dependencies=[Depends(manager_auth)])
+def designs_delete(did: int):
+    sas_or_502(sas_admin.call, "DELETE", f"cardDesign/{did}", None, "حذف القالب")
+    return {"ok": True}

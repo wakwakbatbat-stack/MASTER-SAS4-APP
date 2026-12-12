@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'new_user_page.dart';
 import 'user_detail_page.dart';
 
 /// كل المشتركين: بحث بالاسم/اليوزر/الموبايل + فلترة بالبروفيل والحالة
@@ -147,11 +148,24 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: body,
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ComposeMessagePage())),
-        icon: const Icon(Icons.campaign_outlined),
-        label: const Text('رسالة للكل'),
-      ),
+      floatingActionButton: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+        FloatingActionButton.small(
+          heroTag: 'msg_all',
+          tooltip: 'رسالة للكل',
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ComposeMessagePage())),
+          child: const Icon(Icons.campaign_outlined),
+        ),
+        const SizedBox(height: 10),
+        FloatingActionButton.extended(
+          heroTag: 'new_user',
+          onPressed: () async {
+            final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => const NewUserPage()));
+            if (ok == true) _load(refresh: true);
+          },
+          icon: const Icon(Icons.person_add_alt_1),
+          label: const Text('مشترك جديد'),
+        ),
+      ]),
     );
   }
 

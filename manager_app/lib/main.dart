@@ -8,6 +8,7 @@ import 'pages/profiles_page.dart';
 import 'pages/requests_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sms_page.dart';
+import 'pages/cards_page.dart';
 import 'pages/journal_page.dart';
 import 'pages/tickets_page.dart';
 import 'pages/users_page.dart';
@@ -135,6 +136,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     const titles = ['المشتركين', 'البروفيلات', 'طلبات الشحن', 'رسائل التحويل', 'الإعدادات'];
     return Scaffold(
       appBar: AppBar(title: Text(titles[_index]), actions: [
+        IconButton(
+          tooltip: 'الكروت',
+          icon: const Icon(Icons.style_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CardsPage())),
+        ),
         IconButton(
           tooltip: 'تذاكر الدعم',
           icon: const Icon(Icons.support_agent),
