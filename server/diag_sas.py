@@ -24,7 +24,8 @@ def out(s=""):
 
 
 # لوحة الإدارة + بوابة المشترك (user portal)
-files = sorted({f for pat in ("/opt/sas4/site/admin/frontend/*.js", "/opt/sas4/site/user/*.js", "/opt/sas4/site/user/**/*.js")
+files = sorted({f for pat in ("/opt/sas4/site/admin/frontend/*.js", "/opt/sas4/site/admin/frontend/assets/**/*.json",
+                               "/opt/sas4/site/user/*.js", "/opt/sas4/site/user/**/*.js")
                 for f in glob.glob(pat, recursive=True) if os.path.getsize(f) < 30_000_000})
 PROBES = []
 APIS = []
