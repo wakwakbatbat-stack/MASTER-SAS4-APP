@@ -146,7 +146,7 @@ class _CompactListState extends State<CompactList> with AutomaticKeepAliveClient
     final sec = asNum(s['acctsessiontime'])?.toInt();
     if (sec == null) return '';
     final h = sec ~/ 3600, m = (sec % 3600) ~/ 60;
-    return h > 0 ? '${h}س ${m}د' : '${m}د';
+    return '$h:${m.toString().padLeft(2, '0')}';
   }
 
   Widget _row({
@@ -219,7 +219,7 @@ class _CompactListState extends State<CompactList> with AutomaticKeepAliveClient
       icon: Icons.lan_outlined,
       color: const Color(0xFF60A5FA),
       title: date,
-      sub: [time, if (dur.isNotEmpty) dur].join(' · '),
+      sub: [time, if (dur.isNotEmpty) '⏱ $dur'].join('  '),
       trailing: down == null ? '' : '↓ ${fmtBytes(down)}',
       trailingColor: const Color(0xFF34D399),
       live: live,
