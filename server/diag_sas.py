@@ -35,7 +35,8 @@ for f in files:
         src = open(f, encoding="utf-8", errors="replace").read()
     except OSError:
         continue
-    if "addTraffic" not in src and "user/activate" not in src:
+    # بندوّر في كل ملفات اللوحة (فيه صفحات بتتحمّل من ملفات جانبية زي 159 و 816) ما عدا المكتبات
+    if re.search(r"/(vendor|polyfills|runtime|scripts)\.", f):
         continue
     out(f"\n######## {f}")
     for key in KEYS:
