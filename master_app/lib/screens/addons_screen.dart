@@ -24,6 +24,7 @@ class _AddonsScreenState extends State<AddonsScreen> {
   final List<String> _debug = [];
   dynamic _profileId;
   dynamic _buying;
+  bool _fromServer = false;
 
   @override
   void initState() {
@@ -37,6 +38,28 @@ class _AddonsScreenState extends State<AddonsScreen> {
     _error = null;
     _debug.clear();
     List<Map> rows = const [];
+    // الأول من سيرفر الشحن (بيجيب الباقات الإضافية الصحيحة من لوحة SAS نفسها)
+    if (TopupApi.enabled) {
+      try {
+        final r = await TopupApi.instance.extensions();
+        final list = (r['data'] as List? ?? const []).whereType<Map>().toList();
+        _fromServer = true;
+        _items = list
+            .map((a) => <String, dynamic>{
+                  'id': a['id'],
+                  'name': a['name'] ?? 'باقة إضافية',
+                  'price': a['price'],
+                  'traffic': a['traffic_mb'] != null ? '${a['traffic_mb']} MB' : null,
+                })
+            .where((a) => a['id'] != null)
+            .toList();
+        if (mounted) setState(() => _loading = false);
+        return;
+      } catch (e) {
+        _debug.add('server /api/extensions → $e');
+      }
+    }
+    _fromServer = false;
     // زي البرنامج القديم: GET extensions/{رقم الباقة الأساسية}
     dynamic profileId, userId;
     try {
@@ -96,9 +119,8 @@ class _AddonsScreenState extends State<AddonsScreen> {
     return null;
   }
 
-  /// تنفيذ التمديد — POST user/extend
-  Future<dynamic> _extend(dynamic id) =>
-      SasApi.instance.post(Endpoints.extend, {'extension_id': id, if (_profileId != null) 'profile_id': _profileId});
+  /// الشراء بيتم عن طريق سيرفر الشحن (بنفس طلب لوحة SAS: الباقة الإضافية + من رصيد المشترك)
+  Future<dynamic> _extend(dynamic id) => TopupApi.instance.buyExtension(id);
 
   Future<void> _buy(Map a) async {
     final ok = await confirm(

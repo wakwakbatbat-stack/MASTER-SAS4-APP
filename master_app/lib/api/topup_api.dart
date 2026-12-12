@@ -91,6 +91,13 @@ class TopupApi {
       _req('POST', '/api/topup/$id/proof', {'image_base64': base64Image}, const Duration(seconds: 60));
 
   /// الباقات الإضافية (Addons)
+  /// الباقات الإضافية (extended) من سيرفر الشحن — نفس اللي في لوحة SAS
+  Future<Map<String, dynamic>> extensions() async =>
+      Map<String, dynamic>.from(await _req('GET', '/api/extensions') as Map);
+
+  Future<Map<String, dynamic>> buyExtension(dynamic id) async =>
+      Map<String, dynamic>.from(await _req('POST', '/api/extensions/buy', {'extension_id': id}) as Map);
+
   Future<Map<String, dynamic>> addons() async => Map<String, dynamic>.from(await _req('GET', '/api/addons') as Map);
 
   Future<void> buyAddon(dynamic id) =>

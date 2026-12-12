@@ -487,6 +487,49 @@ def message_seen(mid: int, user=Depends(client_user)):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- الباقات الإضافية للعميل (extended)
+def _client_uid(user):
+    uid = user.get("id")
+    if not uid:
+        uid = sas_or_502(sas_admin.find_user_id, user["username"])
+    if not uid:
+        raise HTTPException(404, "مش لاقيين حسابك في SAS")
+    return int(uid)
+
+
+@app.get("/api/extensions")
+def client_extensions(response: Response, user=Depends(client_user)):
+    """الباقات الإضافية المتاحة للعميل + رصيده (من SAS بصلاحية الإدارة)."""
+    response.headers["Cache-Control"] = "no-store"
+    uid = _client_uid(user)
+    return {"data": user_extensions(uid)["data"], "balance": _user_balance(uid)}
+
+
+class ClientExtIn(BaseModel):
+    extension_id: int
+
+
+@app.post("/api/extensions/buy")
+def client_buy_extension(body: ClientExtIn, user=Depends(client_user)):
+    """شراء باقة إضافية من رصيد العميل — نفس طلب لوحة SAS بالظبط:
+    user/extend {user_id, profile_id: <الباقة الإضافية>, method: user_balance, transaction_id}"""
+    import uuid as _uuid
+    uid = _client_uid(user)
+    ext = next((e for e in user_extensions(uid)["data"] if str(e["id"]) == str(body.extension_id)), None)
+    if not ext:
+        raise HTTPException(400, "الباقة دي مش متاحة لاشتراكك")
+    bal = _user_balance(uid)
+    price = ext.get("price")
+    if price is not None and bal < price:
+        raise HTTPException(400, f"رصيدك {bal:g} {CURRENCY} مش كفاية — سعر الباقة {price:g} {CURRENCY}")
+    res = sas_or_502(sas_admin.call, "POST", "user/extend",
+                     {"user_id": uid, "profile_id": ext["id"], "method": "user_balance",
+                      "transaction_id": _uuid.uuid4().hex}, "الباقة الإضافية")
+    _cache.pop(f"ov:{uid}", None)
+    log.info("client %s bought extension %s (%s)", user["username"], ext["id"], ext.get("name"))
+    return {"ok": True, "name": ext.get("name"), "price": price, "message": res.get("message") if isinstance(res, dict) else None}
+
+
 # ---------------------------------------------------------------- manager API
 class SmsIn(BaseModel):
     sender: str = ""
