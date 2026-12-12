@@ -231,7 +231,7 @@ def try_match():
         pending = q("SELECT * FROM requests WHERE status IN ('pending','awaiting_proof','review') ORDER BY created_at")
         if not pending:
             return
-        smss = q("SELECT * FROM sms WHERE status='unmatched' AND received_at > ? ORDER BY received_at",
+        smss = q("SELECT * FROM sms WHERE status='unmatched' AND COALESCE(source,'sms')!='notification' AND received_at > ? ORDER BY received_at",
                  (now() - SMS_WINDOW_MIN * 60,))
         used = set()
         for s in smss:
@@ -258,9 +258,10 @@ AUTO_CONFIDENCE = float(os.getenv("NOTIF_AUTO_CONFIDENCE", "0.75"))
 
 
 def _match_notifications():
-    """الإشعارات اللي ما اتطابقتش برقم المحوِّل:
-    - ثقة عالية + طلب واحد بنفس المبلغ والطريقة + الإشعار مفيهوش رقم مختلف → تأكيد تلقائي
-    - غير كده لو فيه طلب بنفس المبلغ → الطلب يروح «قيد المراجعة» والمدير يقرر"""
+    """مطابقة إشعارات المحفظة وإنستاباي مع الطلبات:
+    - فودافون كاش: بالرقم اللي العميل كتبه قبل التحويل (لازم يطابق الرقم اللي في الإشعار) + المبلغ
+    - إنستاباي: بالمبلغ بس (تحويل لحظي) — أقدم طلب معلّق بنفس المبلغ
+    - لو التحليل مش متأكد أو الرقم مش موجود/مختلف → الطلب يروح «قيد المراجعة»"""
     notifs = q("SELECT * FROM sms WHERE source='notification' AND status IN ('unmatched','uncertain') AND received_at > ? "
                "ORDER BY received_at", (now() - SMS_WINDOW_MIN * 60,))
     for n in notifs:
@@ -271,22 +272,27 @@ def _match_notifications():
                  if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
         if not cands:
             continue
-        has_id = bool(n["phone"])
         sure = (n["confidence"] or 0) >= AUTO_CONFIDENCE and n["status"] == "unmatched"
-        if sure and len(cands) == 1 and not has_id:
-            r = cands[0]
-            q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (r["id"], n["id"]), commit=True)
-            complete_request(r, sms_id=n["id"], by="auto-notification")
+        if n["method"] == "instapay":
+            target, why = cands[0], f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
+            ok = sure
+        else:
+            phone = normalize_phone(n["phone"] or "")
+            same = [r for r in cands if phone and normalize_phone(r["sender"]) == phone]
+            target = same[0] if same else cands[0]
+            ok = sure and bool(same)
+            why = (f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%" if same else
+                   ("رقم المحوِّل في الإشعار (" + phone + ") مختلف عن الرقم اللي العميل كتبه") if phone else
+                   "الإشعار مفيهوش رقم المحوِّل")
+        if ok:
+            q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
+            complete_request(target, sms_id=n["id"], by="auto-notification")
             continue
-        r = cands[0]
-        why = "الإشعار فيه رقم مختلف عن رقم العميل" if has_id else (
-            "أكتر من طلب بنفس المبلغ" if len(cands) > 1 else f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%")
         q("UPDATE requests SET status='review', sms_id=?, note=?, updated_at=? WHERE id=?",
-          (n["id"], "مراجعة: " + why, now(), r["id"]), commit=True)
-        q("UPDATE sms SET status='review', request_id=? WHERE id=?", (r["id"], n["id"]), commit=True)
+          (n["id"], "مراجعة: " + why, now(), target["id"]), commit=True)
+        q("UPDATE sms SET status='review', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
 
 
-# ---------------------------------------------------------------- auth
 def client_user(authorization: str = Header(default="")):
     token = (authorization[7:] if authorization.startswith("Bearer ") else authorization).strip()
     if not token:
