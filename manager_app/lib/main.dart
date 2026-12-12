@@ -8,6 +8,7 @@ import 'pages/profiles_page.dart';
 import 'pages/requests_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sms_page.dart';
+import 'pages/journal_page.dart';
 import 'pages/users_page.dart';
 
 const kPrimary = Color(0xFF171B24);
@@ -132,7 +133,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     const titles = ['المشتركين', 'البروفيلات', 'طلبات الشحن', 'رسائل التحويل', 'الإعدادات'];
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_index])),
+      appBar: AppBar(title: Text(titles[_index]), actions: [
+        IconButton(
+          tooltip: 'سجل الرصيد',
+          icon: const Icon(Icons.account_balance_wallet_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const JournalPage())),
+        ),
+      ]),
       body: IndexedStack(index: _index, children: const [UsersPage(), ProfilesPage(), RequestsPage(), SmsPage(), SettingsPage()]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,

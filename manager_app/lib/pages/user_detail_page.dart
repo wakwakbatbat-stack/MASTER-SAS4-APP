@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'journal_page.dart';
 import 'user_usage_page.dart';
 
 String gb(dynamic bytes) {
@@ -469,6 +470,8 @@ class _UserDetailPageState extends State<UserDetailPage> {
       (Icons.insights_outlined, 'الاستهلاك والجلسات', Colors.cyan,
           () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => UserUsagePage(id: _id, username: _username)))),
       (Icons.edit_calendar_outlined, 'تعديل الأيام', Colors.lightBlue, _days),
+      (Icons.account_balance_wallet_outlined, 'سجل الرصيد', Colors.lime,
+          () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => JournalPage(uid: _id, username: _username)))),
       _stopped
           ? (Icons.play_circle_outline, 'تشغيل المشترك', kStGreen, _toggleStop)
           : (Icons.pause_circle_outline, 'إيقاف المشترك', kStStopped, _toggleStop),

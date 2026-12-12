@@ -1690,3 +1690,152 @@ def add_template(t: TemplateIn):
 def delete_template(tid: int):
     q("DELETE FROM templates WHERE id=?", (tid,), commit=True)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- سجل الرصيد (من SAS: index/UserJournal/{id})
+# كل صف: created_at, cr (اللي استلم), dr (اللي اتخصم منه), amount, operation, description, balance (رصيد المشترك بعدها), crid, drid
+_db.execute("""CREATE TABLE IF NOT EXISTS journal(
+  uid INTEGER NOT NULL, jid INTEGER NOT NULL, username TEXT, created_at TEXT, amount REAL, inbound INTEGER,
+  operation TEXT, description TEXT, balance REAL, cr TEXT, dr TEXT, PRIMARY KEY(uid, jid))""")
+_db.execute("CREATE INDEX IF NOT EXISTS journal_date ON journal(created_at)")
+_db.execute("""CREATE TABLE IF NOT EXISTS journal_sync(uid INTEGER PRIMARY KEY, max_id INTEGER, synced_at INTEGER)""")
+_db.commit()
+_journal_state = {"running": False, "last": None, "error": None, "progress": None}
+_journal_lock = threading.Lock()
+JOURNAL_EVERY_MIN = int(os.getenv("JOURNAL_SYNC_MINUTES", "10"))
+
+_OP_WORDS = [
+    ("activat", "تفعيل / تجديد باقة"), ("renew", "تفعيل / تجديد باقة"), ("extend", "باقة إضافية"),
+    ("extension", "باقة إضافية"), ("addon", "خدمة إضافية"), ("traffic", "إضافة جيجا"), ("refund", "استرجاع"),
+    ("debt", "سداد مديونية"), ("loan", "سلفة"), ("card", "كارت شحن"), ("voucher", "كارت شحن"),
+    ("compensat", "تعويض"), ("profile", "تغيير الباقة"), ("invoice", "فاتورة"), ("transfer", "تحويل رصيد"),
+]
+
+
+def journal_label(op, inbound):
+    l = (op or "").lower()
+    for k, v in _OP_WORDS:
+        if k in l:
+            return v
+    if "withdraw" in l:
+        return "سحب من الرصيد"
+    if inbound:
+        return "شحن رصيد"
+    if "intermediate" in l or "deposit" in l:
+        return "خصم من الرصيد (دفع عملية)"
+    return "خصم من الرصيد"
+
+
+def _journal_sync_user(uid, username):
+    known = (q("SELECT max_id FROM journal_sync WHERE uid=?", (uid,), one=True) or {}).get("max_id") or 0
+    top = known
+    for page in range(1, 101):
+        status, j = sas_admin.request("POST", f"index/UserJournal/{uid}",
+                                      {"page": page, "count": 100, "sortBy": "created_at", "direction": "desc", "search": ""})
+        if status >= 400:
+            raise SasError(f"SAS رفض سجل المشترك {username} ({status})")
+        rows = SasAdmin._rows(j)
+        if not rows:
+            break
+        with _db_lock:
+            for r in rows:
+                try:
+                    jid = int(r.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                top = max(top, jid)
+                inbound = 1 if str(r.get("crid")) == str(uid) else 0
+                _db.execute("INSERT OR IGNORE INTO journal VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+                    uid, jid, username, str(r.get("created_at") or ""), _num(r.get("amount")) or 0.0, inbound,
+                    r.get("operation"), r.get("description"), _num(r.get("balance")), r.get("cr"), r.get("dr")))
+            _db.commit()
+        ids = [int(r["id"]) for r in rows if str(r.get("id", "")).isdigit()]
+        if len(rows) < 100 or (known and ids and min(ids) <= known):
+            break
+    q("INSERT OR REPLACE INTO journal_sync(uid, max_id, synced_at) VALUES(?,?,?)", (uid, top, now()), commit=True)
+
+
+def journal_sync():
+    if not _journal_lock.acquire(blocking=False):
+        return False
+    _journal_state.update(running=True, error=None)
+    try:
+        users = load_users(refresh=True)
+        for i, u in enumerate(users):
+            _journal_state["progress"] = f"{i + 1}/{len(users)}"
+            if u.get("id") is None:
+                continue
+            try:
+                _journal_sync_user(int(u["id"]), u.get("username"))
+            except SasError as e:
+                _journal_state["error"] = str(e)
+                log.warning("journal sync %s: %s", u.get("username"), e)
+        _journal_state["last"] = now()
+    except Exception as e:  # noqa
+        _journal_state["error"] = str(e)
+        log.exception("journal sync failed")
+    finally:
+        _journal_state.update(running=False, progress=None)
+        _journal_lock.release()
+    return True
+
+
+def _journal_loop():
+    time.sleep(30)
+    while True:
+        try:
+            journal_sync()
+        except Exception:  # noqa
+            log.exception("journal loop")
+        time.sleep(JOURNAL_EVERY_MIN * 60)
+
+
+threading.Thread(target=_journal_loop, daemon=True, name="journal").start()
+
+
+def _journal_status():
+    return {"running": _journal_state["running"], "progress": _journal_state["progress"],
+            "last_sync": fmt(_journal_state["last"]), "error": _journal_state["error"]}
+
+
+@app.post("/api/manager/journal/sync", dependencies=[Depends(manager_auth)])
+def journal_sync_now():
+    if not _journal_state["running"]:
+        threading.Thread(target=journal_sync, daemon=True).start()
+        time.sleep(0.3)
+    return _journal_status()
+
+
+@app.get("/api/manager/journal", dependencies=[Depends(manager_auth)])
+def journal_list(date_from: str, date_to: Optional[str] = None, direction: str = "all", search: str = "",
+                 uid: Optional[int] = None, group: str = "day", limit: int = 500):
+    """سجل الرصيد في فترة: العمليات + إجمالي الشحن والخصم + تقسيم بالأيام أو الشهور"""
+    lo, hi = date_from[:10], (date_to or date_from)[:10]
+    where = ["substr(created_at,1,10) BETWEEN ? AND ?"]
+    args = [lo, hi]
+    if direction in ("in", "out"):
+        where.append("inbound=?")
+        args.append(1 if direction == "in" else 0)
+    if uid:
+        where.append("uid=?")
+        args.append(uid)
+    if search.strip():
+        where.append("(username LIKE ? OR cr LIKE ? OR dr LIKE ? OR operation LIKE ? OR description LIKE ?)")
+        args += [f"%{search.strip()}%"] * 5
+    w = " AND ".join(where)
+    tot = q(f"SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN inbound=1 THEN amount END),0) tin, "
+            f"COALESCE(SUM(CASE WHEN inbound=0 THEN amount END),0) tout, "
+            f"SUM(inbound=1) nin, SUM(inbound=0) nout FROM journal WHERE {w}", args, one=True) or {}
+    ln = 7 if group == "month" else 10
+    buckets = q(f"SELECT substr(created_at,1,{ln}) k, COALESCE(SUM(CASE WHEN inbound=1 THEN amount END),0) tin, "
+                f"COALESCE(SUM(CASE WHEN inbound=0 THEN amount END),0) tout, COUNT(*) n "
+                f"FROM journal WHERE {w} GROUP BY k ORDER BY k DESC", args)
+    rows = q(f"SELECT * FROM journal WHERE {w} ORDER BY created_at DESC, jid DESC LIMIT ?", args + [max(1, min(limit, 2000))])
+    for r in rows:
+        r["label"] = journal_label(r["operation"], r["inbound"])
+        r["source"] = r["cr"] if not r["inbound"] else r["dr"]   # الطرف التاني في العملية
+    return {"data": rows, "buckets": buckets,
+            "total_in": tot.get("tin") or 0, "total_out": tot.get("tout") or 0,
+            "net": (tot.get("tin") or 0) - (tot.get("tout") or 0),
+            "count": tot.get("n") or 0, "count_in": tot.get("nin") or 0, "count_out": tot.get("nout") or 0,
+            "sync": _journal_status()}
