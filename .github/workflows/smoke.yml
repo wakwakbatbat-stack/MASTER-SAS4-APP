@@ -29,22 +29,27 @@ jobs:
           run-id: ${{ github.event.inputs.run_id }}
           github-token: ${{ github.token }}
           path: apk
+      - name: Write test script
+        run: |
+          cat > smoke.sh <<'SH'
+          set -x
+          ls -la apk
+          adb install -r -g apk/*.apk
+          PKG=$(adb shell pm list packages | grep -E 'com.master' | head -1 | cut -d: -f2 | tr -d '\r')
+          echo "package: $PKG"
+          adb logcat -c
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+          sleep 25
+          if adb shell pidof "$PKG"; then echo "APP_RUNNING"; else echo "APP_NOT_RUNNING"; fi
+          echo "===== CRASH ====="
+          adb logcat -d -b crash | head -120
+          echo "===== LOG ====="
+          adb logcat -d | grep -E "AndroidRuntime|FATAL|Exception|Caused by|flutter" | tail -80
+          SH
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            ls -la apk
-            adb install -r -g apk/*.apk
-            PKG=$(adb shell pm list packages | grep -E 'com.master' | head -1 | cut -d: -f2 | tr -d '\r')
-            echo "package: $PKG"
-            adb logcat -c
-            adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
-            sleep 20
-            adb shell pidof $PKG && echo "APP_RUNNING" || echo "APP_NOT_RUNNING"
-            adb logcat -d -b crash > crash.txt || true
-            adb logcat -d | grep -E "AndroidRuntime|FATAL|Exception|flutter" | tail -80 > log.txt || true
-            echo "===== CRASH ====="; cat crash.txt | head -80
-            echo "===== LOG ====="; cat log.txt
+          script: bash smoke.sh
