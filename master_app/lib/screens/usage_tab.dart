@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../api/sas_api.dart';
+import '../api/topup_api.dart';
 import '../config.dart';
 import '../main.dart' show goToLogin;
 import '../utils/data.dart';
@@ -88,6 +89,47 @@ class _UsageTabState extends State<UsageTab> with AutomaticKeepAliveClientMixin 
         _ => 'كل السنين',
       };
 
+  /// يوم معيّن: من سيرفر الشحن (نفس تقرير الاستهلاك في لوحة SAS)
+  Future<void> _pickDay() async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(2018),
+      lastDate: DateTime.now(),
+    );
+    if (d == null || !mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (c) => FutureBuilder<Map<String, dynamic>>(
+        future: TopupApi.instance.myTraffic(d.month, d.year),
+        builder: (c, snap) {
+          Widget body;
+          if (snap.connectionState != ConnectionState.done) {
+            body = const SizedBox(height: 80, child: Center(child: CircularProgressIndicator()));
+          } else if (snap.hasError) {
+            body = Text('${snap.error}', textAlign: TextAlign.center);
+          } else {
+            num at(String k) {
+              final l = (snap.data?[k] as List?) ?? const [];
+              return d.day - 1 < l.length ? (l[d.day - 1] as num) : 0;
+            }
+            final down = at('rx'), up = at('tx');
+            body = Column(mainAxisSize: MainAxisSize.min, children: [
+              InfoRow('تنزيل', fmtBytes(down), icon: Icons.arrow_downward),
+              InfoRow('رفع', fmtBytes(up), icon: Icons.arrow_upward),
+              InfoRow('الإجمالي', fmtBytes(down + up), icon: Icons.data_usage),
+            ]);
+          }
+          return AlertDialog(
+            title: Text('استهلاك ${d.day}/${d.month}/${d.year}', textAlign: TextAlign.center),
+            content: body,
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('إغلاق'))],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -127,6 +169,15 @@ class _UsageTabState extends State<UsageTab> with AutomaticKeepAliveClientMixin 
               ),
           ]),
         ),
+        if (TopupApi.enabled) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _pickDay,
+            icon: const Icon(Icons.event_outlined),
+            label: const Text('استهلاك يوم معيّن'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+          ),
+        ],
         const SizedBox(height: 14),
 
         // ---------- الإجمالي

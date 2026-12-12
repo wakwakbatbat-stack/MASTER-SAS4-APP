@@ -1381,6 +1381,49 @@ def user_extensions(uid: int):
     return {"data": out}
 
 
+# ---------------------------------------------------------------- الاستهلاك والجلسات (نفس طلبات لوحة SAS)
+def _traffic(uid, report_type, month, year):
+    """user/traffic {report_type, month, year, user_id} → rx (تحميل) / tx (رفع) / total بالبايت لكل يوم أو شهر"""
+    status, j = sas_or_502(sas_admin.request, "POST", "user/traffic",
+                           {"report_type": report_type, "month": month, "year": year, "user_id": uid})
+    d = _data(j) if isinstance(j, dict) else {}
+    def arr(k):
+        out = []
+        for v in (d.get(k) or []):
+            try:
+                out.append(float(v or 0))
+            except (TypeError, ValueError):
+                out.append(0.0)
+        return out
+    rx, tx, total = arr("rx"), arr("tx"), arr("total")
+    if not total:
+        total = [a + b for a, b in zip(rx, tx)]
+    return {"type": report_type, "month": month, "year": year, "rx": rx, "tx": tx, "total": total,
+            "sum_rx": sum(rx), "sum_tx": sum(tx), "sum_total": sum(total)}
+
+
+@app.get("/api/manager/users/{uid}/traffic", dependencies=[Depends(manager_auth)])
+def user_traffic(uid: int, type: str = "daily", month: Optional[int] = None, year: Optional[int] = None):
+    t = datetime.now(TZ) if TZ else datetime.now()
+    return _traffic(uid, "monthly" if type == "monthly" else "daily", month or t.month, year or t.year)
+
+
+@app.get("/api/manager/users/{uid}/sessions", dependencies=[Depends(manager_auth)])
+def user_sessions(uid: int, page: int = 1, count: int = 50):
+    """index/UserSessions/{id} — الأحدث الأول"""
+    status, j = sas_or_502(sas_admin.request, "POST", f"index/UserSessions/{uid}",
+                           {"page": page, "count": count, "sortBy": "acctstarttime", "direction": "desc", "search": ""})
+    rows = SasAdmin._rows(j)
+    return {"data": rows, "total": SasAdmin._total(j)}
+
+
+@app.get("/api/my/traffic")
+def my_traffic(type: str = "daily", month: Optional[int] = None, year: Optional[int] = None, user=Depends(client_user)):
+    """استهلاك العميل (لاختيار يوم أو شهر معيّن في برنامج العميل)"""
+    t = datetime.now(TZ) if TZ else datetime.now()
+    return _traffic(_client_uid(user), "monthly" if type == "monthly" else "daily", month or t.month, year or t.year)
+
+
 @app.get("/api/manager/users/{uid}/activation", dependencies=[Depends(manager_auth)])
 def user_activation_data(uid: int):
     status, j = sas_or_502(sas_admin.request, "GET", f"user/activationData/{uid}")

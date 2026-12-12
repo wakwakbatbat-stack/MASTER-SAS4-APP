@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'user_usage_page.dart';
 
 String gb(dynamic bytes) {
   final n = bytes is num ? bytes : num.tryParse('$bytes');
@@ -371,6 +372,8 @@ class _UserDetailPageState extends State<UserDetailPage> {
       (Icons.data_saver_on, 'إضافة جيجا', Colors.teal, _addTraffic),
       (Icons.add_chart, 'خدمة إضافية', Colors.purple, _extension),
       (Icons.request_quote_outlined, 'دفع الدين', Colors.brown, _payDebt),
+      (Icons.insights_outlined, 'الاستهلاك والجلسات', Colors.cyan,
+          () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => UserUsagePage(id: _id, username: _username)))),
       (Icons.edit_note, 'تعديل البيانات', Colors.blueGrey, _edit),
       (Icons.message_outlined, 'رسالة', Colors.blue,
           () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ComposeMessagePage(username: _username)))),

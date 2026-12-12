@@ -163,3 +163,40 @@ List<Map> findItemList(dynamic v, [int depth = 0]) {
   }
   return const [];
 }
+
+
+/// تعريب وصف العملية اللي SAS بيرجعه بالإنجليزي (سجل الحساب)
+String arOperation(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return 'سحب';
+  if (RegExp(r'[\u0600-\u06FF]').hasMatch(t)) return t; // عربي أصلًا
+  final l = t.toLowerCase().replaceAll('_', ' ');
+  const map = <String, String>{
+    'extend': 'باقة إضافية',
+    'extension': 'باقة إضافية',
+    'addon': 'خدمة إضافية',
+    'activat': 'تجديد الباقة',
+    'renew': 'تجديد الباقة',
+    'withdraw': 'سحب من الرصيد',
+    'deduct': 'خصم من الرصيد',
+    'deposit': 'إيداع في الرصيد',
+    'refund': 'استرجاع',
+    'change profile': 'تغيير الباقة',
+    'profile change': 'تغيير الباقة',
+    'changeprofile': 'تغيير الباقة',
+    'traffic': 'إضافة رصيد بيانات',
+    'debt': 'سداد مديونية',
+    'loan': 'سلفة',
+    'invoice': 'فاتورة',
+    'card': 'كارت شحن',
+    'voucher': 'كارت شحن',
+    'transfer': 'تحويل رصيد',
+    'payment': 'دفع',
+    'compensat': 'تعويض',
+    'reward': 'نقاط المكافآت',
+  };
+  for (final e in map.entries) {
+    if (l.contains(e.key)) return e.value;
+  }
+  return t;
+}

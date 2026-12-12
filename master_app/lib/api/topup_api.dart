@@ -98,6 +98,9 @@ class TopupApi {
   Future<Map<String, dynamic>> buyExtension(dynamic id) async =>
       Map<String, dynamic>.from(await _req('POST', '/api/extensions/buy', {'extension_id': id}) as Map);
 
+  Future<Map<String, dynamic>> myTraffic(int month, int year) async =>
+      Map<String, dynamic>.from(await _req('GET', '/api/my/traffic?type=daily&month=$month&year=$year') as Map);
+
   Future<Map<String, dynamic>> addons() async => Map<String, dynamic>.from(await _req('GET', '/api/addons') as Map);
 
   Future<void> buyAddon(dynamic id) =>

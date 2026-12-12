@@ -324,7 +324,7 @@ class _DashboardTabState extends State<DashboardTab> {
       );
 
   Widget _opRow(Map o) {
-    final desc = '${pick(o, ['description', 'comment', 'notes', 'operation', 'type']) ?? 'سحب'}';
+    final desc = arOperation('${pick(o, ['description', 'comment', 'notes', 'operation', 'type']) ?? 'سحب'}');
     final value = asNum(o['_deducted']) ?? 0;
     final after = o['_after'];
     final details = Map<String, dynamic>.from(o)
