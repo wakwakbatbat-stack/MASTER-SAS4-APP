@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'user_detail_page.dart';
 
 /// كل المشتركين: بحث بالاسم/اليوزر/الموبايل + فلترة بالبروفيل والحالة
 class UsersPage extends StatefulWidget {
@@ -159,42 +160,120 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     final disabled = u['enabled'] != null && !_truthy(u['enabled']);
     return CardBox(
       child: InkWell(
-        onTap: () => _details(u),
-        child: Row(children: [
-          Stack(children: [
-            CircleAvatar(
-              backgroundColor: kAccent.withValues(alpha: 0.12),
-              child: Text('${u['username']}'.characters.first.toUpperCase(), style: const TextStyle(color: kAccent)),
-            ),
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                width: 11,
-                height: 11,
-                decoration: BoxDecoration(
-                  color: on ? Colors.green : Colors.grey,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2),
+        onTap: () async {
+          final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => UserDetailPage(user: u)));
+          if (changed == true) {
+            _ovCache.remove('${u['id']}');
+            _load(refresh: true);
+          }
+        },
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Stack(children: [
+              CircleAvatar(
+                backgroundColor: kAccent.withValues(alpha: 0.12),
+                child: Text('${u['username']}'.characters.first.toUpperCase(), style: const TextStyle(color: kAccent)),
+              ),
+              Positioned(
+                bottom: 0,
+                right: 0,
+                child: Container(
+                  width: 11,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    color: on ? Colors.green : Colors.grey,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 2),
+                  ),
                 ),
               ),
-            ),
-          ]),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${u['username']}', style: const TextStyle(fontWeight: FontWeight.bold), textDirection: TextDirection.ltr),
-              if ((u['name'] ?? '').toString().isNotEmpty)
-                Text('${u['name']}', style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
-              Text('ينتهي: ${_date(u['expiration'])}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
             ]),
-          ),
-          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Pill('${u['profile_name']}', kAccent),
-            if (disabled) ...[const SizedBox(height: 4), Pill('معطّل', Colors.red)],
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${u['username']}', style: const TextStyle(fontWeight: FontWeight.bold), textDirection: TextDirection.ltr),
+                if ((u['name'] ?? '').toString().isNotEmpty)
+                  Text('${u['name']}', style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
+              ]),
+            ),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Pill('${u['profile_name']}', kAccent),
+              if (disabled) ...[const SizedBox(height: 4), const Pill('معطّل', Colors.red)],
+            ]),
           ]),
+          const SizedBox(height: 10),
+          _usage(u),
         ]),
       ),
+    );
+  }
+
+  /// المتبقي من الباقة: جيجا + شريط النسبة + الأيام (بيتحمّل لما الكارت يظهر)
+  final Map<String, Future<Map?>> _ovCache = {};
+
+  Future<Map?> _overview(dynamic id) => _ovCache.putIfAbsent('$id', () async {
+        try {
+          return await Api.req('GET', '/api/manager/users/$id/overview') as Map;
+        } catch (_) {
+          return null;
+        }
+      });
+
+  int? _daysFromExpiration(dynamic exp) {
+    final d = DateTime.tryParse('${exp ?? ''}'.replaceFirst(' ', 'T'));
+    if (d == null) return null;
+    final diff = d.difference(DateTime.now()).inHours;
+    return diff <= 0 ? 0 : (diff / 24).ceil();
+  }
+
+  Widget _usage(Map u) {
+    final localDays = _daysFromExpiration(u['expiration']);
+    return FutureBuilder<Map?>(
+      future: _overview(u['id']),
+      builder: (c, snap) {
+        final ov = snap.data;
+        final days = ov?['remaining_days'] ?? localDays;
+        final percent = num.tryParse('${ov?['percent'] ?? ''}');
+        final rem = ov?['remaining_traffic'];
+        final color = percent == null ? kAccent : (percent < 15 ? Colors.red : (percent < 40 ? Colors.orange : kAccent));
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Icon(Icons.data_usage, size: 16, color: Colors.grey.shade600),
+            const SizedBox(width: 4),
+            Text(
+              snap.connectionState != ConnectionState.done
+                  ? '...'
+                  : rem == null
+                      ? 'غير محدود'
+                      : 'متبقي ${gb(rem)}${ov?['traffic_limit'] != null ? ' من ${gb(ov!['traffic_limit'])}' : ''}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const Spacer(),
+            Icon(Icons.event_available, size: 16, color: (days is num && days <= 3) ? Colors.red : Colors.grey.shade600),
+            const SizedBox(width: 4),
+            Text(days == null ? '-' : 'باقي $days يوم',
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: (days is num && days <= 3) ? Colors.red : null)),
+          ]),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: percent == null ? (snap.connectionState == ConnectionState.done ? 0 : null) : (percent / 100).clamp(0, 1).toDouble(),
+              minHeight: 6,
+              color: color,
+              backgroundColor: Colors.grey.shade200,
+            ),
+          ),
+          if (percent != null)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: Text('${percent.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            ),
+        ]);
+      },
     );
   }
 
@@ -203,51 +282,5 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     return s.length >= 16 ? s.substring(0, 16) : s;
   }
 
-  void _details(Map u) {
-    String v(dynamic x) => x == null || '$x'.isEmpty ? '-' : '$x';
-    final rows = <(String, String)>[
-      ('اليوزر', v(u['username'])),
-      ('الاسم', v(u['name'])),
-      ('البروفيل', v(u['profile_name'])),
-      ('الانتهاء', v(u['expiration'])),
-      ('الأيام المتبقية', v(u['remaining_days'])),
-      ('الرصيد', u['balance'] == null ? '-' : money(u['balance'])),
-      ('الموبايل', v(u['phone'])),
-      ('الحالة', _truthy(u['online']) ? 'متصل' : 'غير متصل'),
-      ('MAC', v(u['mac'])),
-      ('IP', v(u['ip'])),
-      ('تابع لـ', v(u['parent'])),
-    ];
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (c) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-          children: [
-            ...rows.map((r) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(children: [
-                    SizedBox(width: 110, child: Text(r.$1, style: TextStyle(color: Colors.grey.shade700))),
-                    Expanded(child: Text(r.$2, style: const TextStyle(fontWeight: FontWeight.w600))),
-                  ]),
-                )),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: () {
-                Navigator.pop(c);
-                Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => ComposeMessagePage(username: '${u['username']}'),
-                ));
-              },
-              icon: const Icon(Icons.message_outlined),
-              label: Text('إرسال رسالة لـ ${u['username']}'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+
 }

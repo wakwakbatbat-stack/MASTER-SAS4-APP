@@ -869,6 +869,222 @@ def panel():
         return f.read()
 
 
+# ---------------------------------------------------------------- إدارة المشترك (تطبيق المدير)
+def _data(j):
+    return j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else (j if isinstance(j, dict) else {})
+
+
+def _days_left(expiration):
+    import math
+    for fmt_ in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            exp = datetime.strptime(str(expiration)[: 19 if "%H" in fmt_ else 10], fmt_)
+            return max(0, math.ceil((exp - datetime.now()).total_seconds() / 86400))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def sas_or_502(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except SasError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/manager/users/{uid}/overview", dependencies=[Depends(manager_auth)])
+def user_overview(uid: int, refresh: bool = False):
+    """المتبقي من الباقة (جيجا + نسبة) والأيام والرصيد والدين — لكل مشترك."""
+    def fn():
+        info = {}
+        try:
+            status, j = sas_admin.request("GET", f"user/overview/{uid}")
+            if status < 400:
+                info.update(_data(j))
+        except SasError:
+            pass
+        try:
+            status, j = sas_admin.request("GET", f"user/{uid}")
+            if status < 400:
+                for k, v in _data(j).items():
+                    info.setdefault(k, v)
+        except SasError:
+            pass
+        if not info:
+            raise SasError("تعذر قراءة بيانات المشترك من SAS")
+        debt = None
+        try:
+            status, j = sas_admin.request("GET", f"user/debt/{uid}")
+            if status < 400:
+                d = _data(j)
+                debt = _first(d, "debt", "amount", "total", "value") if isinstance(d, dict) else d
+        except SasError:
+            pass
+        remaining = _first(info, "remaining_traffic", "remaining_rxtx", "traffic.remaining", "remaining.traffic")
+        limit = _first(info, "traffic_limit", "profile_details.traffic", "profile.traffic_limit", "limits.rxtx_bytes")
+        used = _first(info, "used_traffic", "consumed_traffic", "traffic.used", "rxtx")
+        try:
+            rem_f = float(remaining) if remaining is not None else None
+            lim_f = float(limit) if limit not in (None, "", 0, "0") else None
+            if rem_f is None and lim_f and used is not None:
+                rem_f = max(0.0, lim_f - float(used))
+        except (TypeError, ValueError):
+            rem_f, lim_f = None, None
+        exp = _first(info, "expiration", "expiration_date")
+        days = _first(info, "remaining_days")
+        return {
+            "id": uid,
+            "username": _first(info, "username"),
+            "profile_id": _first(info, "profile_id", "profile_details.id"),
+            "profile_name": _first(info, "profile_name", "profile_details.name", "profile.name"),
+            "expiration": exp,
+            "remaining_days": int(float(days)) if days not in (None, "") else _days_left(exp),
+            "remaining_traffic": rem_f,
+            "traffic_limit": lim_f,
+            "percent": round(rem_f / lim_f * 100, 1) if rem_f is not None and lim_f else None,
+            "balance": _first(info, "balance", "credit"),
+            "debt": debt,
+            "online": _first(info, "online_status", "online"),
+            "enabled": _first(info, "enabled"),
+        }
+    return cached(f"ov:{uid}", 90, lambda: sas_or_502(fn), refresh)
+
+
+@app.get("/api/manager/users/{uid}", dependencies=[Depends(manager_auth)])
+def user_get(uid: int):
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
+    if status >= 400:
+        raise HTTPException(502, f"SAS رد بخطأ ({status})")
+    return {"data": _data(j)}
+
+
+class UserEditIn(BaseModel):
+    fields: dict
+
+
+@app.put("/api/manager/users/{uid}", dependencies=[Depends(manager_auth)])
+def user_edit(uid: int, body: UserEditIn):
+    """تعديل بيانات المشترك (الاسم، الموبايل، العنوان، كلمة السر...)؛ تغيير اليوزر بيروح على user/rename."""
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
+    current = dict(_data(j))
+    changes = {k: v for k, v in body.fields.items() if v is not None}
+    new_username = changes.pop("username", None)
+    if new_username and new_username != current.get("username"):
+        sas_or_502(sas_admin.call, "POST", f"user/rename/{uid}", {"username": new_username, "new_username": new_username},
+                   "تغيير اسم المستخدم")
+        current["username"] = new_username
+    if changes.get("password") in ("", None):
+        changes.pop("password", None)
+    if changes:
+        merged = {k: v for k, v in current.items() if not isinstance(v, (dict, list))}
+        merged.update(changes)
+        if "password" in changes:
+            merged["confirm_password"] = changes["password"]
+        sas_or_502(sas_admin.call, "PUT", f"user/{uid}", merged, "حفظ البيانات")
+    _cache.pop(f"ov:{uid}", None)
+    _cache.pop("users", None)
+    return {"ok": True}
+
+
+@app.delete("/api/manager/users/{uid}", dependencies=[Depends(manager_auth)])
+def user_delete(uid: int):
+    sas_or_502(sas_admin.call, "DELETE", f"user/{uid}", None, "حذف المشترك")
+    _cache.pop("users", None)
+    log.warning("user %s deleted by manager", uid)
+    return {"ok": True}
+
+
+@app.get("/api/manager/users/{uid}/extensions", dependencies=[Depends(manager_auth)])
+def user_extensions(uid: int):
+    for path in (f"user/extensionData/{uid}", f"allowedExtensions/{uid}"):
+        status, j = sas_or_502(sas_admin.request, "GET", path)
+        rows = SasAdmin._rows(j)
+        if not rows and isinstance(j, dict):
+            d = _data(j)
+            for k in ("extensions", "data", "items"):
+                if isinstance(d.get(k), list):
+                    rows = d[k]
+                    break
+        if status < 400 and rows:
+            return {"data": [{"id": _first(r, "id", "extension_id"), "name": _first(r, "name") or "-",
+                              "price": _first(r, "price", "cost"), "raw": r} for r in rows]}
+    return {"data": []}
+
+
+@app.get("/api/manager/users/{uid}/activation", dependencies=[Depends(manager_auth)])
+def user_activation_data(uid: int):
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/activationData/{uid}")
+    return {"data": _data(j)}
+
+
+class UserActionIn(BaseModel):
+    action: str
+    amount: Optional[float] = None
+    unit: Optional[str] = None            # GB | MB
+    method: Optional[str] = None          # manager | user
+    as_debt: bool = False                 # تسجيل التفعيل كدين على المشترك
+    profile_id: Optional[int] = None
+    extension_id: Optional[int] = None
+    immediate: bool = True
+    comment: str = ""
+
+
+@app.post("/api/manager/users/{uid}/action", dependencies=[Depends(manager_auth)])
+def user_action(uid: int, a: UserActionIn):
+    import uuid as _uuid
+    tid = _uuid.uuid4().hex
+    note = a.comment or "من تطبيق المدير"
+    act = a.action
+    if act == "activate":
+        payload = {"user_id": uid, "method": "credit" if a.method != "user" else "balance",
+                   "activation_units": 1, "money_collected": 0 if a.as_debt else 1,
+                   "issue_invoice": 1, "comments": note, "transaction_id": tid}
+        res = sas_or_502(sas_admin.call, "POST", "user/activate", payload, "التفعيل")
+    elif act == "change_profile":
+        if not a.profile_id:
+            raise HTTPException(400, "اختار الباقة")
+        payload = {"user_id": uid, "profile_id": a.profile_id, "new_profile_id": a.profile_id,
+                   "change_type": "immediate" if a.immediate else "schedule", "comments": note, "transaction_id": tid}
+        res = sas_or_502(sas_admin.call, "POST", "user/changeProfile", payload, "تغيير الباقة")
+    elif act in ("deposit", "withdraw"):
+        if not a.amount or a.amount <= 0:
+            raise HTTPException(400, "اكتب المبلغ")
+        res = sas_or_502(sas_admin.call, "POST", f"user/{act}",
+                         {"user_id": uid, "amount": a.amount, "comment": note, "transaction_id": tid},
+                         "الإيداع" if act == "deposit" else "السحب")
+    elif act == "add_traffic":
+        if not a.amount:
+            raise HTTPException(400, "اكتب الكمية")
+        unit = (a.unit or "GB").upper()
+        mb = a.amount * (1024 if unit == "GB" else 1)
+        payload = {"user_id": uid, "amount": a.amount, "unit": unit, "traffic": mb, "traffic_mb": mb,
+                   "bytes": int(mb * 1024 * 1024), "traffic_type": "rxtx", "comments": note, "transaction_id": tid}
+        res = sas_or_502(sas_admin.call, "POST", "user/addTraffic", payload, "إضافة الرصيد")
+    elif act == "extend":
+        if not a.extension_id:
+            raise HTTPException(400, "اختار الخدمة الإضافية")
+        res = sas_or_502(sas_admin.call, "POST", "user/extend",
+                         {"user_id": uid, "extension_id": a.extension_id, "comments": note, "transaction_id": tid},
+                         "الخدمة الإضافية")
+    elif act == "pay_debt":
+        payload = {"user_id": uid, "comment": note, "transaction_id": tid}
+        if a.amount:
+            payload["amount"] = a.amount
+        res = sas_or_502(sas_admin.call, "POST", "user/payDebt", payload, "دفع الدين")
+    elif act == "end":
+        # إنهاء الباقة: الانتهاء = دلوقتي
+        status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
+        merged = {k: v for k, v in _data(j).items() if not isinstance(v, (dict, list))}
+        merged["expiration"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        res = sas_or_502(sas_admin.call, "PUT", f"user/{uid}", merged, "إنهاء الباقة")
+    else:
+        raise HTTPException(400, "عملية غير معروفة")
+    _cache.pop(f"ov:{uid}", None)
+    log.info("manager action %s on user %s: %s", act, uid, a.dict(exclude_none=True))
+    msg = res.get("message") if isinstance(res, dict) else None
+    return {"ok": True, "message": msg}
+
+
 @app.get("/api/manager/templates", dependencies=[Depends(manager_auth)])
 def list_templates():
     return {"data": q("SELECT * FROM templates ORDER BY id")}

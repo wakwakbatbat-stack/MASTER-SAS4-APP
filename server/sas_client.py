@@ -134,6 +134,27 @@ class SasAdmin:
                 raise SasError("فشل دخول الأدمن على SAS — راجع SAS_ADMIN_USER و SAS_ADMIN_PASS")
             self.token = token
 
+    def request(self, method, path, payload=None, retry=True):
+        """أي طلب أدمن (GET/POST/PUT/DELETE) بنفس التشفير."""
+        if not self.token:
+            self.login()
+        headers = {"Accept": "application/json", "Authorization": f"Bearer {self.token}"}
+        kw = {"headers": headers, "timeout": self.timeout}
+        if payload is not None:
+            kw["json"] = {"payload": encrypt(payload)}
+        try:
+            r = requests.request(method, self.base + path, **kw)
+        except requests.RequestException as e:
+            raise SasError(f"تعذر الاتصال بسيرفر SAS: {e}")
+        if r.status_code == 401 and retry:
+            self.login()
+            return self.request(method, path, payload, retry=False)
+        return r.status_code, _json(r)
+
+    def call(self, method, path, payload=None, what="العملية"):
+        status, j = self.request(method, path, payload)
+        return self._ok(status, j, what)
+
     def _get(self, path, retry=True):
         if not self.token:
             self.login()
