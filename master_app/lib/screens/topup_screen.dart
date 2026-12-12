@@ -213,6 +213,50 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// تنبيه بعد تسجيل الطلب: ابدأ التحويل حالًا قبل ما المدة تخلص
+  void _showStartNow(double amount) {
+    if (!mounted) return;
+    final mins = (((_info?['wait_seconds'] as num?)?.toInt() ?? 300) / 60).ceil();
+    final to = _method == 'instapay' ? '${_info?['instapay'] ?? ''}' : '${_info?['vodafone'] ?? ''}';
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.timer_outlined, color: Colors.orange, size: 52),
+        title: const Text('ابدأ التحويل دلوقتي', textAlign: TextAlign.center),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('حوّل ${fmtMoney(amount)} على', textAlign: TextAlign.center),
+          if (to.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: SelectableText(to,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 20)),
+            ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
+            child: Text(
+              '⚠️ لازم التحويل يتم خلال $mins دقايق من دلوقتي، من نفس الرقم اللي كتبته وبنفس المبلغ بالظبط.\n'
+              'لو الوقت خلص قبل ما التحويل يوصل، هتحتاج ترفع صورة إيصال التحويل وتستنى المراجعة.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13, height: 1.5),
+            ),
+          ),
+        ]),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(c),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+            child: const Text('فهمت، هحوّل دلوقتي'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _submit() async {
     final amount = double.tryParse(_amount.text.trim().replaceAll(',', '.'));
     if (_sender.text.trim().isEmpty || amount == null) {
@@ -249,7 +293,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
       if (r['status'] == 'completed') {
         _showDone(r);
       } else {
-        showSnack(context, 'تم تسجيل الطلب، أول ما التحويل يوصل هيتضاف الرصيد تلقائي');
+        _showStartNow(amount);
       }
       _amount.clear();
       _sender.clear(); // كل مرة العميل بيكتب الرقم من جديد
@@ -432,8 +476,23 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
             final mm = (left ~/ 60).toString().padLeft(2, '0');
             final ss = (left % 60).toString().padLeft(2, '0');
             return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              LinearProgressIndicator(value: total > 0 ? 1 - left / total : null, minHeight: 4),
+              LinearProgressIndicator(
+                  value: total > 0 ? 1 - left / total : null, minHeight: 4, color: left <= 60 ? Colors.red : null),
               const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(8),
+                margin: const EdgeInsets.only(bottom: 4),
+                decoration: BoxDecoration(
+                  color: (left <= 60 ? Colors.red : Colors.orange).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  left <= 60
+                      ? '⏰ فاضل أقل من دقيقة! لو لسه ماحولتش، حوّل حالًا.'
+                      : '⚠️ ابدأ التحويل قبل ما الوقت يخلص — من نفس الرقم وبنفس المبلغ.',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: left <= 60 ? Colors.red.shade300 : Colors.orange.shade300),
+                ),
+              ),
               Row(children: [
                 Expanded(
                   child: Text('حوّل دلوقتي — مستنيين تأكيد التحويل... باقي $mm:$ss',

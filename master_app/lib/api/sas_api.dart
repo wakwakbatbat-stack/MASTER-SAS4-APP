@@ -153,6 +153,13 @@ class SasApi {
 
   static String? translateMessage(dynamic body) {
     if (body is! Map) return null;
+    // أخطاء التحقق (Laravel 422): نعرض أول سبب فعلي بدل "The given data was invalid"
+    final errs = body['errors'];
+    if (errs is Map && errs.isNotEmpty) {
+      final first = errs.values.first;
+      final txt = first is List && first.isNotEmpty ? '${first.first}' : '$first';
+      return '${errs.keys.first}: $txt';
+    }
     final m = body['message'] ?? body['error'] ?? body['msg'];
     if (m == null) return null;
     final key = m.toString();
