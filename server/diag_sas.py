@@ -29,11 +29,13 @@ files = sorted({f for pat in ("/opt/sas4/site/admin/frontend/*.js", "/opt/sas4/s
                 for f in glob.glob(pat, recursive=True) if os.path.getsize(f) < 30_000_000})
 PROBES = []
 APIS = []
+FORMS = []
 if len(sys.argv) > 2:
     # "probe:index/xxx" = جرّب جدول قراءة بس من SAS (أول 3 صفوف)، والباقي كلمات بندوّر عليها في ملفات اللوحة
     PROBES = [a[6:] for a in sys.argv[2:] if a.startswith("probe:")]
     APIS = [a[4:] for a in sys.argv[2:] if a.startswith("api:")]   # api:/api/manager/... = رد سيرفر الشحن نفسه
-    KEYS = [a for a in sys.argv[2:] if not a.startswith(("probe:", "api:"))]
+    FORMS = [n for a in sys.argv[2:] if a.startswith("forms:") for n in a[6:].split(",") if n]  # تعريف فورمات اللوحة
+    KEYS = [a for a in sys.argv[2:] if not a.startswith(("probe:", "api:", "forms:"))]
 print("بيقرا ملفات لوحة SAS...", flush=True)
 out("===== files =====")
 for f in files:
@@ -91,6 +93,19 @@ try:
     out(json.dumps(profiles, ensure_ascii=False, indent=1))
 except Exception as e:
     out(f"raw error: {e}")
+
+if FORMS:
+    out("\n===== forms =====")
+    try:
+        body = get("/api/manager/probe?path=resources/forms").get("body") or {}
+        allf = body.get("data") if isinstance(body, dict) else body
+        out("available: " + ", ".join(str(f.get("name")) for f in (allf or []) if isinstance(f, dict)))
+        for f in allf or []:
+            if isinstance(f, dict) and f.get("name") in FORMS:
+                out(f"\n----- {f.get('name')} -----")
+                out(json.dumps(f.get("form"), ensure_ascii=False, indent=1))
+    except Exception as e:
+        out(f"forms error: {e}")
 
 for pth in APIS:
     out(f"\n===== api {pth} =====")
