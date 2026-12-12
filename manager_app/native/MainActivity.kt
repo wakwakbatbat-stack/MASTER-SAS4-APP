@@ -17,8 +17,16 @@ class MainActivity : FlutterActivity() {
             checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9)
         }
+        // المراقبة في الخلفية (منبّه + خدمة مستمرة)
+        try { Watcher.schedule(applicationContext); KeepAlive.start(applicationContext) } catch (e: Exception) { }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "manager/native").setMethodCallHandler { call, result ->
             when (call.method) {
+                "setKeepAlive" -> {
+                    val on = call.argument<Boolean>("on") ?: true
+                    getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit().putBoolean("flutter.keep_alive", on).apply()
+                    if (on) KeepAlive.start(applicationContext) else KeepAlive.stop(applicationContext)
+                    result.success(null)
+                }
                 "checkAlerts" -> {
                     Thread { try { Alerts.check(applicationContext) } catch (e: Exception) { } }.start()
                     result.success(null)

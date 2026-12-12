@@ -15,11 +15,13 @@ for m in mains:
 shutil.copy("native/MainActivity.kt", target / "MainActivity.kt")
 shutil.copy("native/NotifListener.kt", target / "NotifListener.kt")
 shutil.copy("native/Alerts.kt", target / "Alerts.kt")
+shutil.copy("native/Watcher.kt", target / "Watcher.kt")
 
 # 2) المانيفست
 mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
-perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS"]
+perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS",
+         "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -36,6 +38,21 @@ service = """
     </application>"""
 if "NotifListener" not in s:
     s = s.replace("</application>", service, 1)
+# المراقبة في الخلفية: منبّه كل دقيقتين + بعد الريستارت/التحديث، وخدمة مستمرة بإشعار صغير
+watcher = """
+        <receiver android:name=".Watcher" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <service android:name=".KeepAlive" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Polling the shop server for pending top-up requests and support tickets"/>
+        </service>
+    </application>"""
+if ".Watcher" not in s:
+    s = s.replace("</application>", watcher, 1)
 # علشان نقدر نعرض قايمة البرامج المتسطبة ونختار منها
 launcher = """
         <intent>

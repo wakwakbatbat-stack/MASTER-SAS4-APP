@@ -1,0 +1,145 @@
+package com.master.manager
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+
+/** فحص واحد: ابعت الإشعارات المتأجلة + شيّك على طلبات الشحن وتذاكر الدعم */
+object Checker {
+    @Volatile private var running = false
+    fun run(context: Context) {
+        if (running) return
+        running = true
+        try {
+            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            try { Forwarder.flush(context, prefs) } catch (e: Exception) { }
+            try { Alerts.check(context) } catch (e: Exception) { }
+        } finally {
+            running = false
+        }
+    }
+}
+
+/**
+ * منبّه النظام: كل دقيقتين تقريبًا (وفي وضع الخمول النظام بيسمح بيه كل ~10 دقايق)
+ * — شغال حتى والبرنامج مقفول وبعد ريستارت الموبايل.
+ */
+class Watcher : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext
+        schedule(app)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            KeepAlive.start(app)
+        }
+        val pending = goAsync()
+        Thread {
+            try { Checker.run(app) } catch (e: Exception) { } finally { pending.finish() }
+        }.start()
+    }
+
+    companion object {
+        private const val EVERY_MS = 2 * 60 * 1000L
+
+        fun schedule(context: Context) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val pi = PendingIntent.getBroadcast(context, 91, Intent(context, Watcher::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+                val at = SystemClock.elapsedRealtime() + EVERY_MS
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                }
+            } catch (e: Exception) { }
+        }
+    }
+}
+
+/**
+ * خدمة مراقبة مستمرة (إشعار صغير ثابت): بتشيّك كل دقيقة على الطلبات والتذاكر.
+ * بتتقفل من الإعدادات («مراقبة مستمرة في الخلفية»).
+ */
+class KeepAlive : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val loop = object : Runnable {
+        override fun run() {
+            Thread { try { Checker.run(applicationContext) } catch (e: Exception) { } }.start()
+            handler.postDelayed(this, 60_000)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+                val ch = NotificationChannel(CHANNEL, "مراقبة الطلبات في الخلفية", NotificationManager.IMPORTANCE_MIN)
+                ch.setShowBadge(false)
+                nm.createNotificationChannel(ch)
+            }
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            val pi = PendingIntent.getActivity(this, 3, launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+            val n: Notification = NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(applicationInfo.icon)
+                .setContentTitle("المدير شغال")
+                .setContentText("بيراقب طلبات الشحن وتذاكر الدعم")
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setContentIntent(pi)
+                .build()
+            val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            ServiceCompat.startForeground(this, NOTIF_ID, n, type)
+        } catch (e: Exception) {
+            // النظام رفض تشغيل الخدمة في المقدمة — المنبّه هيكمل الفحص
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        handler.removeCallbacks(loop)
+        handler.post(loop)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(loop)
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL = "keepalive"
+        private const val NOTIF_ID = 4403
+
+        fun enabled(context: Context): Boolean =
+            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .getBoolean("flutter.keep_alive", true)
+
+        fun start(context: Context) {
+            if (!enabled(context)) return
+            try {
+                val i = Intent(context, KeepAlive::class.java)
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
+            } catch (e: Exception) { }
+        }
+
+        fun stop(context: Context) {
+            try { context.stopService(Intent(context, KeepAlive::class.java)) } catch (e: Exception) { }
+        }
+    }
+}

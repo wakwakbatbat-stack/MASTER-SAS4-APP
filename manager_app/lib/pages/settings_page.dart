@@ -300,6 +300,18 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           const Divider(),
           _permTile(_notif, 'قراءة الإشعارات', 'مفعّلة — الإشعارات بتتبعت تلقائي', 'لازم تتفعل عشان التأكيد التلقائي',
               () => Native.openNotifAccess()),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.radar),
+            title: const Text('مراقبة مستمرة في الخلفية'),
+            subtitle: const Text('بيشيّك كل دقيقة على طلبات الشحن وتذاكر الدعم حتى والموبايل في وضع الخمول (بيظهر إشعار صغير ثابت)',
+                style: TextStyle(fontSize: 12)),
+            value: _keepAlive,
+            onChanged: (v) async {
+              setState(() => _keepAlive = v);
+              await Native.setKeepAlive(v);
+            },
+          ),
           _permTile(!_batteryOptimized, 'العمل في الخلفية', 'مستثنى من توفير البطارية',
               'فعّلها عشان النظام ميوقفش التطبيق', () => Native.openBatterySettings()),
           const SizedBox(height: 6),
@@ -352,6 +364,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     ]);
   }
 
+  bool _keepAlive = true;
   List<Map> _diag = [];
   int? _diagAt, _diagOff;
 
@@ -362,6 +375,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     } catch (_) {
       _diag = [];
     }
+    _keepAlive = p.getBool('keep_alive') ?? true;
     _diagAt = int.tryParse(p.getString('notif_listener_at') ?? '');
     _diagOff = int.tryParse(p.getString('notif_listener_off') ?? '');
     if (mounted) setState(() {});
