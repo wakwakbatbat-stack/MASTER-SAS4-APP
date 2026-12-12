@@ -109,6 +109,8 @@ class ServerResolver {
           .get(Uri.parse('$base${Endpoints.apiPath}${Endpoints.me}'), headers: {'Accept': 'application/json'})
           .timeout(wait);
       if (res.statusCode == 401) return true;
+      // 404/5xx = سيرفر تاني على نفس العنوان (مش الساس) حتى لو رده JSON
+      if (res.statusCode == 404 || res.statusCode >= 500) return false;
       final type = res.headers['content-type'] ?? '';
       final body = res.body.trimLeft();
       return type.contains('json') || body.startsWith('{');

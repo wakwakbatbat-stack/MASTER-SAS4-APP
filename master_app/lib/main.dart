@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'config.dart';
@@ -8,6 +10,7 @@ import 'services/session.dart';
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
+  HttpOverrides.global = _OwnServersCerts();
   WidgetsFlutterBinding.ensureInitialized();
   final loggedIn = await Session.restore();
   runApp(MasterApp(loggedIn: loggedIn));
@@ -78,4 +81,17 @@ class MasterApp extends StatelessWidget {
       home: loggedIn ? const HomeScreen() : const LoginScreen(),
     );
   }
+}
+
+
+/// سيرفر الساس ممكن تكون شهادته self-signed على https — بنقبلها لعناويننا بس
+class _OwnServersCerts extends HttpOverrides {
+  static final _hosts = {
+    for (final u in [...AppConfig.localServers, ...AppConfig.externalServers, ...AppConfig.topupServers])
+      Uri.tryParse(u)?.host ?? '',
+  }..remove('');
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)..badCertificateCallback = (cert, host, port) => _hosts.contains(host);
 }
