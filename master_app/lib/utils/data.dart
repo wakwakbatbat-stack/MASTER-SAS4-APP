@@ -134,3 +134,32 @@ String? statusLabel(dynamic s) {
   final sa = a.fold<double>(0, (x, y) => x + y), sb = b.fold<double>(0, (x, y) => x + y);
   return sa >= sb ? (a, b, labels) : (b, a, labels);
 }
+
+
+/// يدوّر جوه أي رد على أول قايمة عناصر شكلها "باقات" (فيها name أو price)
+List<Map> findItemList(dynamic v, [int depth = 0]) {
+  if (depth > 4 || v == null) return const [];
+  if (v is List) {
+    final maps = v.whereType<Map>().toList();
+    if (maps.isNotEmpty && maps.any((m) => m.containsKey('name') || m.containsKey('price') || m.containsKey('title'))) {
+      return maps;
+    }
+    for (final e in v) {
+      final r = findItemList(e, depth + 1);
+      if (r.isNotEmpty) return r;
+    }
+  } else if (v is Map) {
+    // المفاتيح الأقرب للمعنى الأول
+    for (final k in ['extensions', 'extension', 'extend', 'addons', 'data', 'items', 'packages', 'profiles']) {
+      if (v.containsKey(k)) {
+        final r = findItemList(v[k], depth + 1);
+        if (r.isNotEmpty) return r;
+      }
+    }
+    for (final e in v.values) {
+      final r = findItemList(e, depth + 1);
+      if (r.isNotEmpty) return r;
+    }
+  }
+  return const [];
+}

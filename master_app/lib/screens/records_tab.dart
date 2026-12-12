@@ -21,7 +21,7 @@ class RecordsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 4,
+      length: 3,
       child: Column(children: [
         Material(
           color: AppConfig.surface,
@@ -32,7 +32,6 @@ class RecordsTab extends StatelessWidget {
               Tab(text: 'الجلسات'),
               Tab(text: 'المدفوعات'),
               Tab(text: 'الفواتير'),
-              Tab(text: 'كشف الحساب'),
             ],
           ),
         ),
@@ -76,19 +75,6 @@ class RecordsTab extends StatelessWidget {
                 RecordField('amount', 'المبلغ', FieldType.money),
                 RecordField('description', 'البيان'),
                 RecordField('paid', 'مدفوعة'),
-              ],
-            ),
-            RecordList(
-              endpoint: Endpoints.journal,
-              sortBy: 'created_at',
-              icon: Icons.account_balance_outlined,
-              titleKey: 'description',
-              fields: [
-                RecordField('created_at', 'التاريخ', FieldType.date),
-                RecordField('cr', 'دائن', FieldType.money),
-                RecordField('dr', 'مدين', FieldType.money),
-                RecordField('amount', 'المبلغ', FieldType.money),
-                RecordField('balance', 'الرصيد', FieldType.money),
               ],
             ),
           ]),

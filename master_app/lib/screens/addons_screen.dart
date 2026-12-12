@@ -21,6 +21,7 @@ class _AddonsScreenState extends State<AddonsScreen> {
   bool _enabled = true;
   bool _loading = true;
   String? _error;
+  final List<String> _debug = [];
   dynamic _buying;
 
   @override
@@ -29,31 +30,30 @@ class _AddonsScreenState extends State<AddonsScreen> {
     _load();
   }
 
-  /// التمديدات (Extend) من SAS نفسه — زي البرنامج القديم
+  /// التمديدات (Extend) من SAS نفسه — زي البرنامج القديم.
+  /// بنجرب المسارات المحتملة ونسجّل الرد، عشان لو مفيش نتيجة تبان في "تفاصيل للدعم الفني"
   Future<void> _load() async {
     _error = null;
-    dynamic res;
-    for (final ep in [Endpoints.extend, 'extend', 'user/extensions']) {
+    _debug.clear();
+    List<Map> rows = const [];
+    for (final ep in [Endpoints.extend, 'user/extensions', 'extend', 'extensions', 'user/extensionData', Endpoints.service, Endpoints.dashboard]) {
       try {
-        res = await SasApi.instance.get(ep);
-        if (asList(res).isNotEmpty || (res is Map && res['data'] is Map)) break;
+        final res = await SasApi.instance.get(ep);
+        final txt = res.toString();
+        _debug.add('GET $ep → ${txt.length > 400 ? '${txt.substring(0, 400)}…' : txt}');
+        // من service/dashboard ناخد بس الجزء اللي اسمه تمديد/إضافة، عشان مانعرضش قايمة تانية بالغلط
+        final general = ep == Endpoints.service || ep == Endpoints.dashboard;
+        rows = findItemList(general ? _extensionPart(res) : res);
+        if (rows.isNotEmpty) break;
       } on SasException catch (e) {
         if (e.unauthorized) {
           goToLogin();
           return;
         }
-        if (e.code == 404 || e.code == 405) continue;
-        _error = e.message;
-        break;
+        _debug.add('GET $ep → ${e.code ?? ''} ${e.message}');
       }
     }
-    var rows = asList(res);
-    // بعض الإصدارات بترجّعها جوه data.extensions / data.packages
-    if (rows.isEmpty && res is Map && res['data'] is Map) {
-      final d = res['data'] as Map;
-      rows = asList(d['extensions'] ?? d['packages'] ?? d['data'] ?? const []);
-    }
-    _items = rows.whereType<Map>().map((a) => <String, dynamic>{
+    _items = rows.map((a) => <String, dynamic>{
           'id': pick(a, ['id', 'extension_id', 'profile_id']),
           'name': pick(a, ['name', 'extension_name', 'profile_name', 'title']) ?? 'تمديد',
           'price': pick(a, ['price', 'unit_price', 'cost', 'amount']),
@@ -63,6 +63,21 @@ class _AddonsScreenState extends State<AddonsScreen> {
         }).where((a) => a['id'] != null).toList();
     _enabled = true;
     if (mounted) setState(() => _loading = false);
+  }
+
+  static dynamic _extensionPart(dynamic v, [int depth = 0]) {
+    if (depth > 4) return null;
+    if (v is Map) {
+      for (final e in v.entries) {
+        final k = '${e.key}'.toLowerCase();
+        if (k.contains('exten') || k.contains('addon')) return e.value;
+      }
+      for (final e in v.values) {
+        final r = _extensionPart(e, depth + 1);
+        if (r != null) return r;
+      }
+    }
+    return null;
   }
 
   Future<void> _extend(dynamic id) async {
@@ -138,7 +153,25 @@ class _AddonsScreenState extends State<AddonsScreen> {
         _load();
       });
     } else if (!_enabled || _items.isEmpty) {
-      body = const EmptyView(text: 'مفيش باقات إضافية (تمديد) متاحة لباقتك دلوقتي');
+      body = ListView(padding: const EdgeInsets.all(16), children: [
+        const SizedBox(height: 60),
+        const Icon(Icons.inbox_outlined, size: 56, color: AppConfig.textMuted),
+        const SizedBox(height: 8),
+        const Text('مفيش باقات إضافية (تمديد) متاحة لباقتك دلوقتي',
+            textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
+        const SizedBox(height: 24),
+        if (_debug.isNotEmpty)
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              title: const Text('تفاصيل للدعم الفني', style: TextStyle(fontSize: 13, color: AppConfig.textMuted)),
+              children: [
+                SelectableText(_debug.join('\n\n'),
+                    textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+              ],
+            ),
+          ),
+      ]);
     } else {
       body = RefreshIndicator(
         onRefresh: _load,

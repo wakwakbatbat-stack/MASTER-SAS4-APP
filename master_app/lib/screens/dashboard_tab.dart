@@ -71,25 +71,26 @@ class _DashboardTabState extends State<DashboardTab> {
     if (mounted) setState(() => _loading = false);
   }
 
-  /// آخر العمليات من كشف الحساب (ولو مش متاح: المدفوعات)
+  /// آخر عمليات السحب من الرصيد (من سجل الحساب، الحركات المدينة بس)
   Future<void> _loadOps() async {
-    for (final ep in [Endpoints.journal, Endpoints.payments]) {
-      try {
-        final res = await SasApi.instance.post(ep, {
-          'page': 1,
-          'count': 6,
-          'sortBy': 'created_at',
-          'direction': 'desc',
-          'search': '',
-        });
-        final list = asList(res).whereType<Map>().toList();
-        if (list.isNotEmpty) {
-          _ops = list;
-          return;
-        }
-      } catch (_) {}
+    try {
+      final res = await SasApi.instance.post(Endpoints.journal, {
+        'page': 1,
+        'count': 30,
+        'sortBy': 'created_at',
+        'direction': 'desc',
+        'search': '',
+      });
+      bool isWithdraw(Map o) {
+        final dr = asNum(o['dr']), cr = asNum(o['cr']), amount = asNum(o['amount']);
+        if (dr != null && dr > 0) return true;
+        if (cr != null && cr > 0) return false;
+        return amount != null && amount < 0;
+      }
+      _ops = asList(res).whereType<Map>().where(isWithdraw).take(5).toList();
+    } catch (_) {
+      _ops = [];
     }
-    _ops = [];
   }
 
   Future<void> _activate() async {
@@ -284,15 +285,14 @@ class _DashboardTabState extends State<DashboardTab> {
             decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(20)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(children: [
-                const Text('آخر العمليات', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const Text('آخر عمليات السحب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                 const Spacer(),
-                if (widget.onOpenRecords != null)
-                  TextButton(onPressed: widget.onOpenRecords, child: const Text('الكل')),
+
               ]),
               if (_ops.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Text('مفيش عمليات لسه', textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
+                  child: Text('مفيش عمليات سحب لسه', textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
                 )
               else
                 ..._ops.map(_opRow),
@@ -340,42 +340,42 @@ class _DashboardTabState extends State<DashboardTab> {
       );
 
   Widget _opRow(Map o) {
-    final desc = '${pick(o, ['description', 'comment', 'type', 'notes']) ?? 'عملية'}';
-    final cr = asNum(o['cr']);
+    final desc = '${pick(o, ['description', 'comment', 'type', 'notes']) ?? 'سحب'}';
     final dr = asNum(o['dr']);
-    final amount = asNum(pick(o, ['amount']));
-    String text;
-    Color color;
-    if (cr != null && cr > 0) {
-      text = '+${fmtMoney(cr)}';
-      color = const Color(0xFF34D399);
-    } else if (dr != null && dr > 0) {
-      text = '−${fmtMoney(dr)}';
-      color = const Color(0xFFF87171);
-    } else if (amount != null) {
-      text = fmtMoney(amount);
-      color = amount < 0 ? const Color(0xFFF87171) : const Color(0xFF34D399);
-    } else {
-      text = fmtDate(o['created_at']);
-      color = AppConfig.textMuted;
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
+    final amount = asNum(o['amount']);
+    final value = (dr != null && dr > 0) ? dr : (amount?.abs() ?? 0);
+    final after = pick(o, ['balance', 'balance_after']);
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(14)),
       child: Row(children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(color: const Color(0xFFF87171).withValues(alpha: 0.15), shape: BoxShape.circle),
+          child: const Icon(Icons.arrow_downward, color: Color(0xFFF87171), size: 20),
+        ),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+            Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
             if (o['created_at'] != null)
-              Text(fmtDate(o['created_at']), style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
+              Text(fmtDate(o['created_at']),
+                  textDirection: TextDirection.ltr, style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
           ]),
         ),
         const SizedBox(width: 8),
-        Text(text, textDirection: TextDirection.ltr, style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text('−${fmtMoney(value)}',
+              textDirection: TextDirection.ltr, style: const TextStyle(color: Color(0xFFF87171), fontWeight: FontWeight.w800)),
+          if (after != null)
+            Text('الرصيد: ${fmtMoney(after)}', style: const TextStyle(color: AppConfig.accent, fontSize: 11)),
+        ]),
       ]),
     );
   }
 }
-
 
 /// أيقونة "تحويل كاش أو إنستاباي": تدرّج من أحمر المحفظة لبنفسجي إنستاباي،
 /// تليفون محفظة + برق التحويل اللحظي (تصميم خاص، مش شعار أي شركة)
