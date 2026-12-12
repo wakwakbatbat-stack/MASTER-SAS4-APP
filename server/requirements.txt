@@ -5,3 +5,5 @@ pycryptodome>=3.20
 python-dotenv>=1.0
 python-multipart>=0.0.9
 pyaxmlparser>=0.3.28
+backports.zoneinfo; python_version < "3.9"
+tzdata

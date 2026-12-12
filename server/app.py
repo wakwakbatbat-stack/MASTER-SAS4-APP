@@ -11,7 +11,18 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from typing import Optional
+
+try:  # Python 3.9+
+    from zoneinfo import ZoneInfo
+except ImportError:  # Python 3.8
+    try:
+        from backports.zoneinfo import ZoneInfo
+    except ImportError:  # آخر حل: توقيت القاهرة كفرق ثابت
+        from datetime import timedelta, timezone as _tz
+
+        def ZoneInfo(_name):  # noqa: N802
+            return _tz(timedelta(hours=int(os.getenv("TZ_OFFSET_HOURS", "2"))))
 
 from dotenv import load_dotenv
 import json
@@ -24,7 +35,7 @@ from pydantic import BaseModel
 from sas_client import SasAdmin, SasError, SasUserVerifier
 from sms_parser import normalize_phone, parse_sms, sender_matches
 
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), interpolate=False)
 
 SAS_HOST = os.getenv("SAS_HOST", "http://127.0.0.1")
 MANAGER_KEY = os.getenv("MANAGER_KEY", "")
@@ -224,7 +235,7 @@ def try_match():
 
 # ---------------------------------------------------------------- auth
 def client_user(authorization: str = Header(default="")):
-    token = authorization.removeprefix("Bearer ").strip()
+    token = (authorization[7:] if authorization.startswith("Bearer ") else authorization).strip()
     if not token:
         raise HTTPException(401, "سجّل دخول الأول")
     try:
@@ -257,7 +268,7 @@ def current_pay_info():
     info = dict(PAY_INFO)
     updated = None
     for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note')"):
-        info[row["key"].removeprefix("pay_")] = row["value"] or ""
+        info[row["key"][4:]] = row["value"] or ""
         updated = max(updated or 0, row["updated_at"] or 0)
     info.update({"currency": CURRENCY, "wait_seconds": WAIT_SECONDS, "updated": fmt(updated)})
     return info
@@ -421,15 +432,15 @@ def message_seen(mid: int, user=Depends(client_user)):
 class SmsIn(BaseModel):
     sender: str = ""
     body: str
-    received_at: int | None = None  # milliseconds
+    received_at: Optional[int] = None  # milliseconds
 
 
 class ApproveIn(BaseModel):
-    amount: float | None = None
+    amount: Optional[float] = None
 
 
 class RejectIn(BaseModel):
-    note: str | None = None
+    note: Optional[str] = None
 
 
 class PayInfoIn(BaseModel):
@@ -487,8 +498,8 @@ def ingest_sms(s: SmsIn):
 class ParseIn(BaseModel):
     sender: str = ""
     body: str
-    template: str | None = None
-    method: str | None = None
+    template: Optional[str] = None
+    method: Optional[str] = None
 
 
 @app.post("/api/manager/parse", dependencies=[Depends(manager_auth)])
@@ -503,7 +514,7 @@ def test_parse(s: ParseIn):
 
 
 @app.get("/api/manager/requests", dependencies=[Depends(manager_auth)])
-def list_requests(status: str | None = None):
+def list_requests(status: Optional[str] = None):
     expire_old()
     if status:
         rows = q("SELECT * FROM requests WHERE status=? ORDER BY id DESC LIMIT 200", (status,))
@@ -807,7 +818,7 @@ def app_download(app_name: str):
 
 @app.post("/api/manager/app/upload", dependencies=[Depends(manager_auth)])
 def app_upload(app: str = Form("client"), notes: str = Form(""), force: bool = Form(False),
-               version_code: int | None = Form(None), file: UploadFile = File(...)):
+               version_code: Optional[int] = Form(None), file: UploadFile = File(...)):
     if app not in APPS:
         raise HTTPException(400, "اختار التطبيق")
     tmp = os.path.join(RELEASE_DIR, f".{app}.upload")
