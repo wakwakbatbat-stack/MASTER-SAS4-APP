@@ -247,7 +247,7 @@ class _UserDetailPageState extends State<UserDetailPage> {
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 8),
             child: Text('بتتخصم من رصيد المشترك: ${bal == null ? '-' : money(bal)}',
-                textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600)),
+                textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
           ),
           for (final e in items.whereType<Map>())
             Builder(builder: (_) {
@@ -422,12 +422,12 @@ class _UserDetailPageState extends State<UserDetailPage> {
                               child: LinearProgressIndicator(
                                 value: (percent / 100).clamp(0, 1).toDouble(),
                                 minHeight: 9,
-                                color: percent < 15 ? Colors.red : (percent < 40 ? Colors.orange : kAccent),
-                                backgroundColor: Colors.grey.shade200,
+                                color: percent < 15 ? const Color(0xFFF87171) : (percent < 40 ? const Color(0xFFFBBF24) : kAccent),
+                                backgroundColor: Colors.white12,
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Text('${percent.toStringAsFixed(0)}% متبقي', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+                            Text('${percent.toStringAsFixed(0)}% متبقي', style: TextStyle(color: kMuted, fontSize: 12)),
                           ],
                           const Divider(height: 26),
                           Row(children: [
@@ -450,7 +450,7 @@ class _UserDetailPageState extends State<UserDetailPage> {
                 children: [
                   for (final (icon, label, color, onTap) in actions)
                     Material(
-                      color: Colors.white,
+                      color: kSurface,
                       borderRadius: BorderRadius.circular(16),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(16),
@@ -459,8 +459,8 @@ class _UserDetailPageState extends State<UserDetailPage> {
                           Container(
                             width: 44,
                             height: 44,
-                            decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(13)),
-                            child: Icon(icon, color: color),
+                            decoration: BoxDecoration(color: color.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(13)),
+                            child: Icon(icon, color: Color.lerp(color, Colors.white, 0.35)),
                           ),
                           const SizedBox(height: 8),
                           Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
@@ -480,7 +480,7 @@ class _UserDetailPageState extends State<UserDetailPage> {
         child: Column(children: [
           Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: color)),
           const SizedBox(height: 2),
-          Text(label, style: TextStyle(color: Colors.grey.shade600, fontSize: 11)),
+          Text(label, style: TextStyle(color: kMuted, fontSize: 11)),
         ]),
       );
 }

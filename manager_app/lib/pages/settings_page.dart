@@ -170,7 +170,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('بيانات التحويل اللي بتظهر للعملاء', style: TextStyle(fontWeight: FontWeight.bold)),
           if (_payUpdated != null)
-            Text('آخر تحديث: $_payUpdated', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+            Text('آخر تحديث: $_payUpdated', style: TextStyle(color: kMuted, fontSize: 12)),
           const SizedBox(height: 10),
           TextField(
             controller: _payVf,
@@ -193,7 +193,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           ),
           const SizedBox(height: 6),
           Text('سيب أي خانة فاضية عشان تخفي طريقة الدفع دي عن العملاء.',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+              style: TextStyle(color: kMuted, fontSize: 12)),
           const SizedBox(height: 10),
           FilledButton.icon(
             onPressed: _paySaving ? null : _savePay,
@@ -260,7 +260,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           Text(
             'لو زرار الصلاحية مش بيظهر حاجة (أندرويد 13+): افتح إعدادات التطبيق ← النقط الـ3 فوق ← '
             '"السماح بالإعدادات المحظورة"، وبعدين فعّل صلاحية الرسائل.',
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+            style: TextStyle(color: kMuted, fontSize: 12),
           ),
           TextButton(onPressed: Native.openAppSettings, child: const Text('فتح إعدادات التطبيق')),
         ]),

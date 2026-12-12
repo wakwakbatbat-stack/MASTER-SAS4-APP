@@ -173,9 +173,9 @@ class _RequestsPageState extends State<RequestsPage> {
               Expanded(child: Text(customer, style: const TextStyle(fontWeight: FontWeight.w600))),
             ]),
           ),
-        Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: Colors.grey.shade700)),
+        Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: kMuted)),
         if (r['has_proof'] == true) ProofThumb(id: r['id']),
-        Text('#${r['id']}  •  ${r['created']}', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+        Text('#${r['id']}  •  ${r['created']}', style: TextStyle(color: kMuted, fontSize: 12)),
         if ((r['note'] ?? '').toString().isNotEmpty && s == 'failed')
           Padding(
             padding: const EdgeInsets.only(top: 6),

@@ -76,7 +76,7 @@ class _UpdatesPageState extends State<UpdatesPage> {
                         Pill(_client!['force'] == true ? 'إجباري' : 'اختياري',
                             _client!['force'] == true ? Colors.red : kAccent),
                       ]),
-                      Text('اتنشر: ${_client!['uploaded'] ?? '-'}', style: TextStyle(color: Colors.grey.shade600)),
+                      Text('اتنشر: ${_client!['uploaded'] ?? '-'}', style: TextStyle(color: kMuted)),
                       if ('${_client!['notes'] ?? ''}'.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         Text('${_client!['notes']}'),
@@ -92,7 +92,7 @@ class _UpdatesPageState extends State<UpdatesPage> {
                       '1) نزّل Master-APK من GitHub (Actions ← آخر build ← Artifacts) وفكّه.\n'
                       '2) افتح لوحة التحديثات، واختار الملف، واكتب الجديد، وارفع.\n'
                       '3) العملاء هيظهرلهم التحديث أول ما يفتحوا التطبيق.',
-                      style: TextStyle(color: Colors.grey.shade800, height: 1.6),
+                      style: TextStyle(color: kMuted, height: 1.6),
                     ),
                     const SizedBox(height: 12),
                     FilledButton.icon(

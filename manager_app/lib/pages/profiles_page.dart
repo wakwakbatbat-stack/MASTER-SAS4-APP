@@ -94,8 +94,8 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${p['name']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
               if (details.isNotEmpty)
-                Text(details.join('  •  '), style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
-              Text('ID: ${p['id']}', style: TextStyle(color: Colors.grey.shade500, fontSize: 11)),
+                Text(details.join('  •  '), style: TextStyle(color: kMuted, fontSize: 13)),
+              Text('ID: ${p['id']}', style: TextStyle(color: kMuted, fontSize: 11)),
             ]),
           ),
           Column(children: [

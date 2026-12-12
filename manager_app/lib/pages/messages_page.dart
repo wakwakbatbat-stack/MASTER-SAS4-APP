@@ -144,7 +144,7 @@ class _ComposeMessagePageState extends State<ComposeMessagePage> {
               decoration: const InputDecoration(labelText: 'نص الرسالة', alignLabelWithHint: true),
             ),
             const SizedBox(height: 14),
-            Text('تفضل متاحة لمدة: $_hoursLabel', style: TextStyle(color: Colors.grey.shade700)),
+            Text('تفضل متاحة لمدة: $_hoursLabel', style: TextStyle(color: kMuted)),
             Slider(
               value: _hours,
               min: 1,
@@ -156,7 +156,7 @@ class _ComposeMessagePageState extends State<ComposeMessagePage> {
             Text(
               'العميل بيشوفها مرة واحدة بس كنافذة تنبيه، وبتتمسح أول ما يقفلها. '
               'لو مفتحش التطبيق خلال المدة دي، مش هتظهرله.',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              style: TextStyle(color: kMuted, fontSize: 12),
             ),
           ]),
         ),
@@ -349,7 +349,7 @@ class _SentMessagesPageState extends State<SentMessagesPage> {
                             all
                                 ? 'شافها ${m['seen']} مشترك  •  متاحة لحد ${m['expires']}'
                                 : 'لسه مشافهاش  •  متاحة لحد ${m['expires']}',
-                            style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                            style: TextStyle(color: kMuted, fontSize: 12),
                           ),
                         ]),
                       );

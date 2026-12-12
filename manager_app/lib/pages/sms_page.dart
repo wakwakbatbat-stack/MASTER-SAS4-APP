@@ -142,11 +142,11 @@ class _SmsPageState extends State<SmsPage> {
                   Pill(_label(s['status'] as String?), _color(s['status'] as String?)),
                 ]),
                 const SizedBox(height: 6),
-                Text('${s['body']}', style: TextStyle(color: Colors.grey.shade800, fontSize: 13)),
+                Text('${s['body']}', style: TextStyle(color: kMuted, fontSize: 13)),
                 const SizedBox(height: 4),
                 Text(
                   '${s['sender']}  •  ${s['received']}${s['request_id'] != null ? '  •  طلب #${s['request_id']}' : ''}',
-                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                  style: TextStyle(color: kMuted, fontSize: 12),
                 ),
               ]),
             );

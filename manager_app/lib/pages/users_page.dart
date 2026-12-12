@@ -77,7 +77,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
 
     final body = Column(children: [
       Container(
-        color: Colors.white,
+        color: kSurface,
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
         child: Column(children: [
           TextField(
@@ -116,8 +116,12 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: Row(children: [
-          Text('${items.length} مشترك', style: TextStyle(color: Colors.grey.shade700)),
+          Text('${items.length} مشترك', style: TextStyle(color: kMuted)),
           const Spacer(),
+          _legend(kStGreen, 'متصل'),
+          _legend(kStGrey, 'غير متصل'),
+          _legend(kStYellow, 'خلص جيجا'),
+          _legend(kStRed, 'منتهي'),
           if (_error != null) Icon(Icons.warning_amber, color: Colors.orange.shade700, size: 18),
         ]),
       ),
@@ -155,10 +159,36 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
         child: ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap()),
       );
 
-  Widget _tile(Map u) {
+  /// لون كارت المشترك حسب حالته:
+  /// أحمر = الأيام خلصت، أصفر = الجيجات خلصت والأيام لسه، أخضر = صالح ومتصل، رمادي = صالح وغير متصل
+  Color _statusColor(Map u, Map? ov) {
+    final days = ov?['remaining_days'] ?? _daysFromExpiration(u['expiration']);
+    if (days is num && days <= 0) return kStRed;
+    final rem = num.tryParse('${ov?['remaining_traffic'] ?? ''}');
+    if (rem != null && rem <= 0) return kStYellow;
+    return _truthy(u['online']) ? kStGreen : kStGrey;
+  }
+
+  Widget _legend(Color c, String t) => Padding(
+        padding: const EdgeInsetsDirectional.only(start: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 10, height: 10, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3),
+              border: Border.all(color: Colors.white24))),
+          const SizedBox(width: 3),
+          Text(t, style: const TextStyle(fontSize: 10, color: kMuted)),
+        ]),
+      );
+
+  Widget _tile(Map u) => FutureBuilder<Map?>(
+        future: _overview(u['id']),
+        builder: (c, snap) => _tileBody(u, _statusColor(u, snap.data)),
+      );
+
+  Widget _tileBody(Map u, Color bg) {
     final on = _truthy(u['online']);
     final disabled = u['enabled'] != null && !_truthy(u['enabled']);
     return CardBox(
+      color: bg,
       child: InkWell(
         onTap: () async {
           final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => UserDetailPage(user: u)));
@@ -171,8 +201,9 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
           Row(children: [
             Stack(children: [
               CircleAvatar(
-                backgroundColor: kAccent.withValues(alpha: 0.12),
-                child: Text('${u['username']}'.characters.first.toUpperCase(), style: const TextStyle(color: kAccent)),
+                backgroundColor: Colors.white.withValues(alpha: 0.12),
+                child: Text('${u['username']}'.characters.first.toUpperCase(),
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
               Positioned(
                 bottom: 0,
@@ -181,9 +212,9 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
                   width: 11,
                   height: 11,
                   decoration: BoxDecoration(
-                    color: on ? Colors.green : Colors.grey,
+                    color: on ? const Color(0xFF22C55E) : Colors.grey,
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 2),
+                    border: Border.all(color: bg, width: 2),
                   ),
                 ),
               ),
@@ -191,13 +222,15 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('${u['username']}', style: const TextStyle(fontWeight: FontWeight.bold), textDirection: TextDirection.ltr),
+                Text('${u['username']}',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
+                    textDirection: TextDirection.ltr),
                 if ((u['name'] ?? '').toString().isNotEmpty)
-                  Text('${u['name']}', style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
+                  Text('${u['name']}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
               ]),
             ),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Pill('${u['profile_name']}', kAccent),
+              Pill('${u['profile_name']}', Colors.white),
               if (disabled) ...[const SizedBox(height: 4), const Pill('معطّل', Colors.red)],
             ]),
           ]),
@@ -233,17 +266,17 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Row(children: [
-        Icon(Icons.account_balance_wallet_outlined, size: 16, color: Colors.grey.shade600),
+        Icon(Icons.account_balance_wallet_outlined, size: 16, color: Colors.white70),
         const SizedBox(width: 4),
         Text('الرصيد: ${bal == null ? '-' : money(bal)}',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: (bal ?? 0) < 0 ? Colors.red : null)),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: (bal ?? 0) < 0 ? const Color(0xFFFCA5A5) : Colors.white)),
         const Spacer(),
         if (debt > 0)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
+            decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.35), borderRadius: BorderRadius.circular(8)),
             child: Text('مديونية: ${money(debt)}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.red)),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFFFCA5A5))),
           ),
       ]),
     );
@@ -258,10 +291,10 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
         final days = ov?['remaining_days'] ?? localDays;
         final percent = num.tryParse('${ov?['percent'] ?? ''}');
         final rem = ov?['remaining_traffic'];
-        final color = percent == null ? kAccent : (percent < 15 ? Colors.red : (percent < 40 ? Colors.orange : kAccent));
+        final color = percent == null ? Colors.white : (percent < 15 ? const Color(0xFFFCA5A5) : (percent < 40 ? const Color(0xFFFCD34D) : Colors.white));
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
-            Icon(Icons.data_usage, size: 16, color: Colors.grey.shade600),
+            Icon(Icons.data_usage, size: 16, color: Colors.white70),
             const SizedBox(width: 4),
             Text(
               snap.connectionState != ConnectionState.done
@@ -269,16 +302,16 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
                   : rem == null
                       ? 'غير محدود'
                       : 'متبقي ${gb(rem)}${ov?['traffic_limit'] != null ? ' من ${gb(ov!['traffic_limit'])}' : ''}',
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
             ),
             const Spacer(),
-            Icon(Icons.event_available, size: 16, color: (days is num && days <= 3) ? Colors.red : Colors.grey.shade600),
+            Icon(Icons.event_available, size: 16, color: (days is num && days <= 3) ? const Color(0xFFFCA5A5) : Colors.white70),
             const SizedBox(width: 4),
             Text(days == null ? '-' : 'باقي $days يوم',
                 style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: (days is num && days <= 3) ? Colors.red : null)),
+                    color: (days is num && days <= 3) ? const Color(0xFFFCA5A5) : Colors.white)),
           ]),
           const SizedBox(height: 6),
           ClipRRect(
@@ -287,13 +320,13 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
               value: percent == null ? (snap.connectionState == ConnectionState.done ? 0 : null) : (percent / 100).clamp(0, 1).toDouble(),
               minHeight: 6,
               color: color,
-              backgroundColor: Colors.grey.shade200,
+              backgroundColor: Colors.white24,
             ),
           ),
           if (percent != null)
             Align(
               alignment: AlignmentDirectional.centerEnd,
-              child: Text('${percent.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+              child: Text('${percent.toStringAsFixed(0)}%', style: TextStyle(fontSize: 11, color: Colors.white70)),
             ),
           if (ov != null) _money(ov),
         ]);

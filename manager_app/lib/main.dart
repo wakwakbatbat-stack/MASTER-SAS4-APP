@@ -10,8 +10,18 @@ import 'pages/settings_page.dart';
 import 'pages/sms_page.dart';
 import 'pages/users_page.dart';
 
-const kPrimary = Color(0xFF1E1E2E);
-const kAccent = Color(0xFF00A383);
+const kPrimary = Color(0xFF171B24);
+const kAccent = Color(0xFF10B981);
+// الوضع الداكن
+const kBg = Color(0xFF0E1117);
+const kSurface = Color(0xFF171B24);
+const kSurface2 = Color(0xFF1F2430);
+const kMuted = Color(0xFF9CA3AF);
+// ألوان حالة المشترك
+const kStRed = Color(0xFF7F1D1D); // الأيام خلصت
+const kStYellow = Color(0xFF7A5A00); // الجيجات خلصت والأيام لسه
+const kStGreen = Color(0xFF14532D); // صالح ومتصل
+const kStGrey = Color(0xFF262B36); // صالح وغير متصل
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,12 +41,26 @@ class ManagerApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: kAccent, primary: kAccent),
-        scaffoldBackgroundColor: const Color(0xFFF3F5F7),
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: kAccent,
+          brightness: Brightness.dark,
+          primary: kAccent,
+          surface: kSurface,
+        ),
+        scaffoldBackgroundColor: kBg,
         appBarTheme: const AppBarTheme(backgroundColor: kPrimary, foregroundColor: Colors.white, centerTitle: true),
+        cardColor: kSurface,
+        dialogTheme: const DialogThemeData(backgroundColor: kSurface),
+        bottomSheetTheme: const BottomSheetThemeData(backgroundColor: kSurface),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: kPrimary,
+          indicatorColor: kAccent.withValues(alpha: 0.25),
+        ),
+        snackBarTheme: const SnackBarThemeData(contentTextStyle: TextStyle(color: Colors.white)),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white,
+          fillColor: kSurface2,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
@@ -135,22 +159,23 @@ class Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-        decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(20)),
         child: Text(text, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
       );
 }
 
 class CardBox extends StatelessWidget {
   final Widget child;
-  const CardBox({super.key, required this.child});
+  final Color? color;
+  const CardBox({super.key, required this.child, this.color});
   @override
   Widget build(BuildContext context) => Container(
         margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: color ?? kSurface,
           borderRadius: BorderRadius.circular(16),
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10)],
+          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
         ),
         child: child,
       );

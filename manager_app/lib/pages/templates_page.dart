@@ -64,7 +64,7 @@ class _TemplatesPageState extends State<TemplatesPage> {
             child: Text(
               'لو مفيش قالب، السيرفر بيحاول يقرا الرسالة تلقائي. '
               'الأدق إنك تضيف قالب لكل نوع رسالة بتوصلك (فودافون كاش، ورسالة البنك بتاعة إنستاباي).',
-              style: TextStyle(color: Colors.grey.shade700),
+              style: TextStyle(color: kMuted),
             ),
           ),
           ..._items.map((e) {
@@ -83,7 +83,7 @@ class _TemplatesPageState extends State<TemplatesPage> {
                   IconButton(onPressed: () => _delete(t), icon: const Icon(Icons.delete_outline)),
                 ]),
                 if ((t['sender'] ?? '').toString().isNotEmpty)
-                  Text('المرسل: ${t['sender']}', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+                  Text('المرسل: ${t['sender']}', style: TextStyle(color: kMuted, fontSize: 12)),
                 const SizedBox(height: 6),
                 Text('${t['template']}', style: const TextStyle(fontSize: 13)),
               ]),
@@ -250,7 +250,7 @@ class _TemplateEditorState extends State<TemplateEditor> {
         const SizedBox(height: 14),
         FilledButton(onPressed: _ok ? _save : null, child: const Text('حفظ القالب')),
         const SizedBox(height: 6),
-        Text('الحفظ بيتفعل بعد ما التجربة تنجح', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+        Text('الحفظ بيتفعل بعد ما التجربة تنجح', textAlign: TextAlign.center, style: TextStyle(color: kMuted, fontSize: 12)),
       ]),
     );
   }
