@@ -42,6 +42,9 @@ if "NotifListener" not in s:
 watcher = """
         <receiver android:name=".Watcher" android:exported="false">
             <intent-filter>
+                <action android:name="com.master.manager.REPOST"/>
+            </intent-filter>
+            <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>

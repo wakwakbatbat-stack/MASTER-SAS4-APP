@@ -41,6 +41,7 @@ object Checker {
 class Watcher : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        if (intent.action == ACTION_REPOST) KeepAlive.start(app)   // إشعار اتمسح من الشريط — يرجع
         schedule(app)
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             KeepAlive.start(app)
@@ -53,6 +54,7 @@ class Watcher : BroadcastReceiver() {
 
     companion object {
         private const val EVERY_MS = 2 * 60 * 1000L
+        const val ACTION_REPOST = "com.master.manager.REPOST"
 
         fun schedule(context: Context) {
             try {
@@ -103,6 +105,7 @@ class KeepAlive : Service() {
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setDeleteIntent(Alerts.repostIntent(this, NOTIF_ID))
                 .setContentIntent(pi)
                 .build()
             val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
@@ -120,6 +123,17 @@ class KeepAlive : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(loop)
         super.onDestroy()
+        // لو اتقفلت وهي مفعّلة: المنبّه يرجّعها
+        if (enabled(applicationContext)) Watcher.schedule(applicationContext)
+    }
+
+    /** المدير شال البرنامج من قايمة البرامج المفتوحة: الخدمة تكمل */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (enabled(applicationContext)) {
+            Watcher.schedule(applicationContext)
+            start(applicationContext)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     companion object {

@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -65,6 +66,8 @@ object Alerts {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(!alert)
             .setAutoCancel(false)
+            .setOngoing(true)
+            .setDeleteIntent(repostIntent(context, NOTIF_ID))
             .setContentIntent(pi)
             .build()
         try { nm.notify(NOTIF_ID, n) } catch (e: SecurityException) { }
@@ -95,8 +98,8 @@ object Alerts {
             state.edit().putString(stateKey, "").apply()
             return
         }
-        if (key == state.getString(stateKey, "")) return   // نفس الحالة — اتنبّه قبل كده
-        state.edit().putString(stateKey, key).apply()
+        val changed = key != state.getString(stateKey, "")   // جديد = صفارة، غير كده الإشعار يفضل ظاهر بس
+        if (changed) state.edit().putString(stateKey, key).apply()
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             val ch = NotificationChannel(CHANNEL, "طلبات مستنية موافقة", NotificationManager.IMPORTANCE_HIGH)
             ch.setShowBadge(true)
@@ -112,12 +115,21 @@ object Alerts {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setNumber(count)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
+            .setOnlyAlertOnce(!changed)
+            .setAutoCancel(false)
+            .setOngoing(true)
+            .setDeleteIntent(repostIntent(context, id))
             .setContentIntent(pi)
             .build()
         try { nm.notify(id, n) } catch (e: SecurityException) { }
-        beep()
+        if (changed) beep()
     }
+
+    /** لو المدير مسح الإشعار من الشريط: يرجع تاني على طول (بيتشال من جوه البرنامج بس) */
+    fun repostIntent(context: Context, code: Int): PendingIntent =
+        PendingIntent.getBroadcast(context, 900 + code,
+            Intent(context, Watcher::class.java).setAction(Watcher.ACTION_REPOST),
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
 
     /** صفارة لمدة ثانيتين */
     private fun beep() {
