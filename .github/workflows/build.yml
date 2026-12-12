@@ -60,13 +60,18 @@ jobs:
       - name: Sign with fixed key
         if: env.KEYSTORE_B64 != ''
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > /tmp/release.jks
+          # بنشيل أي مسافات أو حروف خفية (زي علامات الاتجاه العربي) اتلصقت مع الـ Secret
+          export KS_PASS="$(printf '%s' "$KEYSTORE_PASS" | LC_ALL=C tr -cd 'A-Za-z0-9')"
+          printf '%s' "$KEYSTORE_B64" | LC_ALL=C tr -cd 'A-Za-z0-9+/=' | base64 -d > /tmp/release.jks
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           OUT=build/app/outputs/flutter-apk
-          "$BT/apksigner" sign --ks /tmp/release.jks --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS \
-            --ks-key-alias master --out $OUT/app-signed.apk $OUT/app-release.apk
-          mv $OUT/app-signed.apk $OUT/app-release.apk
-          "$BT/apksigner" verify --print-certs $OUT/app-release.apk | head -3
+          if "$BT/apksigner" sign --ks /tmp/release.jks --ks-pass env:KS_PASS --key-pass env:KS_PASS \
+               --ks-key-alias master --out $OUT/app-signed.apk $OUT/app-release.apk; then
+            mv $OUT/app-signed.apk $OUT/app-release.apk
+            "$BT/apksigner" verify --print-certs $OUT/app-release.apk | head -3
+          else
+            echo "::warning::التوقيع فشل — راجع KEYSTORE_PASS و KEYSTORE_B64. الـ APK اتعمل بالتوقيع العادي."
+          fi
           rm -f /tmp/release.jks
 
       - uses: actions/upload-artifact@v4
