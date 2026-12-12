@@ -635,6 +635,21 @@ def _learn_from(sms_id, incoming=True):
       (n["shape"], n["method"], n["amount_index"], 1 if incoming else 0, now()), commit=True)
 
 
+@app.post("/api/manager/notifications/{nid}/undo-not-transfer", dependencies=[Depends(manager_auth)])
+def notification_undo_not_transfer(nid: int):
+    """رجوع في «مش تحويل»: الإشعار يرجع للمطابقة والتحليل ينسى إن الشكل ده مش تحويل"""
+    n = q("SELECT * FROM sms WHERE id=? AND source='notification'", (nid,), one=True)
+    if not n:
+        raise HTTPException(404, "الإشعار مش موجود")
+    if n.get("shape"):
+        q("DELETE FROM notif_shapes WHERE shape=? AND incoming=0", (n["shape"],), commit=True)
+    q("UPDATE sms SET status=?, note=? WHERE id=?",
+      ("unmatched" if (n.get("confidence") or 0) >= AUTO_CONFIDENCE else "uncertain", "رجوع من «مش تحويل»", nid), commit=True)
+    try_match()
+    row = q("SELECT * FROM sms WHERE id=?", (nid,), one=True)
+    return {"ok": True, "status": row["status"], "request_id": row["request_id"]}
+
+
 @app.post("/api/manager/notifications/{nid}/not-transfer", dependencies=[Depends(manager_auth)])
 def notification_not_transfer(nid: int):
     """المدير بيعلّم إن الإشعار ده مش تحويل وارد — والتحليل بيتعلم الشكل ده."""
@@ -726,13 +741,15 @@ def pending_count():
     last = rows[0] if rows else None
     out = {"count": len(rows), "last_id": last["id"] if last else 0,
            "last": f"{last['username']} — {last['amount']:g} {CURRENCY} ({METHOD_NAMES.get(last['method'], last['method'])})" if last else ""}
-    try:   # تذاكر الدعم المفتوحة (إشعار منفصل)
-        open_t = [t for t in _tickets_table() if str(t.get("closed")) != "1"]
-        lt = max(open_t, key=lambda t: int(t.get("id") or 0)) if open_t else None
-        out.update(tickets=len(open_t), ticket_last_id=int(lt["id"]) if lt else 0,
-                   ticket_last=f"{_ticket_user(lt)} — {lt.get('subject') or ''}" if lt else "")
+    try:   # تذاكر الدعم: جديدة أو فيها رد جديد من المشترك (حتى لو قديمة)
+        out.update(_tickets_unread())
     except Exception as e:  # noqa
         log.warning("tickets count: %s", e)
+    # إشعارات تحويل البرنامج شاكك فيها (أو تحويل وصل ومفيش طلب مطابق)
+    sus = q("SELECT id, amount, sender FROM sms WHERE source='notification' AND status IN ('uncertain','unmatched') "
+            "AND created_at > ? ORDER BY id DESC", (now() - 24 * 3600,))
+    out.update(suspect=len(sus), suspect_last_id=sus[0]["id"] if sus else 0,
+               suspect_last=f"{sus[0]['amount'] or 0:g} {CURRENCY} — {sus[0]['sender'] or ''}" if sus else "")
     return out
 
 
@@ -1892,7 +1909,79 @@ def tickets_list(refresh: bool = False):
         "closed": str(t.get("closed")) == "1", "solved": str(t.get("solved")) == "1",
         "created_at": t.get("created_at"), "updated_at": t.get("updated_at"),
     } for t in rows]
+    seen = {r["tid"]: r["sig"] for r in q("SELECT tid, sig FROM ticket_seen")}
+    for d in data:
+        if not d["closed"]:
+            try:
+                d["unread"] = seen.get(int(d["id"])) != _ticket_sig(int(d["id"]))
+            except Exception:  # noqa
+                d["unread"] = False
     return {"data": data, "open": sum(1 for d in data if not d["closed"])}
+
+
+_db.execute("CREATE TABLE IF NOT EXISTS ticket_seen(tid INTEGER PRIMARY KEY, sig TEXT, seen_at INTEGER)")
+_db.commit()
+
+
+def _ticket_msgs(d, depth=0):
+    """رسايل التذكرة من رد SAS — أول قايمة فيها message"""
+    if depth > 3 or d is None:
+        return []
+    if isinstance(d, list):
+        if any(isinstance(x, dict) and ("message" in x or "body" in x) for x in d):
+            return [x for x in d if isinstance(x, dict)]
+        return []
+    if isinstance(d, dict):
+        for k in ("messages", "replies", "thread", "posts", "data"):
+            r = _ticket_msgs(d.get(k), depth + 1)
+            if r:
+                return r
+        for v in d.values():
+            if isinstance(v, (list, dict)):
+                r = _ticket_msgs(v, depth + 1)
+                if r:
+                    return r
+    return []
+
+
+def _ticket_sig(tid):
+    """بصمة المحادثة: عدد الرسايل + وقت آخر رسالة — بتتغير مع أي رد جديد"""
+    def fn():
+        status, j = sas_admin.request("GET", f"ticket/{tid}")
+        msgs = _ticket_msgs(_data(j))
+        last = msgs[-1] if msgs else {}
+        return f"{len(msgs)}|{last.get('created_at') or last.get('id') or ''}"
+    return cached(f"tsig:{tid}", 50, fn)
+
+
+def _mark_ticket_seen(tid):
+    _cache.pop(f"tsig:{tid}", None)
+    try:
+        sig = _ticket_sig(tid)
+    except Exception:  # noqa
+        return
+    q("INSERT OR REPLACE INTO ticket_seen(tid, sig, seen_at) VALUES(?,?,?)", (tid, sig, now()), commit=True)
+
+
+def _tickets_unread():
+    open_t = [t for t in _tickets_table() if str(t.get("closed")) != "1"]
+    seen = {r["tid"]: r["sig"] for r in q("SELECT tid, sig FROM ticket_seen")}
+    unread, sigs, last = [], [], None
+    for t in open_t:
+        tid = int(t.get("id") or 0)
+        try:
+            sig = _ticket_sig(tid)
+        except Exception:  # noqa
+            continue
+        if seen.get(tid) != sig:
+            unread.append(t)
+            sigs.append(f"{tid}:{sig}")
+    if unread:
+        last = max(unread, key=lambda t: int(t.get("id") or 0))
+    return {"tickets": len(unread), "tickets_open": len(open_t),
+            "ticket_sig": hashlib.sha1(",".join(sorted(sigs)).encode()).hexdigest()[:16] if sigs else "",
+            "ticket_last_id": int(last["id"]) if last else 0,
+            "ticket_last": f"{_ticket_user(last)} — {last.get('subject') or ''}" if last else ""}
 
 
 @app.get("/api/manager/tickets/{tid}", dependencies=[Depends(manager_auth)])
@@ -1900,6 +1989,7 @@ def ticket_get(tid: int):
     status, j = sas_or_502(sas_admin.request, "GET", f"ticket/{tid}")
     if status >= 400:
         raise HTTPException(502, f"SAS رد بخطأ ({status})")
+    _mark_ticket_seen(tid)   # المدير فتح المحادثة = اتقرت
     return {"data": _data(j)}
 
 
@@ -1913,6 +2003,7 @@ def ticket_reply(tid: int, m: TicketMsgIn):
         raise HTTPException(400, "اكتب الرد")
     sas_or_502(sas_admin.call, "POST", "ticket", {"thread_id": tid, "message": m.message.strip()}, "الرد")
     _cache.pop("tickets", None)
+    _mark_ticket_seen(tid)   # ردّك مش رسالة جديدة محتاجة تنبيه
     return {"ok": True}
 
 
@@ -2215,3 +2306,40 @@ def my_journal(count: int = 20, user=Depends(client_user)):
                     "label": journal_label(r.get("operation"), inbound), "description": r.get("description"),
                     "balance": _num(r.get("balance"))})
     return {"data": out}
+
+
+
+DELETABLE = ("pending", "awaiting_proof", "expired", "cancelled", "rejected")
+
+
+def _delete_request(r):
+    if r.get("proof_path"):
+        try:
+            os.remove(r["proof_path"])
+        except OSError:
+            pass
+    q("UPDATE sms SET request_id=NULL WHERE request_id=?", (r["id"],), commit=True)
+    q("DELETE FROM requests WHERE id=?", (r["id"],), commit=True)
+
+
+@app.delete("/api/manager/requests/{rid}", dependencies=[Depends(manager_auth)])
+def request_delete(rid: int):
+    """مسح طلب مش مكتمل (اتعمل ومتحوّلش، أو مترفعتش صورة، أو انتهى/اتلغى/اترفض) — الطلبات اللي تمت مبتتمسحش"""
+    r = q("SELECT * FROM requests WHERE id=?", (rid,), one=True)
+    if not r:
+        raise HTTPException(404, "الطلب مش موجود")
+    if r["status"] not in DELETABLE:
+        raise HTTPException(400, "الطلب ده مينفعش يتمسح (" + STATUS_NAMES.get(r["status"], r["status"]) + ")")
+    _delete_request(r)
+    return {"ok": True}
+
+
+@app.post("/api/manager/requests/purge", dependencies=[Depends(manager_auth)])
+def requests_purge():
+    """مسح كل الطلبات اللي انتهت مدتها أو اتلغت أو اترفضت أو مستنية صورة ومترفعتش بعد ما وقتها خلص"""
+    expire_old()
+    rows = q("SELECT * FROM requests WHERE status IN ('expired','cancelled','rejected') "
+             "OR (status='awaiting_proof' AND proof_path IS NULL AND created_at < ?)", (now() - PROOF_HOURS * 3600,))
+    for r in rows:
+        _delete_request(r)
+    return {"ok": True, "deleted": len(rows)}

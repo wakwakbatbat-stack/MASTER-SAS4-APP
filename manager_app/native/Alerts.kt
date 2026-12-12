@@ -20,12 +20,15 @@ object Alerts {
     private const val CHANNEL = "reviews"
     private const val NOTIF_ID = 4401
     private const val TICKET_ID = 4402
+    private const val SUSPECT_ID = 4404
 
+    @Synchronized
     fun check(context: Context) {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val body = Forwarder.get(context, prefs, "/api/manager/pending-count") ?: return
         val j = try { JSONObject(body) } catch (e: Exception) { return }
         checkTickets(context, j)
+        checkSuspect(context, j)
         val count = j.optInt("count", 0)
         val lastId = j.optLong("last_id", 0)
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
@@ -67,41 +70,52 @@ object Alerts {
         try { nm.notify(NOTIF_ID, n) } catch (e: SecurityException) { }
     }
 
-    /** تذاكر الدعم المفتوحة: إشعار منفصل + صفارة لما تيجي تذكرة جديدة */
+    /** تذاكر الدعم: تذكرة جديدة أو رد جديد من المشترك (حتى على تذكرة قديمة) — إشعار + صفارة */
     private fun checkTickets(context: Context, j: JSONObject) {
         if (!j.has("tickets")) return
-        val count = j.optInt("tickets", 0)
-        val lastId = j.optLong("ticket_last_id", 0)
+        side(context, j.optInt("tickets", 0), j.optString("ticket_sig", ""), "ticket_sig", TICKET_ID,
+            { n -> if (n == 1) "رسالة دعم جديدة" else "$n تذاكر دعم فيها رسايل جديدة" },
+            j.optString("ticket_last", "افتح «تذاكر الدعم»"))
+    }
+
+    /** إشعار تحويل البرنامج شاكك فيه أو مفيش طلب مطابق له */
+    private fun checkSuspect(context: Context, j: JSONObject) {
+        if (!j.has("suspect")) return
+        side(context, j.optInt("suspect", 0), j.optLong("suspect_last_id", 0).toString(), "suspect_last", SUSPECT_ID,
+            { n -> if (n == 1) "تحويل محتاج مراجعتك" else "$n تحويلات محتاجة مراجعتك" },
+            "آخر واحد: " + j.optString("suspect_last", "") + " — افتح «الإشعارات»")
+    }
+
+    private fun side(context: Context, count: Int, key: String, stateKey: String, id: Int,
+                     title: (Int) -> String, text: String) {
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
-        val seen = state.getLong("ticket_last_id", -1)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (seen < 0) {   // أول مرة: مانطلعش إشعار بالتذاكر القديمة
-            state.edit().putLong("ticket_last_id", lastId).apply()
+        if (count <= 0 || key.isEmpty() || key == "0") {
+            nm.cancel(id)
+            state.edit().putString(stateKey, "").apply()
             return
         }
-        if (count <= 0) {
-            nm.cancel(TICKET_ID)
-            return
-        }
-        if (lastId <= seen) return
-        state.edit().putLong("ticket_last_id", lastId).apply()
+        if (key == state.getString(stateKey, "")) return   // نفس الحالة — اتنبّه قبل كده
+        state.edit().putString(stateKey, key).apply()
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             val ch = NotificationChannel(CHANNEL, "طلبات مستنية موافقة", NotificationManager.IMPORTANCE_HIGH)
             ch.setShowBadge(true)
             nm.createNotificationChannel(ch)
         }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        val pi = PendingIntent.getActivity(context, 1, launch,
+        val pi = PendingIntent.getActivity(context, id, launch,
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(context.applicationInfo.icon)
-            .setContentTitle("تذكرة دعم جديدة")
-            .setContentText(j.optString("ticket_last", "افتح «تذاكر الدعم»"))
+            .setContentTitle(title(count))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setNumber(count)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        try { nm.notify(TICKET_ID, n) } catch (e: SecurityException) { }
+        try { nm.notify(id, n) } catch (e: SecurityException) { }
         beep()
     }
 

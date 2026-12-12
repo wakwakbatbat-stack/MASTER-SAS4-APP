@@ -95,7 +95,14 @@ class _TicketsPageState extends State<TicketsPage> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${t['subject'] ?? 'تذكرة'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              Row(children: [
+                if (t['unread'] == true) ...[
+                  Container(width: 9, height: 9, decoration: const BoxDecoration(color: Colors.redAccent, shape: BoxShape.circle)),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(child: Text('${t['subject'] ?? 'تذكرة'}', style: const TextStyle(fontWeight: FontWeight.bold))),
+              ]),
+              if (t['unread'] == true) const Text('رسالة جديدة', style: TextStyle(color: Colors.redAccent, fontSize: 11)),
               Text('${t['username']}', textDirection: TextDirection.ltr, style: const TextStyle(color: kMuted, fontSize: 12)),
               Text('${t['created_at'] ?? ''}', textDirection: TextDirection.ltr, style: const TextStyle(color: kMuted, fontSize: 11)),
             ]),

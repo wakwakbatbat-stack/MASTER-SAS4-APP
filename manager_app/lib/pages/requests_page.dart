@@ -135,11 +135,69 @@ class _RequestsPageState extends State<RequestsPage> {
             _stat('الكل', '${_items.length}', kPrimary),
           ]),
         ),
+        if (_items.any((r) => ['expired', 'cancelled', 'rejected', 'awaiting_proof'].contains(r['status'])))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: OutlinedButton.icon(
+              onPressed: _purge,
+              icon: const Icon(Icons.delete_sweep_outlined),
+              label: const Text('مسح الطلبات المنتهية والملغية'),
+            ),
+          ),
         if (_items.isEmpty)
           const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('مفيش طلبات لسه'))),
         ..._items.map((e) => _card(e as Map)),
       ]),
     );
+  }
+
+  static const _deletable = ['pending', 'awaiting_proof', 'expired', 'cancelled', 'rejected'];
+
+  Future<void> _delete(Map r) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('مسح الطلب'),
+        content: Text('هيتمسح طلب ${r['username']} بمبلغ ${money(r['amount'])} نهائيًا. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red), onPressed: () => Navigator.pop(c, true), child: const Text('مسح')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await Api.req('DELETE', '/api/manager/requests/${r['id']}');
+      if (mounted) snack(context, 'تم مسح الطلب');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
+  Future<void> _purge() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('مسح الطلبات المنتهية'),
+        content: const Text('هيتمسح كل طلب انتهت مدته أو اتلغى أو اترفض، والطلبات اللي مترفعلهاش صورة بعد ما وقتها خلص. '
+            'الطلبات اللي تمت أو اللي قيد المراجعة مش هتتمسح.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red), onPressed: () => Navigator.pop(c, true), child: const Text('امسح')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final r = await Api.req('POST', '/api/manager/requests/purge') as Map;
+      if (mounted) snack(context, 'اتمسح ${r['deleted'] ?? 0} طلب');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
   }
 
   Widget _stat(String label, String v, Color c) => Column(children: [
@@ -162,6 +220,13 @@ class _RequestsPageState extends State<RequestsPage> {
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
           ),
           Pill(r['status_name']?.toString() ?? s, _color(s)),
+          if (_deletable.contains(s))
+            IconButton(
+              onPressed: () => _delete(r),
+              icon: const Icon(Icons.delete_outline, size: 20),
+              tooltip: 'مسح الطلب',
+              visualDensity: VisualDensity.compact,
+            ),
         ]),
         const SizedBox(height: 6),
         if (customer.isNotEmpty)

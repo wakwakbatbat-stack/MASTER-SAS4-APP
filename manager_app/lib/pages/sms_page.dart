@@ -100,6 +100,18 @@ class _SmsPageState extends State<SmsPage> {
     _load();
   }
 
+  Future<void> _undoNotTransfer(Map s) async {
+    try {
+      final r = await Api.req('POST', '/api/manager/notifications/${s['id']}/undo-not-transfer') as Map;
+      if (mounted) {
+        snack(context, r['request_id'] != null ? 'رجع واتطابق مع طلب #${r['request_id']}' : 'رجع للمراجعة — هيتطابق لو فيه طلب بنفس المبلغ');
+      }
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+    _load();
+  }
+
   Future<void> _notTransfer(Map s) async {
     try {
       await Api.req('POST', '/api/manager/notifications/${s['id']}/not-transfer');
@@ -183,6 +195,12 @@ class _SmsPageState extends State<SmsPage> {
                   ),
                   if (s['source'] == 'notification' && ['unmatched', 'uncertain', 'review'].contains(s['status']))
                     TextButton(onPressed: () => _notTransfer(s), child: const Text('مش تحويل')),
+                  if (s['source'] == 'notification' && s['status'] == 'ignored' && '${s['note'] ?? ''}'.contains('مش تحويل'))
+                    TextButton.icon(
+                      onPressed: () => _undoNotTransfer(s),
+                      icon: const Icon(Icons.undo, size: 16),
+                      label: const Text('رجوع'),
+                    ),
                 ]),
               ]),
             );
