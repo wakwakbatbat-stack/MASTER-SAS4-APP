@@ -978,6 +978,14 @@ def user_raw(uid: int):
             out[path] = {"status": status, "body": _mask(j)}
         except SasError as e:
             out[path] = {"error": str(e)}
+    try:
+        u = _data(out.get(f"user/{uid}", {}).get("body"))
+        pid = _first(u, "profile_id", "profile_details.id")
+        if pid is not None:
+            status, j = sas_admin.request("GET", f"profile/{pid}")
+            out[f"profile/{pid}"] = {"status": status, "body": _mask(j)}
+    except SasError as e:
+        out["profile"] = {"error": str(e)}
     return out
 
 

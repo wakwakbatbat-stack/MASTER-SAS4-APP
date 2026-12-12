@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""تشخيص سريع: بيقرا ملفات لوحة SAS4 نفسها ويطلع الحقول اللي اللوحة بتبعتها لكل عملية،
+وكمان الرد الخام من SAS لمشترك واحد. الناتج: /tmp/sas_diag.txt
+
+الاستخدام:  python3 /opt/master-src/server/diag_sas.py [user_id]
+"""
+import glob
+import json
+import os
+import re
+import sys
+import urllib.request
+
+OUT = "/tmp/sas_diag.txt"
+KEYS = ["addTraffic", "user/activate", "activate(", "user/extend", "extend(", "user/withdraw", "user/deposit",
+        "changeProfile", "payDebt", "extensionData", "allowedExtensions", "activationData", "user/overview",
+        "traffic_type", "user_balance"]
+lines = []
+
+
+def out(s=""):
+    lines.append(str(s))
+
+
+files = [f for f in glob.glob("/opt/sas4/site/admin/**/*.js", recursive=True)
+         if os.path.getsize(f) < 30_000_000]
+print("بيقرا ملفات لوحة SAS...", flush=True)
+out("===== files =====")
+for f in files:
+    out(f"{f}  {os.path.getsize(f)}")
+
+for f in files:
+    try:
+        src = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    if "addTraffic" not in src and "user/activate" not in src:
+        continue
+    out(f"\n######## {f}")
+    for key in KEYS:
+        idx = [m.start() for m in re.finditer(re.escape(key), src)][:6]
+        if not idx:
+            continue
+        out(f"\n===== {key}  ({len(idx)}) =====")
+        print(f"  {key}: {len(idx)}", flush=True)
+        for i in idx:
+            out("…" + src[max(0, i - 1200): i + 1200].replace("\n", " ") + "…")
+            out("-----")
+
+# الرد الخام من SAS عن طريق سيرفر الشحن (كلمات السر بتتشال)
+out("\n===== raw SAS responses =====")
+key = ""
+try:
+    for ln in open("/opt/master-topup/.env", encoding="utf-8"):
+        if ln.startswith("MANAGER_KEY="):
+            key = ln.split("=", 1)[1].strip().strip("'\"")
+except OSError:
+    pass
+
+
+def get(path):
+    req = urllib.request.Request("http://127.0.0.1:8090" + path, headers={"X-Manager-Key": key})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+
+
+try:
+    uid = sys.argv[1] if len(sys.argv) > 1 else None
+    if not uid:
+        users = get("/api/manager/users")["data"]
+        uid = next((u["id"] for u in users if u.get("profile_id")), users[0]["id"] if users else None)
+    out(f"user id: {uid}")
+    out(json.dumps(get(f"/api/manager/users/{uid}/raw"), ensure_ascii=False, indent=1))
+    profiles = get("/api/manager/profiles")["data"][:3]
+    out("\n===== profiles (first 3) =====")
+    out(json.dumps(profiles, ensure_ascii=False, indent=1))
+except Exception as e:
+    out(f"raw error: {e}")
+
+open(OUT, "w", encoding="utf-8").write("\n".join(lines))
+print(f"\nتم — الملف: {OUT}  ({os.path.getsize(OUT)} بايت)")
