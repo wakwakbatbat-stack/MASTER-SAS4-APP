@@ -104,7 +104,7 @@ jobs:
           json.dump(m, open(p, "w"), ensure_ascii=False, indent=2)
           PY
           flutter pub get
-          dart run flutter_launcher_icons
+          dart run flutter_launcher_icons -f flutter_launcher_icons-web.yaml
           flutter build web --release --base-href /portal/
       - name: Commit build to server/portal
         run: |
