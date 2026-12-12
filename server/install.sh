@@ -24,7 +24,7 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'; 
   apt-get install -y -qq software-properties-common >/dev/null || true
   add-apt-repository -y universe >/dev/null 2>&1 || true
   apt-get update -y -qq
-  apt-get install -y -qq python3.8 python3.8-venv python3.8-dev >/dev/null
+  apt-get install -y python3.8 python3.8-venv python3.8-dev
   PY=python3.8
 else
   apt-get install -y -qq python3-venv >/dev/null
@@ -67,10 +67,19 @@ else
 fi
 
 echo "==> تجهيز بيئة Python (أول مرة بتاخد دقيقة أو اتنين)..."
-if [ -d "$DIR/venv" ] && ! "$DIR/venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
-  rm -rf "$DIR/venv"   # venv قديم بإصدار مش مناسب
+if [ -d "$DIR/venv" ] && { [ ! -x "$DIR/venv/bin/pip" ] || ! "$DIR/venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; }; then
+  rm -rf "$DIR/venv"   # venv ناقص أو بإصدار مش مناسب
 fi
-[ -d "$DIR/venv" ] || $PY -m venv "$DIR/venv"
+if [ ! -d "$DIR/venv" ]; then
+  if ! $PY -m venv "$DIR/venv"; then
+    # ensurepip مش موجود (بيحصل على Ubuntu 18.04): نعمل venv من غير pip ونسطّبه
+    rm -rf "$DIR/venv"
+    $PY -m venv --without-pip "$DIR/venv"
+    PYV=$($PY -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+    curl -fsSL "https://bootstrap.pypa.io/pip/$PYV/get-pip.py" -o /tmp/get-pip.py || curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+    "$DIR/venv/bin/python" /tmp/get-pip.py -q
+  fi
+fi
 "$DIR/venv/bin/pip" install -q --upgrade pip
 "$DIR/venv/bin/pip" install -q -r "$DIR/requirements.txt"
 
