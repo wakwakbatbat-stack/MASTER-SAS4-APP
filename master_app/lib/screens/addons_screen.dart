@@ -22,6 +22,7 @@ class _AddonsScreenState extends State<AddonsScreen> {
   bool _loading = true;
   String? _error;
   final List<String> _debug = [];
+  dynamic _profileId;
   dynamic _buying;
 
   @override
@@ -36,21 +37,36 @@ class _AddonsScreenState extends State<AddonsScreen> {
     _error = null;
     _debug.clear();
     List<Map> rows = const [];
-    // user/extend بيرد 405 على GET، يعني القايمة بتتطلب بـ POST (زي البرنامج القديم)
-    final attempts = <(String, String)>[('POST', Endpoints.extend), ('GET', 'user/extend/list'), ('POST', 'user/extensions')];
-    for (final (method, ep) in attempts) {
+    // زي البرنامج القديم: GET extensions/{رقم الباقة الأساسية}
+    dynamic profileId, userId;
+    try {
+      final svc = asMap(await SasApi.instance.get(Endpoints.service));
+      profileId = pick(svc, ['profile_id', 'profile.id']);
+    } catch (_) {}
+    try {
+      final me = asMap(await SasApi.instance.get(Endpoints.me));
+      profileId ??= pick(me, ['profile_id', 'profile.id']);
+      userId = pick(me, ['id', 'user_id']);
+    } catch (_) {}
+    _profileId = profileId;
+    final paths = <String>[
+      if (profileId != null) 'extensions/$profileId',
+      if (userId != null) 'extensions/$userId',
+      'extensions/0',
+    ];
+    for (final ep in paths) {
       try {
-        final res = method == 'POST' ? await SasApi.instance.post(ep, {}) : await SasApi.instance.get(ep);
+        final res = await SasApi.instance.get(ep);
         final txt = res.toString();
-        _debug.add('$method $ep → ${txt.length > 600 ? '${txt.substring(0, 600)}…' : txt}');
-        rows = findItemList(res);
+        _debug.add('GET $ep → ${txt.length > 600 ? '${txt.substring(0, 600)}…' : txt}');
+        rows = res is List ? res.whereType<Map>().toList() : findItemList(res);
         if (rows.isNotEmpty) break;
       } on SasException catch (e) {
         if (e.unauthorized) {
           goToLogin();
           return;
         }
-        _debug.add('$method $ep → ${e.code ?? ''} ${e.message}');
+        _debug.add('GET $ep → ${e.code ?? ''} ${e.message}');
       }
     }
     _items = rows.map((a) => <String, dynamic>{
@@ -80,18 +96,9 @@ class _AddonsScreenState extends State<AddonsScreen> {
     return null;
   }
 
-  Future<void> _extend(dynamic id) async {
-    final payload = {'extension_id': id, 'id': id};
-    try {
-      await SasApi.instance.post(Endpoints.extend, payload);
-    } on SasException catch (e) {
-      if (e.code == 404 || e.code == 405) {
-        await SasApi.instance.post('extend', payload);
-      } else {
-        rethrow;
-      }
-    }
-  }
+  /// تنفيذ التمديد — POST user/extend
+  Future<dynamic> _extend(dynamic id) =>
+      SasApi.instance.post(Endpoints.extend, {'extension_id': id, if (_profileId != null) 'profile_id': _profileId});
 
   Future<void> _buy(Map a) async {
     final ok = await confirm(
@@ -103,14 +110,16 @@ class _AddonsScreenState extends State<AddonsScreen> {
     if (!ok || !mounted) return;
     setState(() => _buying = a['id']);
     try {
-      await _extend(a['id']);
+      final res = await _extend(a['id']);
+      final inv = res is Map ? pick(res, ['invoice_number', 'data.invoice_number', 'invoice', 'data.invoice']) : null;
       if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
           icon: const Icon(Icons.check_circle, color: Color(0xFF34D399), size: 52),
           title: const Text('تمت الإضافة'),
-          content: Text('تم إضافة "${a['name']}" لاشتراكك.', textAlign: TextAlign.center),
+          content: Text('تم إضافة "${a['name']}" لاشتراكك.${inv != null ? '\nرقم الفاتورة: $inv' : ''}',
+              textAlign: TextAlign.center),
           actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('تمام'))],
         ),
       );

@@ -212,7 +212,9 @@ class _CompactListState extends State<CompactList> with AutomaticKeepAliveClient
 
   Widget _sessionRow(Map s) {
     final (date, time) = _dt(s['acctstarttime']);
-    final down = s['acctoutputoctets'];
+    final down = asNum(s['acctoutputoctets']);
+    final up = asNum(s['acctinputoctets']);
+    final total = (down == null && up == null) ? null : (down ?? 0) + (up ?? 0);
     final live = s['acctstoptime'] == null || '${s['acctstoptime']}'.isEmpty;
     final dur = _duration(s);
     return _row(
@@ -220,10 +222,13 @@ class _CompactListState extends State<CompactList> with AutomaticKeepAliveClient
       color: const Color(0xFF60A5FA),
       title: date,
       sub: [time, if (dur.isNotEmpty) '⏱ $dur'].join('  '),
-      trailing: down == null ? '' : '↓ ${fmtBytes(down)}',
+      trailing: total == null ? '' : fmtBytes(total),
       trailingColor: const Color(0xFF34D399),
       live: live,
-      onTap: () => showDetailsSheet(context, 'تفاصيل الجلسة', s),
+      onTap: () => showDetailsSheet(context, 'تفاصيل الجلسة', {
+        ...s,
+        if (total != null) 'الإجمالي (تنزيل + رفع)': fmtBytes(total),
+      }),
     );
   }
 

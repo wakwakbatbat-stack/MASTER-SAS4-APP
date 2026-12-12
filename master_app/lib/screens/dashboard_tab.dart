@@ -81,16 +81,17 @@ class _DashboardTabState extends State<DashboardTab> {
         'direction': 'desc',
         'search': '',
       });
-      bool isWithdraw(Map o) {
-        final dr = asNum(pick(o, ['dr', 'debit', 'withdraw'])), cr = asNum(pick(o, ['cr', 'credit', 'deposit']));
-        final amount = asNum(o['amount']);
-        final op = '${pick(o, ['operation', 'type', 'transaction_type']) ?? ''}'.toLowerCase();
-        if (dr != null && dr > 0) return true;
-        if (cr != null && cr > 0) return false;
-        if (op.contains('withdraw') || op.contains('سحب') || op.contains('debit')) return true;
-        return amount != null && amount < 0;
+      // المبلغ المخصوم = الرصيد قبل العملية − الرصيد بعدها (الحركات مترتبة من الأحدث للأقدم)
+      final rows = asList(res).whereType<Map>().toList();
+      final out = <Map>[];
+      for (var i = 0; i < rows.length && out.length < 5; i++) {
+        final after = asNum(pick(rows[i], ['balance', 'balance_after', 'new_balance']));
+        final before = i + 1 < rows.length ? asNum(pick(rows[i + 1], ['balance', 'balance_after', 'new_balance'])) : null;
+        if (after == null || before == null) continue;
+        final diff = before - after;
+        if (diff > 0.001) out.add({...rows[i], '_deducted': diff, '_after': after});
       }
-      _ops = asList(res).whereType<Map>().where(isWithdraw).take(5).toList();
+      _ops = out;
     } catch (_) {
       _ops = [];
     }
@@ -324,12 +325,15 @@ class _DashboardTabState extends State<DashboardTab> {
 
   Widget _opRow(Map o) {
     final desc = '${pick(o, ['description', 'comment', 'notes', 'operation', 'type']) ?? 'سحب'}';
-    final dr = asNum(pick(o, ['dr', 'debit', 'withdraw']));
-    final amount = asNum(pick(o, ['amount', 'value']));
-    final value = (dr != null && dr > 0) ? dr : (amount?.abs() ?? 0);
-    final after = pick(o, ['balance', 'balance_after', 'new_balance', 'current_balance']);
+    final value = asNum(o['_deducted']) ?? 0;
+    final after = o['_after'];
+    final details = Map<String, dynamic>.from(o)
+      ..remove('_deducted')
+      ..remove('_after')
+      ..['المبلغ المخصوم'] = value.toStringAsFixed(2)
+      ..['الرصيد بعد العملية'] = '$after';
     return GestureDetector(
-      onTap: () => showDetailsSheet(context, 'تفاصيل العملية', o),
+      onTap: () => showDetailsSheet(context, 'تفاصيل العملية', details),
       child: Container(
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
