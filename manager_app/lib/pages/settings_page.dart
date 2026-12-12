@@ -4,7 +4,6 @@ import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
 import 'updates_page.dart';
-import 'templates_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -160,16 +159,41 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         ),
       ),
       CardBox(
-        child: ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.text_snippet_outlined, color: kAccent),
-          title: const Text('قوالب رسائل التحويل'),
-          subtitle: const Text('علّم التطبيق شكل رسائل فودافون كاش والبنك'),
-          trailing: const Icon(Icons.chevron_left),
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => Scaffold(appBar: AppBar(title: const Text('قوالب الرسائل')), body: const TemplatesPage()),
-          )),
-        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('ألوان كروت المشتركين', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text('قوة التظليل: ${(statusOpacity.value * 100).round()}%', style: TextStyle(color: kMuted, fontSize: 12)),
+          Slider(
+            value: statusOpacity.value,
+            min: 0.15,
+            max: 0.9,
+            divisions: 15,
+            label: '${(statusOpacity.value * 100).round()}%',
+            onChanged: (v) => setState(() => statusOpacity.value = v),
+            onChangeEnd: (v) async => (await Settings.prefs()).setDouble('status_opacity', v),
+          ),
+          Row(children: [
+            for (final c in const [kStGreen, kStGrey, kStYellow, kStRed])
+              Expanded(
+                child: Container(
+                  height: 34,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(
+                    color: stBg(c),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: stBorder(c)),
+                  ),
+                ),
+              ),
+          ]),
+          const SizedBox(height: 4),
+          const Row(children: [
+            Expanded(child: Text('متصل', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: kMuted))),
+            Expanded(child: Text('غير متصل', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: kMuted))),
+            Expanded(child: Text('خلص جيجا', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: kMuted))),
+            Expanded(child: Text('منتهي', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: kMuted))),
+          ]),
+        ]),
       ),
       CardBox(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

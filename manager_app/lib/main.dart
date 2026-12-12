@@ -18,16 +18,25 @@ const kSurface = Color(0xFF171B24);
 const kSurface2 = Color(0xFF1F2430);
 const kMuted = Color(0xFF9CA3AF);
 // ألوان حالة المشترك
-// ألوان شفافة فوق الخلفية الداكنة + إطار بنفس اللون
-const kStRed = Color(0x47EF4444); // الأيام خلصت
-const kStYellow = Color(0x47EAB308); // الجيجات خلصت والأيام لسه
-const kStGreen = Color(0x3D22C55E); // صالح ومتصل
-const kStGrey = Color(0x1FFFFFFF); // صالح وغير متصل
+// ألوان حالة المشترك (درجة الشفافية بتتظبط من الإعدادات)
+const kStRed = Color(0xFFEF4444); // الأيام خلصت
+const kStYellow = Color(0xFFEAB308); // الجيجات خلصت والأيام لسه
+const kStGreen = Color(0xFF22C55E); // صالح ومتصل
+const kStGrey = Color(0xFF9CA3AF); // صالح وغير متصل
+
+/// قوة تظليل كروت المشتركين (0.15 – 0.9)
+final statusOpacity = ValueNotifier<double>(0.45);
+
+Color stBg(Color base) =>
+    base == kStGrey ? Colors.white.withValues(alpha: statusOpacity.value * 0.4) : base.withValues(alpha: statusOpacity.value);
+Color stBorder(Color base) =>
+    base == kStGrey ? Colors.white.withValues(alpha: 0.18) : base.withValues(alpha: (statusOpacity.value * 1.8).clamp(0.4, 1.0));
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     await Settings.ensureDefaults();
+    statusOpacity.value = (await Settings.prefs()).getDouble('status_opacity') ?? 0.45;
   } catch (_) {}
   runApp(const ManagerApp());
 }
@@ -110,9 +119,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _flush() async {
     try {
+      Native.checkAlerts();
       final n = await Api.flushQueue();
       if (n > 0 && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم إرسال $n رسالة كانت متأجلة')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم إرسال $n إشعار كان متأجل')));
       }
     } catch (_) {}
   }

@@ -13,9 +13,23 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // أندرويد 13+: صلاحية الإشعارات (تنبيهات الإدارة + الرقم على الأيقونة)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9)
+        }
+        try { AlertsWorker.schedule(applicationContext) } catch (e: Exception) { }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "master/native").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "checkAlerts" -> {
+                        AlertsWorker.runNow(applicationContext)
+                        result.success(null)
+                    }
+                    "clearAlerts" -> {
+                        AlertsWorker.clear(applicationContext)
+                        result.success(null)
+                    }
                     "appInfo" -> {
                         val pi = packageManager.getPackageInfo(packageName, 0)
                         val code: Long = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {

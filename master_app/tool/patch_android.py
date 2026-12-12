@@ -13,12 +13,14 @@ if acts:
     m = re.search(r"^package\s+([\w.]+)", act.read_text(encoding="utf-8"), re.M)
     pkg = m.group(1)
     act.write_text(Path("native/MainActivity.kt").read_text(encoding="utf-8").replace("__PACKAGE__", pkg), encoding="utf-8")
+    (act.parent / "AlertsWorker.kt").write_text(
+        Path("native/AlertsWorker.kt").read_text(encoding="utf-8").replace("__PACKAGE__", pkg), encoding="utf-8")
     print("MainActivity ->", act, pkg)
 
 # 2) المانيفست
 mf = main / "AndroidManifest.xml"
 s = mf.read_text(encoding="utf-8")
-for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES"):
+for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS"):
     if f"android.permission.{p}" not in s:
         s = s.replace("<application", f'<uses-permission android:name="android.permission.{p}"/>\n    <application', 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -46,7 +48,7 @@ for g in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")
     if g.exists():
         t = g.read_text(encoding="utf-8")
         if "androidx.core:core" not in t:
-            t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n'
+            t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n    implementation("androidx.work:work-runtime:2.9.1")\n}\n'
             g.write_text(t, encoding="utf-8")
         print("gradle ->", g)
         break

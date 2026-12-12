@@ -14,11 +14,12 @@ for m in mains:
     m.unlink()
 shutil.copy("native/MainActivity.kt", target / "MainActivity.kt")
 shutil.copy("native/NotifListener.kt", target / "NotifListener.kt")
+shutil.copy("native/Alerts.kt", target / "Alerts.kt")
 
 # 2) المانيفست
 mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
-perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]
+perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -48,6 +49,15 @@ if "category.LAUNCHER\"/>\n        </intent>\n" not in s.split("<queries>")[-1]:
         s = s.replace("<application", "<queries>" + launcher + "\n    </queries>\n    <application", 1)
 mf.write_text(s, encoding="utf-8")
 print(s)
+
+# androidx.core للإشعارات (NotificationCompat)
+for g in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")):
+    if g.exists():
+        t = g.read_text(encoding="utf-8")
+        if "androidx.core:core" not in t:
+            t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n'
+            g.write_text(t, encoding="utf-8")
+        break
 
 # lint بيقع جوه بعض المكتبات (زي image_picker) وقت البناء — نوقّف فحص lintVital
 for root in (Path("android/build.gradle.kts"), Path("android/build.gradle")):

@@ -12,8 +12,17 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // أندرويد 13+: صلاحية الإشعارات (تنبيه الطلبات + الرقم على الأيقونة)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "manager/native").setMethodCallHandler { call, result ->
             when (call.method) {
+                "checkAlerts" -> {
+                    Thread { try { Alerts.check(applicationContext) } catch (e: Exception) { } }.start()
+                    result.success(null)
+                }
                 "hasNotifAccess" -> {
                     val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
                     result.success(enabled.contains(packageName))

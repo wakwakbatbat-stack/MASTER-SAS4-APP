@@ -172,24 +172,27 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
   Widget _legend(Color c, String t) => Padding(
         padding: const EdgeInsetsDirectional.only(start: 8),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(width: 10, height: 10, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3),
+          Container(width: 10, height: 10, decoration: BoxDecoration(color: stBg(c), borderRadius: BorderRadius.circular(3),
               border: Border.all(color: Colors.white24))),
           const SizedBox(width: 3),
           Text(t, style: const TextStyle(fontSize: 10, color: kMuted)),
         ]),
       );
 
-  Widget _tile(Map u) => FutureBuilder<Map?>(
-        future: _overview(u['id']),
-        builder: (c, snap) => _tileBody(u, _statusColor(u, snap.data)),
+  Widget _tile(Map u) => ValueListenableBuilder<double>(
+        valueListenable: statusOpacity,
+        builder: (_, __, ___) => FutureBuilder<Map?>(
+          future: _overview(u['id']),
+          builder: (c, snap) => _tileBody(u, _statusColor(u, snap.data)),
+        ),
       );
 
   Widget _tileBody(Map u, Color bg) {
     final on = _truthy(u['online']);
     final disabled = u['enabled'] != null && !_truthy(u['enabled']);
     return CardBox(
-      color: bg,
-      borderColor: bg.withValues(alpha: (bg.a * 2.2).clamp(0.0, 1.0)),
+      color: stBg(bg),
+      borderColor: stBorder(bg),
       child: InkWell(
         onTap: () async {
           final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => UserDetailPage(user: u)));
@@ -292,7 +295,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
         final days = ov?['remaining_days'] ?? localDays;
         final percent = num.tryParse('${ov?['percent'] ?? ''}');
         final rem = ov?['remaining_traffic'];
-        final color = percent == null ? Colors.white : (percent < 15 ? const Color(0xFFFCA5A5) : (percent < 40 ? const Color(0xFFFCD34D) : Colors.white));
+        final color = percent == null ? Colors.white54 : (percent < 15 ? const Color(0xFFF87171) : (percent < 40 ? const Color(0xFFFBBF24) : const Color(0xFF4ADE80)));
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             Icon(Icons.data_usage, size: 16, color: Colors.white70),

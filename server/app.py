@@ -662,6 +662,17 @@ def reject(rid: int, body: RejectIn):
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
 
 
+@app.get("/api/manager/pending-count", dependencies=[Depends(manager_auth)])
+def pending_count():
+    """عدد الطلبات اللي مستنية موافقة المدير (للإشعار والرقم اللي على أيقونة البرنامج)."""
+    expire_old()
+    rows = q("SELECT id, username, amount, method FROM requests WHERE status IN ('review','failed') "
+             "OR (status='awaiting_proof' AND proof_path IS NOT NULL) ORDER BY id DESC")
+    last = rows[0] if rows else None
+    return {"count": len(rows), "last_id": last["id"] if last else 0,
+            "last": f"{last['username']} — {last['amount']:g} {CURRENCY} ({METHOD_NAMES.get(last['method'], last['method'])})" if last else ""}
+
+
 @app.get("/api/manager/sms", dependencies=[Depends(manager_auth)])
 def list_sms():
     return {"data": [present_sms(s) for s in q("SELECT * FROM sms ORDER BY id DESC LIMIT 200")]}

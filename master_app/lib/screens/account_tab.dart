@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'accounts_screen.dart';
 import 'tickets_tab.dart';
 
 import '../api/sas_api.dart';
@@ -106,6 +107,10 @@ class _AccountTabState extends State<AccountTab> {
                 ),
               ),
             ),
+            const Divider(height: 1),
+            _tile(Icons.switch_account_outlined, 'التنقل بين الحسابات', () {
+              Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AccountsScreen()));
+            }),
           ]),
         ),
         Padding(

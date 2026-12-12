@@ -56,6 +56,7 @@ class Settings {
 
 class Native {
   static const _ch = MethodChannel('manager/native');
+  static Future<void> checkAlerts() => _ch.invokeMethod('checkAlerts').catchError((_) => null);
   static Future<bool> hasNotifAccess() async => (await _ch.invokeMethod<bool>('hasNotifAccess')) ?? false;
   static Future<void> openNotifAccess() => _ch.invokeMethod('openNotifAccess');
   static Future<List<Map>> listApps() async =>

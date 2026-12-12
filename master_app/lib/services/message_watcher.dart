@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api/topup_api.dart';
 import '../config.dart';
@@ -44,7 +45,10 @@ class MessageWatcher with WidgetsBindingObserver {
     } catch (_) {
       return;
     }
-    if (list.isEmpty) return;
+    if (list.isEmpty) {
+      _clearBadge();
+      return;
+    }
     _showing = true;
     try {
       for (final m in list) {
@@ -58,7 +62,13 @@ class MessageWatcher with WidgetsBindingObserver {
       }
     } finally {
       _showing = false;
+      _clearBadge();
     }
+  }
+
+  /// العميل شاف التنبيهات: نشيل الإشعار والرقم اللي على الأيقونة
+  void _clearBadge() {
+    const MethodChannel('master/native').invokeMethod('clearAlerts').catchError((_) => null);
   }
 
   Future<void> _show(BuildContext ctx, Map m) {

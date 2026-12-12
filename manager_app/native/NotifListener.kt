@@ -19,6 +19,13 @@ import java.net.URL
  */
 class NotifListener : NotificationListenerService() {
     private val recent = LinkedHashMap<String, Long>()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val poll = object : Runnable {
+        override fun run() {
+            Thread { try { Alerts.check(this@NotifListener) } catch (e: Exception) { } }.start()
+            handler.postDelayed(this, 60_000)
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
@@ -56,6 +63,7 @@ class NotifListener : NotificationListenerService() {
                 try {
                     if (Forwarder.send(this, prefs, "/api/manager/notification", json)) {
                         Forwarder.flush(this, prefs)   // النت رجع — ابعت أي إشعارات متأجلة
+                        Alerts.check(this)             // لو الإشعار راح «مراجعة» نبّه المدير فورًا
                     } else {
                         Forwarder.enqueue(prefs, json)
                     }
@@ -72,6 +80,12 @@ class NotifListener : NotificationListenerService() {
     override fun onListenerConnected() {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
+        handler.removeCallbacks(poll)
+        handler.post(poll)   // كل دقيقة: فيه طلبات مستنية موافقة؟
+    }
+
+    override fun onListenerDisconnected() {
+        handler.removeCallbacks(poll)
     }
 
     private fun pkgs(prefs: SharedPreferences, key: String): Set<String> =
@@ -120,6 +134,27 @@ object Forwarder {
             }
         }
         return false
+    }
+
+    /** GET بنفس ترتيب العناوين (داخلي/خارجي) — يرجّع النص أو null */
+    fun get(context: Context, prefs: SharedPreferences, path: String): String? {
+        val key = prefs.getString("flutter.manager_key", "") ?: ""
+        for ((base, timeout) in candidates(context, prefs)) {
+            try {
+                val conn = URL("$base$path").openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = timeout
+                    conn.readTimeout = 15000
+                    conn.setRequestProperty("X-Manager-Key", key)
+                    if (conn.responseCode in 200..299) return conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                // جرّب العنوان اللي بعده
+            }
+        }
+        return null
     }
 
     private fun post(url: String, key: String, json: JSONObject, connectTimeout: Int): Boolean {
