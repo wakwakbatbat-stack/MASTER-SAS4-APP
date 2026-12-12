@@ -11,8 +11,8 @@ class AppConfig {
 
   /// الـ IP الخارجي أو الدومين (بيتجرب لو الداخلي مردش، أو لو المشترك على موبايل داتا).
   /// مثال: ['http://41.33.10.20:8080']
-  // https الأول (من بره البورت 80 مش رايح للساس)، وبعده http
-  static const List<String> externalServers = ['https://prince2ahmed.ddns.net', 'http://prince2ahmed.ddns.net'];
+  // من بره: بورت 8888 (الأباتشي بيحوّل /user للساس) — بورت 80 الخارجي مش رايح للساس
+  static const List<String> externalServers = ['http://prince2ahmed.ddns.net:8888', 'http://prince2ahmed.ddns.net'];
 
   /// أقصى وقت (بالثواني) لمحاولة الـ IP الداخلي قبل الانتقال للخارجي.
   static const int localTimeoutSeconds = 5;
