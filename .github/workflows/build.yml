@@ -79,6 +79,41 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk
 
+  # لوحة الويب للآيفون (نفس برنامج العميل) — بتتبني وتتحط في server/portal ويقدمها سيرفر الشحن على /portal
+  web:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build web
+        working-directory: master_app
+        run: |
+          flutter create --platforms=web --org com.master.sas --project-name master_app .
+          sed -i 's#<title>.*</title>#<title>Master</title>#' web/index.html
+          sed -i 's#content="master_app"#content="Master"#g; s#content="A new Flutter project."#content="متابعة الاستهلاك والباقة"#' web/index.html
+          python3 - <<'PY'
+          import json
+          p = "web/manifest.json"; m = json.load(open(p))
+          m.update(name="Master", short_name="Master", description="متابعة الاستهلاك والباقة", display="standalone",
+                   background_color="#0E1117", theme_color="#4F46E5", start_url=".", dir="rtl", lang="ar")
+          json.dump(m, open(p, "w"), ensure_ascii=False, indent=2)
+          PY
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter build web --release --base-href /portal/
+      - name: Commit build to server/portal
+        run: |
+          rm -rf server/portal && cp -r master_app/build/web server/portal
+          git add server/portal
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "web portal build [skip ci]"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
+
   # بعد البناء: نسطّب كل تطبيق على محاكي أندرويد ونتأكد إنه بيفتح من غير ما يقفل
   smoke:
     needs: build

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
@@ -29,6 +30,8 @@ class TopupApi {
 
   /// نفس طريقة SAS: واي فاي ← الداخلي (5 ث) ثم الخارجي (12 ث). داتا ← الخارجي على طول.
   Future<List<(String, Duration)>> _order() async {
+    // الويب (آيفون): سيرفر الشحن متاح على نفس الدومين https تحت /topup (من غير mixed content)
+    if (kIsWeb) return [('${Uri.base.origin}/topup', const Duration(seconds: 20))];
     final all = AppConfig.topupServers.map((e) => e.endsWith('/') ? e.substring(0, e.length - 1) : e).toList();
     var onWifi = true;
     try {

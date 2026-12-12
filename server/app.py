@@ -2139,3 +2139,14 @@ def designs_update(did: int, d: DesignIn):
 def designs_delete(did: int):
     sas_or_502(sas_admin.call, "DELETE", f"cardDesign/{did}", None, "حذف القالب")
     return {"ok": True}
+
+
+
+# ---------------------------------------------------------------- لوحة الويب (آيفون) — نفس برنامج العميل
+# بتتبني على GitHub وتتحط في server/portal (جوه نسخة git على السيرفر)، وبتتقدّم على /portal
+_PORTAL = os.getenv("PORTAL_DIR") or next((d for d in ("/opt/master-src/server/portal",
+                                                      os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal"))
+                                           if os.path.isfile(os.path.join(d, "index.html"))), None)
+if _PORTAL:
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/portal", StaticFiles(directory=_PORTAL, html=True), name="portal")

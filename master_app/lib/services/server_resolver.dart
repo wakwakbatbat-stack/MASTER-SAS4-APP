@@ -62,6 +62,19 @@ class ServerResolver {
     }
     final onWifi = conn.contains(ConnectivityResult.wifi) || conn.contains(ConnectivityResult.ethernet);
 
+    // الويب (آيفون): اللوحة متقدمة من نفس دومين الساس، فالـAPI على نفس العنوان
+    if (kIsWeb) {
+      final origin = Uri.base.origin;
+      if (await _isSas(origin, const Duration(seconds: AppConfig.externalTimeoutSeconds))) {
+        SasApi.instance.baseUrl = origin;
+        connectedVia.value = 'الإنترنت';
+        fault.value = null;
+        return origin;
+      }
+      fault.value = AppConfig.faultMessage;
+      throw SasException(AppConfig.faultMessage, network: true);
+    }
+
     final local = AppConfig.localServers.map(normalize).where((e) => e.isNotEmpty).toList();
     final external = AppConfig.externalServers.map(normalize).where((e) => e.isNotEmpty).toList();
     final candidates = <(String, String, Duration)>[];
