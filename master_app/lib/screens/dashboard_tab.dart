@@ -71,8 +71,15 @@ class _DashboardTabState extends State<DashboardTab> {
     if (mounted) setState(() => _loading = false);
   }
 
-  /// آخر عمليات السحب من الرصيد (من سجل الحساب، الحركات المدينة بس)
+  /// آخر عمليات الرصيد: إضافة رصيد أو سحب (من سجل الساس عن طريق سيرفر الشحن)
   Future<void> _loadOps() async {
+    if (TopupApi.enabled) {
+      try {
+        _ops = await TopupApi.instance.myJournal(count: 30);
+        return;
+      } catch (_) {}
+    }
+    // احتياطي: من سجل بوابة المشترك — الفرق بين الرصيد قبل وبعد
     try {
       final res = await SasApi.instance.post(Endpoints.journal, {
         'page': 1,
@@ -81,15 +88,21 @@ class _DashboardTabState extends State<DashboardTab> {
         'direction': 'desc',
         'search': '',
       });
-      // المبلغ المخصوم = الرصيد قبل العملية − الرصيد بعدها (الحركات مترتبة من الأحدث للأقدم)
       final rows = asList(res).whereType<Map>().toList();
       final out = <Map>[];
-      for (var i = 0; i < rows.length && out.length < 5; i++) {
+      for (var i = 0; i < rows.length; i++) {
         final after = asNum(pick(rows[i], ['balance', 'balance_after', 'new_balance']));
         final before = i + 1 < rows.length ? asNum(pick(rows[i + 1], ['balance', 'balance_after', 'new_balance'])) : null;
         if (after == null || before == null) continue;
-        final diff = before - after;
-        if (diff > 0.001) out.add({...rows[i], '_deducted': diff, '_after': after});
+        final diff = after - before;
+        if (diff.abs() < 0.001) continue;
+        out.add({
+          ...rows[i],
+          'amount': diff.abs(),
+          'inbound': diff > 0,
+          'label': arOperation('${pick(rows[i], ['description', 'comment', 'notes', 'operation', 'type']) ?? ''}'),
+          'balance': after,
+        });
       }
       _ops = out;
     } catch (_) {
@@ -289,17 +302,27 @@ class _DashboardTabState extends State<DashboardTab> {
             decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(20)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(children: [
-                const Text('آخر عمليات السحب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const Text('آخر العمليات', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                 const Spacer(),
+                if (_ops.length > 5)
+                  TextButton(
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => Scaffold(
+                              appBar: AppBar(title: const Text('كل العمليات')),
+                              body: ListView(
+                                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [..._ops.map(_opRow)]),
+                            ))),
+                    child: const Text('عرض الكل'),
+                  ),
 
               ]),
               if (_ops.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Text('مفيش عمليات سحب لسه', textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
+                  child: Text('مفيش عمليات لسه', textAlign: TextAlign.center, style: TextStyle(color: AppConfig.textMuted)),
                 )
               else
-                ..._ops.map(_opRow),
+                ..._ops.take(5).map(_opRow),
             ]),
           ),
         ],
@@ -324,47 +347,55 @@ class _DashboardTabState extends State<DashboardTab> {
       );
 
   Widget _opRow(Map o) {
-    final desc = arOperation('${pick(o, ['description', 'comment', 'notes', 'operation', 'type']) ?? 'سحب'}');
-    final value = asNum(o['_deducted']) ?? 0;
-    final after = o['_after'];
-    final details = Map<String, dynamic>.from(o)
-      ..remove('_deducted')
-      ..remove('_after')
-      ..['المبلغ المخصوم'] = value.toStringAsFixed(2)
-      ..['الرصيد بعد العملية'] = '$after';
+    final inbound = o['inbound'] == true;
+    final c = inbound ? const Color(0xFF34D399) : const Color(0xFFF87171);
+    final kind = inbound ? 'إضافة رصيد' : 'سحب';
+    final value = asNum(o['amount']) ?? 0;
+    final after = o['balance'];
+    final label = '${o['label'] ?? ''}';
+    final desc = (o['description'] ?? '').toString();
+    final title = label.isNotEmpty && label != kind ? label : kind;
+    final details = <String, dynamic>{
+      'النوع': kind,
+      if (label.isNotEmpty) 'العملية': label,
+      'المبلغ': value.toStringAsFixed(2),
+      if (after != null) 'الرصيد بعد العملية': '$after',
+      if (desc.isNotEmpty) 'الوصف': desc,
+      if (o['created_at'] != null) 'الوقت': '${o['created_at']}',
+    };
     return GestureDetector(
       onTap: () => showDetailsSheet(context, 'تفاصيل العملية', details),
       child: Container(
-      margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(14)),
-      child: Row(children: [
-        Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(color: const Color(0xFFF87171).withValues(alpha: 0.15), shape: BoxShape.circle),
-          child: const Icon(Icons.arrow_downward, color: Color(0xFFF87171), size: 20),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-            if (o['created_at'] != null)
-              Text(fmtDate(o['created_at']),
-                  textDirection: TextDirection.ltr, style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
+        margin: const EdgeInsets.only(top: 10),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(14)),
+        child: Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(color: c.withValues(alpha: 0.15), shape: BoxShape.circle),
+            child: Icon(inbound ? Icons.arrow_upward : Icons.arrow_downward, color: c, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              if (desc.isNotEmpty)
+                Text(desc, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
+              if (o['created_at'] != null)
+                Text(fmtDate(o['created_at']),
+                    textDirection: TextDirection.ltr, style: const TextStyle(color: AppConfig.textMuted, fontSize: 11)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text('${inbound ? '+' : '−'}${value.toStringAsFixed(2)}',
+                textDirection: TextDirection.ltr, style: TextStyle(color: c, fontWeight: FontWeight.w800, fontSize: 15)),
+            Text(kind, style: TextStyle(color: c, fontSize: 11)),
+            if (after != null) Text('الرصيد: ${fmtMoney(after)}', style: const TextStyle(color: AppConfig.accent, fontSize: 11)),
           ]),
-        ),
-        const SizedBox(width: 8),
-        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text('−${value.toStringAsFixed(2)}',
-              textDirection: TextDirection.ltr,
-              style: const TextStyle(color: Color(0xFFF87171), fontWeight: FontWeight.w800, fontSize: 15)),
-          const Text('سحب', style: TextStyle(color: Color(0xFFF87171), fontSize: 11)),
-          if (after != null)
-            Text('الرصيد: ${fmtMoney(after)}', style: const TextStyle(color: AppConfig.accent, fontSize: 11)),
         ]),
-      ]),
-    ),
+      ),
     );
   }
 }

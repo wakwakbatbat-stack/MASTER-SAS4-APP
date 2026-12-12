@@ -105,6 +105,12 @@ class TopupApi {
   Future<Map<String, dynamic>> myTraffic(int month, int year, {String type = 'daily'}) async =>
       Map<String, dynamic>.from(await _req('GET', '/api/my/traffic?type=$type&month=$month&year=$year') as Map);
 
+  /// حركات الرصيد (إضافة رصيد / سحب) من سجل الساس
+  Future<List<Map>> myJournal({int count = 20}) async {
+    final j = await _req('GET', '/api/my/journal?count=$count');
+    return j is Map && j['data'] is List ? (j['data'] as List).whereType<Map>().toList() : <Map>[];
+  }
+
   /// جلسات العميل اللي بدأت بين يومين (YYYY-MM-DD)
   Future<Map<String, dynamic>> mySessions(String from, String to) async => Map<String, dynamic>.from(
       await _req('GET', '/api/my/sessions?date_from=$from&date_to=$to', null, const Duration(seconds: 40)) as Map);

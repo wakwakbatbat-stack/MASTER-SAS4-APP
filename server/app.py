@@ -67,6 +67,9 @@ PAY_INFO = {
     "note": os.getenv("PAY_NOTE", "حوّل المبلغ الأول، وبعدها سجّل الطلب بنفس الرقم اللي حوّلت منه."),
     "min": MIN_AMOUNT,
     "max": MAX_AMOUNT,
+    # التنبيه اللي بيظهر للعميل أول ما يسجّل طلب التحويل (المدير بيكتبه من الإعدادات) — {minutes} = المدة
+    "timer_notice": "⏰ ابدأ عملية التحويل دلوقتي قبل ما الـ {minutes} دقايق يخلصوا، من نفس الرقم اللي كتبته وبنفس المبلغ بالظبط. "
+                    "لو الوقت خلص قبل ما التحويل يوصل، هتحتاج ترفع صورة الإيصال وتستنى المراجعة.",
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -325,14 +328,16 @@ class TopupIn(BaseModel):
     amount: float
 
 
-PAY_KEYS = ("vodafone", "instapay", "note")
+PAY_KEYS = ("vodafone", "instapay", "note", "timer_notice")
 
 
 def current_pay_info():
     """بيانات التحويل: اللي المدير غيّرها من التطبيق، وإلا القيم اللي في .env"""
     info = dict(PAY_INFO)
     updated = None
-    for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note')"):
+    for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note','pay_timer_notice')"):
+        if row["key"] == "pay_timer_notice" and not (row["value"] or "").strip():
+            continue   # فاضي = التنبيه الافتراضي
         info[row["key"][4:]] = row["value"] or ""
         updated = max(updated or 0, row["updated_at"] or 0)
     info.update({"currency": CURRENCY, "wait_seconds": WAIT_SECONDS, "updated": fmt(updated)})
@@ -555,6 +560,7 @@ class PayInfoIn(BaseModel):
     vodafone: str = ""
     instapay: str = ""
     note: str = ""
+    timer_notice: Optional[str] = None
 
 
 class MessageIn(BaseModel):
@@ -746,6 +752,8 @@ def set_pay_info(body: PayInfoIn):
     if vf and not normalize_phone(vf):
         raise HTTPException(400, "رقم فودافون كاش مش صحيح (11 رقم)")
     values = {"vodafone": normalize_phone(vf) if vf else "", "instapay": body.instapay.strip(), "note": body.note.strip()}
+    if body.timer_notice is not None:
+        values["timer_notice"] = body.timer_notice.strip()
     if not values["vodafone"] and not values["instapay"]:
         raise HTTPException(400, "لازم تكتب رقم فودافون كاش أو عنوان إنستاباي على الأقل")
     for k, v in values.items():
@@ -2191,3 +2199,19 @@ async def _sas_user_proxy(path: str, request: _Req):
         raise HTTPException(502, "تعذر الاتصال بسيرفر SAS")
     keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "cache-control", "location")}
     return Response(content=r.content, status_code=r.status_code, headers=keep)
+
+
+@app.get("/api/my/journal")
+def my_journal(count: int = 20, user=Depends(client_user)):
+    """حركات رصيد العميل من سجل SAS (index/UserJournal) — إضافة رصيد أو سحب، بالمبلغ والرصيد بعدها"""
+    uid = _client_uid(user)
+    status, j = sas_or_502(sas_admin.request, "POST", f"index/UserJournal/{uid}",
+                           {"page": 1, "count": max(1, min(count, 100)), "sortBy": "created_at", "direction": "desc", "search": ""})
+    out = []
+    for r in SasAdmin._rows(j):
+        inbound = str(r.get("crid")) == str(uid)
+        out.append({"id": r.get("id"), "created_at": r.get("created_at"), "amount": _num(r.get("amount")) or 0,
+                    "inbound": inbound, "kind": "إضافة رصيد" if inbound else "سحب",
+                    "label": journal_label(r.get("operation"), inbound), "description": r.get("description"),
+                    "balance": _num(r.get("balance"))})
+    return {"data": out}

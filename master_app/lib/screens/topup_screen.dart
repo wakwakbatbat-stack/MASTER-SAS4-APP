@@ -214,6 +214,17 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   }
 
   /// تنبيه بعد تسجيل الطلب: ابدأ التحويل حالًا قبل ما المدة تخلص
+  /// التنبيه اللي المدير كاتبه من الإعدادات ({minutes} = المدة)
+  String _timerNotice() {
+    final mins = (((_info?['wait_seconds'] as num?)?.toInt() ?? 300) / 60).ceil();
+    final t = (_info?['timer_notice'] ?? '').toString().trim();
+    if (t.isEmpty) {
+      return '⚠️ لازم التحويل يتم خلال $mins دقايق من دلوقتي، من نفس الرقم اللي كتبته وبنفس المبلغ بالظبط.\n'
+          'لو الوقت خلص قبل ما التحويل يوصل، هتحتاج ترفع صورة إيصال التحويل وتستنى المراجعة.';
+    }
+    return t.replaceAll('{minutes}', '$mins');
+  }
+
   void _showStartNow(double amount) {
     if (!mounted) return;
     final mins = (((_info?['wait_seconds'] as num?)?.toInt() ?? 300) / 60).ceil();
@@ -239,10 +250,9 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
             child: Text(
-              '⚠️ لازم التحويل يتم خلال $mins دقايق من دلوقتي، من نفس الرقم اللي كتبته وبنفس المبلغ بالظبط.\n'
-              'لو الوقت خلص قبل ما التحويل يوصل، هتحتاج ترفع صورة إيصال التحويل وتستنى المراجعة.',
+              _timerNotice(),
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, height: 1.5),
+              style: const TextStyle(fontSize: 14, height: 1.6, fontWeight: FontWeight.w600),
             ),
           ),
         ]),
@@ -489,7 +499,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
                 child: Text(
                   left <= 60
                       ? '⏰ فاضل أقل من دقيقة! لو لسه ماحولتش، حوّل حالًا.'
-                      : '⚠️ ابدأ التحويل قبل ما الوقت يخلص — من نفس الرقم وبنفس المبلغ.',
+                      : _timerNotice(),
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: left <= 60 ? Colors.red.shade300 : Colors.orange.shade300),
                 ),
               ),

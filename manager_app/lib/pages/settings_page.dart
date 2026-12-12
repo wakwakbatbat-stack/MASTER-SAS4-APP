@@ -20,6 +20,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _payVf = TextEditingController();
   final _payIpa = TextEditingController();
   final _payNote = TextEditingController();
+  final _payTimer = TextEditingController();
   String? _payUpdated;
   bool _paySaving = false;
   bool _notif = false;
@@ -74,6 +75,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         _payVf.text = '${r['vodafone'] ?? ''}';
         _payIpa.text = '${r['instapay'] ?? ''}';
         _payNote.text = '${r['note'] ?? ''}';
+        _payTimer.text = '${r['timer_notice'] ?? ''}';
         _payUpdated = r['updated']?.toString();
       });
     } catch (_) {}
@@ -86,6 +88,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         'vodafone': _payVf.text.trim(),
         'instapay': _payIpa.text.trim(),
         'note': _payNote.text.trim(),
+        'timer_notice': _payTimer.text.trim(),
       }) as Map;
       if (mounted) {
         setState(() {
@@ -225,6 +228,17 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             minLines: 2,
             maxLines: 4,
             decoration: const InputDecoration(labelText: 'ملاحظة للعميل'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _payTimer,
+            minLines: 3,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              labelText: 'تنبيه العميل بعد تسجيل طلب التحويل',
+              helperText: 'بيظهر للعميل في رسالة تنبيه أول ما يسجّل الطلب وجنب العداد. اكتب {minutes} مكان عدد الدقايق. فاضي = التنبيه الافتراضي',
+              helperMaxLines: 3,
+            ),
           ),
           const SizedBox(height: 6),
           Text('سيب أي خانة فاضية عشان تخفي طريقة الدفع دي عن العملاء.',
