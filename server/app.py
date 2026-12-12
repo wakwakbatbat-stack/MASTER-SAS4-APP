@@ -1068,8 +1068,16 @@ def user_extensions(uid: int):
     if pid is None:
         return {"data": []}
     status, j = sas_or_502(sas_admin.request, "GET", f"allowedExtensions/{pid}")
+    rows = SasAdmin._rows(j)
+    # باقات الجيجات الإضافية في SAS اسمها فيه «extended» — بنعرضها كلها لو الباقة مش محدد لها خدمات
+    try:
+        allowed = {str(_first(r, "id")) for r in rows}
+        rows = rows + [{"id": p["id"], "name": p["name"]} for p in load_profiles()
+                       if "extend" in str(p.get("name") or "").lower() and str(p["id"]) not in allowed]
+    except SasError:
+        pass
     out = []
-    for r in SasAdmin._rows(j):
+    for r in rows:
         eid = _first(r, "id")
         d = _profile_details(eid)
         price = _num(d.get("price") if d else _first(r, "price"))
