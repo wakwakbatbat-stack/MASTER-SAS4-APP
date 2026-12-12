@@ -23,7 +23,9 @@ def out(s=""):
     lines.append(str(s))
 
 
-files = [f for f in glob.glob("/opt/sas4/site/admin/frontend/*.js") if os.path.getsize(f) < 30_000_000]
+# لوحة الإدارة + بوابة المشترك (user portal)
+files = sorted({f for pat in ("/opt/sas4/site/admin/frontend/*.js", "/opt/sas4/site/user/*.js", "/opt/sas4/site/user/**/*.js")
+                for f in glob.glob(pat, recursive=True) if os.path.getsize(f) < 30_000_000})
 PROBES = []
 if len(sys.argv) > 2:
     # "probe:index/xxx" = جرّب جدول قراءة بس من SAS (أول 3 صفوف)، والباقي كلمات بندوّر عليها في ملفات اللوحة
