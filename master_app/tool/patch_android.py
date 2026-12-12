@@ -20,12 +20,20 @@ if acts:
 # 2) المانيفست
 mf = main / "AndroidManifest.xml"
 s = mf.read_text(encoding="utf-8")
-for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS"):
+for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"):
     if f"android.permission.{p}" not in s:
         s = s.replace("<application", f'<uses-permission android:name="android.permission.{p}"/>\n    <application', 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
 if "usesCleartextTraffic" not in s:
     s = s.replace("<application", '<application\n        android:usesCleartextTraffic="true"', 1)
+if "AlertsWorker" not in s:
+    s = s.replace("</application>", """
+        <receiver android:name=".AlertsWorker" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
+        </receiver>
+    </application>""", 1)
 if "FileProvider" not in s:
     s = s.replace("</application>", """
         <provider
@@ -48,7 +56,7 @@ for g in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")
     if g.exists():
         t = g.read_text(encoding="utf-8")
         if "androidx.core:core" not in t:
-            t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n    implementation("androidx.work:work-runtime:2.9.1")\n}\n'
+            t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n'
             g.write_text(t, encoding="utf-8")
         print("gradle ->", g)
         break

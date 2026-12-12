@@ -45,6 +45,7 @@ jobs:
           adb logcat -d -b crash | head -120
           echo "===== LOG ====="
           adb logcat -d | grep -E "AndroidRuntime|FATAL|Exception|Caused by|flutter" | tail -80
+          adb shell pidof "$PKG" >/dev/null || { echo "::error::التطبيق قفل أول ما اتفتح"; exit 1; }
           SH
       - uses: reactivecircus/android-emulator-runner@v2
         with:

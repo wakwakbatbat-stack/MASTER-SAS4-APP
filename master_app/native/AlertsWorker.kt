@@ -6,41 +6,43 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.Worker
-import androidx.work.WorkerParameters
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.os.SystemClock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.TimeUnit
 
 /**
  * بيشيّك كل 15 دقيقة (حتى والبرنامج مقفول) على تنبيهات الإدارة للعميل،
  * ويظهر إشعار على الشاشة + عدد التنبيهات على أيقونة البرنامج.
  */
-class AlertsWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
-    override fun doWork(): Result {
-        try { check(applicationContext) } catch (e: Exception) { }
-        return Result.success()
+class AlertsWorker : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) schedule(context)
+        val pending = goAsync()
+        Thread {
+            try { check(context.applicationContext) } catch (e: Exception) { } finally { pending.finish() }
+        }.start()
     }
 
     companion object {
         private const val CHANNEL = "alerts"
         private const val NOTIF_ID = 5501
 
+        /** كل 15 دقيقة تقريبًا (منبّه النظام — بيشتغل والبرنامج مقفول) */
         fun schedule(context: Context) {
-            val c = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            val req = PeriodicWorkRequestBuilder<AlertsWorker>(15, TimeUnit.MINUTES).setConstraints(c).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("alerts", ExistingPeriodicWorkPolicy.KEEP, req)
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = PendingIntent.getBroadcast(context, 77, Intent(context, AlertsWorker::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+            am.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                AlarmManager.INTERVAL_FIFTEEN_MINUTES, pi)
         }
 
         fun runNow(context: Context) {
-            WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<AlertsWorker>().build())
+            Thread { try { check(context.applicationContext) } catch (e: Exception) { } }.start()
         }
 
         fun clear(context: Context) {

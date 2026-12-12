@@ -78,3 +78,46 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk
+
+  # بعد البناء: نسطّب كل تطبيق على محاكي أندرويد ونتأكد إنه بيفتح من غير ما يقفل
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [Master-APK, Manager-APK]
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}
+          path: apk
+      - name: Write test script
+        run: |
+          cat > smoke.sh <<'SH'
+          set -x
+          ls -la apk
+          adb install -r -g apk/*.apk
+          PKG=$(adb shell pm list packages | grep -E 'com.master' | head -1 | cut -d: -f2 | tr -d '\r')
+          echo "package: $PKG"
+          adb logcat -c
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+          sleep 25
+          if adb shell pidof "$PKG"; then echo "APP_RUNNING"; else echo "APP_NOT_RUNNING"; fi
+          echo "===== CRASH ====="
+          adb logcat -d -b crash | head -120
+          echo "===== LOG ====="
+          adb logcat -d | grep -E "AndroidRuntime|FATAL|Exception|Caused by|flutter" | tail -80
+          adb shell pidof "$PKG" >/dev/null || { echo "::error::التطبيق قفل أول ما اتفتح"; exit 1; }
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash smoke.sh
