@@ -36,21 +36,21 @@ class _AddonsScreenState extends State<AddonsScreen> {
     _error = null;
     _debug.clear();
     List<Map> rows = const [];
-    for (final ep in [Endpoints.extend, 'user/extensions', 'extend', 'extensions', 'user/extensionData', Endpoints.service, Endpoints.dashboard]) {
+    // user/extend بيرد 405 على GET، يعني القايمة بتتطلب بـ POST (زي البرنامج القديم)
+    final attempts = <(String, String)>[('POST', Endpoints.extend), ('GET', 'user/extend/list'), ('POST', 'user/extensions')];
+    for (final (method, ep) in attempts) {
       try {
-        final res = await SasApi.instance.get(ep);
+        final res = method == 'POST' ? await SasApi.instance.post(ep, {}) : await SasApi.instance.get(ep);
         final txt = res.toString();
-        _debug.add('GET $ep → ${txt.length > 400 ? '${txt.substring(0, 400)}…' : txt}');
-        // من service/dashboard ناخد بس الجزء اللي اسمه تمديد/إضافة، عشان مانعرضش قايمة تانية بالغلط
-        final general = ep == Endpoints.service || ep == Endpoints.dashboard;
-        rows = findItemList(general ? _extensionPart(res) : res);
+        _debug.add('$method $ep → ${txt.length > 600 ? '${txt.substring(0, 600)}…' : txt}');
+        rows = findItemList(res);
         if (rows.isNotEmpty) break;
       } on SasException catch (e) {
         if (e.unauthorized) {
           goToLogin();
           return;
         }
-        _debug.add('GET $ep → ${e.code ?? ''} ${e.message}');
+        _debug.add('$method $ep → ${e.code ?? ''} ${e.message}');
       }
     }
     _items = rows.map((a) => <String, dynamic>{

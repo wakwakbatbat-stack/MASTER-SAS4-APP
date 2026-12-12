@@ -6,77 +6,36 @@ import '../main.dart' show goToLogin;
 import '../utils/data.dart';
 import '../widgets/common.dart';
 
-enum FieldType { text, date, bytes, money }
-
-class RecordField {
-  final String key;
-  final String label;
-  final FieldType type;
-  const RecordField(this.key, this.label, [this.type = FieldType.text]);
-}
-
+/// السجلات: الجلسات والفواتير — كل عنصر سطر واحد في مربع، والتفاصيل بالضغط
 class RecordsTab extends StatelessWidget {
   const RecordsTab({super.key});
 
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 2,
       child: Column(children: [
-        Material(
-          color: AppConfig.surface,
-          child: const TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            tabs: [
-              Tab(text: 'الجلسات'),
-              Tab(text: 'المدفوعات'),
-              Tab(text: 'الفواتير'),
+        Container(
+          margin: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(16)),
+          child: TabBar(
+            dividerColor: Colors.transparent,
+            indicatorSize: TabBarIndicatorSize.tab,
+            indicator: BoxDecoration(color: AppConfig.primary, borderRadius: BorderRadius.circular(12)),
+            labelColor: Colors.white,
+            unselectedLabelColor: AppConfig.textMuted,
+            labelStyle: const TextStyle(fontWeight: FontWeight.w800),
+            tabs: const [
+              Tab(height: 40, icon: null, text: 'الجلسات'),
+              Tab(height: 40, text: 'الفواتير'),
             ],
           ),
         ),
         const Expanded(
           child: TabBarView(children: [
-            RecordList(
-              endpoint: Endpoints.sessions,
-              sortBy: 'acctstarttime',
-              icon: Icons.lan,
-              titleKey: 'acctstarttime',
-              fields: [
-                RecordField('acctstarttime', 'البداية', FieldType.date),
-                RecordField('acctstoptime', 'النهاية', FieldType.date),
-                RecordField('acctsessiontime_human', 'المدة'),
-                RecordField('framedipaddress', 'IP'),
-                RecordField('acctoutputoctets', 'تحميل', FieldType.bytes),
-                RecordField('acctinputoctets', 'رفع', FieldType.bytes),
-                RecordField('callingstationid', 'MAC'),
-              ],
-            ),
-            RecordList(
-              endpoint: Endpoints.payments,
-              sortBy: 'created_at',
-              icon: Icons.payments_outlined,
-              titleKey: 'amount',
-              titleType: FieldType.money,
-              fields: [
-                RecordField('created_at', 'التاريخ', FieldType.date),
-                RecordField('type', 'النوع'),
-                RecordField('description', 'البيان'),
-                RecordField('comment', 'ملاحظات'),
-              ],
-            ),
-            RecordList(
-              endpoint: Endpoints.invoices,
-              sortBy: 'created_at',
-              icon: Icons.receipt_outlined,
-              titleKey: 'invoice_number',
-              fields: [
-                RecordField('created_at', 'التاريخ', FieldType.date),
-                RecordField('amount', 'المبلغ', FieldType.money),
-                RecordField('description', 'البيان'),
-                RecordField('paid', 'مدفوعة'),
-              ],
-            ),
+            CompactList(kind: RecordKind.sessions),
+            CompactList(kind: RecordKind.invoices),
           ]),
         ),
       ]),
@@ -84,35 +43,24 @@ class RecordsTab extends StatelessWidget {
   }
 }
 
-class RecordList extends StatefulWidget {
-  final String endpoint;
-  final String sortBy;
-  final IconData icon;
-  final String titleKey;
-  final FieldType titleType;
-  final List<RecordField> fields;
+enum RecordKind { sessions, invoices }
 
-  const RecordList({
-    super.key,
-    required this.endpoint,
-    required this.sortBy,
-    required this.icon,
-    required this.titleKey,
-    required this.fields,
-    this.titleType = FieldType.text,
-  });
-
+class CompactList extends StatefulWidget {
+  final RecordKind kind;
+  const CompactList({super.key, required this.kind});
   @override
-  State<RecordList> createState() => _RecordListState();
+  State<CompactList> createState() => _CompactListState();
 }
 
-class _RecordListState extends State<RecordList> with AutomaticKeepAliveClientMixin {
-  final List<dynamic> _items = [];
+class _CompactListState extends State<CompactList> with AutomaticKeepAliveClientMixin {
+  final List<Map> _items = [];
   int _page = 1;
   int? _total;
   bool _loading = false;
   String? _error;
-  static const _count = 25;
+  static const _count = 30;
+
+  bool get _sessions => widget.kind == RecordKind.sessions;
 
   @override
   bool get wantKeepAlive => true;
@@ -135,15 +83,14 @@ class _RecordListState extends State<RecordList> with AutomaticKeepAliveClientMi
       }
     });
     try {
-      final res = await SasApi.instance.post(widget.endpoint, {
+      final res = await SasApi.instance.post(_sessions ? Endpoints.sessions : Endpoints.invoices, {
         'page': _page,
         'count': _count,
-        'sortBy': widget.sortBy,
+        'sortBy': _sessions ? 'acctstarttime' : 'created_at',
         'direction': 'desc',
         'search': '',
-        'columns': [widget.titleKey, ...widget.fields.map((f) => f.key)],
       });
-      final list = asList(res);
+      final list = asList(res).whereType<Map>().toList();
       _items.addAll(list);
       _total = asTotal(res) ?? (list.length < _count ? _items.length : null);
       _page++;
@@ -157,80 +104,140 @@ class _RecordListState extends State<RecordList> with AutomaticKeepAliveClientMi
     if (mounted) setState(() => _loading = false);
   }
 
-  String _fmt(dynamic v, FieldType t) {
-    switch (t) {
-      case FieldType.date:
-        return fmtDate(v);
-      case FieldType.bytes:
-        return fmtBytes(v);
-      case FieldType.money:
-        return fmtMoney(v);
-      case FieldType.text:
-        return v.toString();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     super.build(context);
     if (_items.isEmpty && _loading) return const LoadingView();
     if (_items.isEmpty && _error != null) return ErrorView(message: _error!, onRetry: () => _load(reset: true));
-
     final hasMore = _total == null || _items.length < _total!;
     return RefreshIndicator(
       onRefresh: () => _load(reset: true),
       child: _items.isEmpty
-          ? const EmptyView()
+          ? EmptyView(text: _sessions ? 'مفيش جلسات' : 'مفيش فواتير')
           : ListView.builder(
-              padding: const EdgeInsets.only(top: 14, bottom: 24),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
               itemCount: _items.length + (hasMore ? 1 : 0),
-              itemBuilder: (context, i) {
+              itemBuilder: (c, i) {
                 if (i == _items.length) {
                   return Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(12),
                     child: _loading
                         ? const Center(child: CircularProgressIndicator())
                         : OutlinedButton(onPressed: _load, child: const Text('تحميل المزيد')),
                   );
                 }
-                return _card(_items[i]);
+                return _sessions ? _sessionRow(_items[i]) : _invoiceRow(_items[i]);
               },
             ),
     );
   }
 
-  Widget _card(dynamic item) {
-    final m = item is Map ? Map<String, dynamic>.from(item) : <String, dynamic>{'value': item};
-    final titleVal = m[widget.titleKey];
-    final rows = <Widget>[];
-    for (final f in widget.fields) {
-      final v = m[f.key];
-      if (v == null || v.toString().trim().isEmpty) continue;
-      rows.add(InfoRow(f.label, _fmt(v, f.type)));
-    }
-    // لو الحقول المتوقعة مش موجودة، اعرض كل اللي جاي من السيرفر
-    if (rows.isEmpty) {
-      flatScalars(m).forEach((k, v) => rows.add(InfoRow(k, v)));
-    }
-    return SectionCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          CircleAvatar(
-            radius: 18,
-            backgroundColor: AppConfig.primary.withValues(alpha: 0.1),
-            child: Icon(widget.icon, size: 18, color: AppConfig.primary),
+  /// "2026-12-11 18:47:33" → ("11/12", "18:47")
+  (String, String) _dt(dynamic v) {
+    final s = '${v ?? ''}';
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})').firstMatch(s);
+    if (m == null) return (s, '');
+    return ('${m[3]}/${m[2]}', '${m[4]}:${m[5]}');
+  }
+
+  String _duration(Map s) {
+    final human = pick(s, ['acctsessiontime_human', 'duration']);
+    if (human != null) return '$human';
+    final sec = asNum(s['acctsessiontime'])?.toInt();
+    if (sec == null) return '';
+    final h = sec ~/ 3600, m = (sec % 3600) ~/ 60;
+    return h > 0 ? '${h}س ${m}د' : '${m}د';
+  }
+
+  Widget _row({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String sub,
+    required String trailing,
+    required Color trailingColor,
+    required VoidCallback onTap,
+    bool live = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: AppConfig.surface,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)),
+                child: Icon(icon, size: 18, color: color),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Row(children: [
+                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(color: AppConfig.textMuted, fontSize: 12)),
+                  ),
+                  if (live) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: const Color(0x3334D399), borderRadius: BorderRadius.circular(8)),
+                      child: const Text('متصل', style: TextStyle(color: Color(0xFF34D399), fontSize: 10)),
+                    ),
+                  ],
+                ]),
+              ),
+              Text(trailing,
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(color: trailingColor, fontWeight: FontWeight.w800, fontSize: 13)),
+              const SizedBox(width: 4),
+              const Icon(Icons.chevron_left, size: 18, color: AppConfig.textMuted),
+            ]),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              titleVal == null ? '-' : _fmt(titleVal, widget.titleType),
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-            ),
-          ),
-        ]),
-        const Divider(height: 20),
-        ...rows,
-      ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _sessionRow(Map s) {
+    final (date, time) = _dt(s['acctstarttime']);
+    final down = s['acctoutputoctets'];
+    final live = s['acctstoptime'] == null || '${s['acctstoptime']}'.isEmpty;
+    final dur = _duration(s);
+    return _row(
+      icon: Icons.lan_outlined,
+      color: const Color(0xFF60A5FA),
+      title: date,
+      sub: [time, if (dur.isNotEmpty) dur].join(' · '),
+      trailing: down == null ? '' : '↓ ${fmtBytes(down)}',
+      trailingColor: const Color(0xFF34D399),
+      live: live,
+      onTap: () => showDetailsSheet(context, 'تفاصيل الجلسة', s),
+    );
+  }
+
+  Widget _invoiceRow(Map inv) {
+    final (date, time) = _dt(pick(inv, ['created_at', 'date', 'issued_at']));
+    final amount = asNum(pick(inv, ['amount', 'total', 'price']));
+    return _row(
+      icon: Icons.receipt_outlined,
+      color: AppConfig.accent,
+      title: date,
+      sub: time,
+      trailing: amount == null ? '' : '−${amount.abs().toStringAsFixed(2)}',
+      trailingColor: const Color(0xFFF87171),
+      onTap: () => showDetailsSheet(context, 'تفاصيل الفاتورة', inv),
     );
   }
 }

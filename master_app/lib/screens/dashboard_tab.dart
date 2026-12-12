@@ -82,9 +82,12 @@ class _DashboardTabState extends State<DashboardTab> {
         'search': '',
       });
       bool isWithdraw(Map o) {
-        final dr = asNum(o['dr']), cr = asNum(o['cr']), amount = asNum(o['amount']);
+        final dr = asNum(pick(o, ['dr', 'debit', 'withdraw'])), cr = asNum(pick(o, ['cr', 'credit', 'deposit']));
+        final amount = asNum(o['amount']);
+        final op = '${pick(o, ['operation', 'type', 'transaction_type']) ?? ''}'.toLowerCase();
         if (dr != null && dr > 0) return true;
         if (cr != null && cr > 0) return false;
+        if (op.contains('withdraw') || op.contains('سحب') || op.contains('debit')) return true;
         return amount != null && amount < 0;
       }
       _ops = asList(res).whereType<Map>().where(isWithdraw).take(5).toList();
@@ -298,26 +301,6 @@ class _DashboardTabState extends State<DashboardTab> {
                 ..._ops.map(_opRow),
             ]),
           ),
-          const SizedBox(height: 14),
-
-          // ---------- كل البيانات
-          Container(
-            decoration: BoxDecoration(color: AppConfig.surface, borderRadius: BorderRadius.circular(20)),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Theme(
-              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                leading: const Icon(Icons.list_alt, color: AppConfig.accent),
-                title: const Text('كل بيانات الحساب', style: TextStyle(fontWeight: FontWeight.bold)),
-                children: flatScalars(d)
-                    .entries
-                    .where((e) => !e.key.contains('password') && !e.key.contains('token'))
-                    .map((e) => InfoRow(e.key, e.value))
-                    .toList(),
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -340,12 +323,14 @@ class _DashboardTabState extends State<DashboardTab> {
       );
 
   Widget _opRow(Map o) {
-    final desc = '${pick(o, ['description', 'comment', 'type', 'notes']) ?? 'سحب'}';
-    final dr = asNum(o['dr']);
-    final amount = asNum(o['amount']);
+    final desc = '${pick(o, ['description', 'comment', 'notes', 'operation', 'type']) ?? 'سحب'}';
+    final dr = asNum(pick(o, ['dr', 'debit', 'withdraw']));
+    final amount = asNum(pick(o, ['amount', 'value']));
     final value = (dr != null && dr > 0) ? dr : (amount?.abs() ?? 0);
-    final after = pick(o, ['balance', 'balance_after']);
-    return Container(
+    final after = pick(o, ['balance', 'balance_after', 'new_balance', 'current_balance']);
+    return GestureDetector(
+      onTap: () => showDetailsSheet(context, 'تفاصيل العملية', o),
+      child: Container(
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: AppConfig.surface2, borderRadius: BorderRadius.circular(14)),
@@ -375,6 +360,7 @@ class _DashboardTabState extends State<DashboardTab> {
             Text('الرصيد: ${fmtMoney(after)}', style: const TextStyle(color: AppConfig.accent, fontSize: 11)),
         ]),
       ]),
+    ),
     );
   }
 }

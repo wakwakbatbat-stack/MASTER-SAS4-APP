@@ -129,3 +129,74 @@ Future<bool> confirm(BuildContext context, String title, String body) async {
   );
   return r ?? false;
 }
+
+
+/// تسميات عربية لأشهر حقول SAS في شاشة التفاصيل
+const Map<String, String> fieldLabels = {
+  'acctstarttime': 'البداية', 'acctstoptime': 'النهاية', 'acctsessiontime': 'المدة (ثانية)',
+  'acctsessiontime_human': 'المدة', 'framedipaddress': 'IP', 'callingstationid': 'MAC',
+  'acctoutputoctets': 'التنزيل', 'acctinputoctets': 'الرفع', 'nasipaddress': 'السيرفر (NAS)',
+  'acctterminatecause': 'سبب الإنهاء', 'invoice_number': 'رقم الفاتورة', 'amount': 'المبلغ',
+  'created_at': 'التاريخ', 'description': 'البيان', 'comment': 'ملاحظات', 'paid': 'مدفوعة',
+  'balance': 'الرصيد', 'cr': 'دائن', 'dr': 'مدين', 'type': 'النوع', 'operation': 'العملية',
+  'due_date': 'تاريخ الاستحقاق', 'status': 'الحالة', 'username': 'اليوزر',
+};
+
+/// تفاصيل أي عنصر (جلسة / فاتورة / عملية) في شيت من تحت
+void showDetailsSheet(BuildContext context, String title, Map item) {
+  String fmtVal(String k, dynamic v) {
+    if (v == null) return '-';
+    if (k.endsWith('octets')) return fmtBytesShared(v);
+    return '$v';
+  }
+
+  final entries = item.entries.where((e) => e.value != null && '${e.value}'.isNotEmpty && e.value is! Map && e.value is! List).toList();
+  showModalBottomSheet(
+    context: context,
+    showDragHandle: true,
+    backgroundColor: AppConfig.surface,
+    isScrollControlled: true,
+    builder: (c) => Directionality(
+      textDirection: TextDirection.rtl,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.75),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+            const SizedBox(height: 10),
+            ...entries.map((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    SizedBox(
+                      width: 120,
+                      child: Text(fieldLabels['${e.key}'] ?? '${e.key}', style: const TextStyle(color: AppConfig.textMuted)),
+                    ),
+                    Expanded(
+                      child: Text(fmtVal('${e.key}', e.value),
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ]),
+                )),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+String fmtBytesShared(dynamic v) {
+  final n = num.tryParse('$v');
+  if (n == null) return '$v';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  double x = n.toDouble();
+  var i = 0;
+  while (x >= 1024 && i < u.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  return '${i == 0 ? x.toStringAsFixed(0) : x.toStringAsFixed(2)} ${u[i]}';
+}
