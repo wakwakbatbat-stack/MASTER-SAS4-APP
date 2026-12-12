@@ -275,7 +275,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           Text('اختار البرنامج اللي بيوصلك منه إشعار استلام الفلوس، والتحليل الذكي بيقرا الإشعار ويأكد التحويل للعميل.',
               style: TextStyle(color: kMuted, fontSize: 12)),
           const SizedBox(height: 8),
-          _appPicker('برنامج المحفظة (فودافون كاش)', Icons.account_balance_wallet_outlined, _vfPkgs, Settings.kVfPkgs),
+          _appPicker('برامج المحافظ (فودافون كاش، AxisPay، أي محفظة)', Icons.account_balance_wallet_outlined, _vfPkgs, Settings.kVfPkgs),
           _appPicker('برنامج إنستاباي', Icons.flash_on_outlined, _ipaPkgs, Settings.kIpaPkgs),
           const Divider(),
           _permTile(_notif, 'قراءة الإشعارات', 'مفعّلة — الإشعارات بتتبعت تلقائي', 'لازم تتفعل عشان التأكيد التلقائي',
