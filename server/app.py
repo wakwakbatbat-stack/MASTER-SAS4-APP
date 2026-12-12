@@ -1232,6 +1232,10 @@ def _all_profiles():
 def sas_probe(path: str):
     """للتشخيص فقط: قراءة أول 3 صفوف من جدول في SAS (index/... أو report/...) — مفيش أي تعديل."""
     path = path.strip().lstrip("/")
+    if re.fullmatch(r"(resources|forms?|config|settings)(/[A-Za-z_]+)*", path):
+        # قراءة بس لإعدادات اللوحة (تعريف الفورمات) — GET على مسارات قراءة معروفة بس
+        status, j = sas_or_502(sas_admin.request, "GET", path)
+        return {"path": path, "status": status, "body": j}
     if not re.fullmatch(r"(index|report)/[A-Za-z_]+(/\d+)?", path):
         raise HTTPException(400, "مسار غير مسموح")
     status, j = sas_or_502(sas_admin.request, "POST", path,
