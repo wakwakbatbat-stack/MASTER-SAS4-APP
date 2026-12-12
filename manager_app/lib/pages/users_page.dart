@@ -189,6 +189,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     final disabled = u['enabled'] != null && !_truthy(u['enabled']);
     return CardBox(
       color: bg,
+      borderColor: bg.withValues(alpha: (bg.a * 2.2).clamp(0.0, 1.0)),
       child: InkWell(
         onTap: () async {
           final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => UserDetailPage(user: u)));
@@ -214,7 +215,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
                   decoration: BoxDecoration(
                     color: on ? const Color(0xFF22C55E) : Colors.grey,
                     shape: BoxShape.circle,
-                    border: Border.all(color: bg, width: 2),
+                    border: Border.all(color: kBg, width: 2),
                   ),
                 ),
               ),

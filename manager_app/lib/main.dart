@@ -18,10 +18,11 @@ const kSurface = Color(0xFF171B24);
 const kSurface2 = Color(0xFF1F2430);
 const kMuted = Color(0xFF9CA3AF);
 // ألوان حالة المشترك
-const kStRed = Color(0xFF7F1D1D); // الأيام خلصت
-const kStYellow = Color(0xFF7A5A00); // الجيجات خلصت والأيام لسه
-const kStGreen = Color(0xFF14532D); // صالح ومتصل
-const kStGrey = Color(0xFF262B36); // صالح وغير متصل
+// ألوان شفافة فوق الخلفية الداكنة + إطار بنفس اللون
+const kStRed = Color(0x47EF4444); // الأيام خلصت
+const kStYellow = Color(0x47EAB308); // الجيجات خلصت والأيام لسه
+const kStGreen = Color(0x3D22C55E); // صالح ومتصل
+const kStGrey = Color(0x1FFFFFFF); // صالح وغير متصل
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -167,7 +168,8 @@ class Pill extends StatelessWidget {
 class CardBox extends StatelessWidget {
   final Widget child;
   final Color? color;
-  const CardBox({super.key, required this.child, this.color});
+  final Color? borderColor;
+  const CardBox({super.key, required this.child, this.color, this.borderColor});
   @override
   Widget build(BuildContext context) => Container(
         margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
@@ -175,7 +177,7 @@ class CardBox extends StatelessWidget {
         decoration: BoxDecoration(
           color: color ?? kSurface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          border: Border.all(color: borderColor ?? Colors.white.withValues(alpha: 0.06)),
         ),
         child: child,
       );
