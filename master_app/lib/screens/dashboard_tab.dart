@@ -367,8 +367,10 @@ class _DashboardTabState extends State<DashboardTab> {
         ),
         const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text('−${fmtMoney(value)}',
-              textDirection: TextDirection.ltr, style: const TextStyle(color: Color(0xFFF87171), fontWeight: FontWeight.w800)),
+          Text('−${value.toStringAsFixed(2)}',
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(color: Color(0xFFF87171), fontWeight: FontWeight.w800, fontSize: 15)),
+          const Text('سحب', style: TextStyle(color: Color(0xFFF87171), fontSize: 11)),
           if (after != null)
             Text('الرصيد: ${fmtMoney(after)}', style: const TextStyle(color: AppConfig.accent, fontSize: 11)),
         ]),
