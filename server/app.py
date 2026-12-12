@@ -894,69 +894,47 @@ def sas_or_502(fn, *a, **kw):
         raise HTTPException(502, str(e))
 
 
-def _profile_limit_bytes(pid, pname):
-    """حد الباقة بالبايت: من بيانات البروفايل في SAS، ولو مش موجود من اسمها (مثلاً «50 جيجا»)."""
-    prof = None
+def _profile_details(pid):
+    """profile/{id} من SAS: traffic_amount بالميجا، price و vat."""
+    if pid in (None, ""):
+        return {}
+    def fn():
+        status, j = sas_admin.request("GET", f"profile/{pid}")
+        return _data(j) if status < 400 else {}
     try:
-        for p in load_profiles():
-            if (pid is not None and str(p["id"]) == str(pid)) or (pname and p["name"] == pname):
-                prof = p
-                break
+        return cached(f"prof:{pid}", 600, fn)
     except SasError:
-        pass
-    t = prof.get("traffic") if prof else None
+        return {}
+
+
+def _profile_limit_bytes(pid, pname=None):
+    """حد الباقة بالبايت من profile/{id} (traffic_amount بالميجا لو limit_traffic=1)."""
+    d = _profile_details(pid)
     try:
-        t = float(t) if t not in (None, "", 0, "0") else None
+        mb = float(d.get("traffic_amount") or 0)
     except (TypeError, ValueError):
-        t = None
-    if t:
-        if t >= 10 ** 7:
-            return t                      # بايت
-        if t >= 1024:
-            return t * 1024 * 1024        # ميجا
-        return t * 1024 ** 3              # جيجا
-    name = (prof or {}).get("name") or pname or ""
-    # «ميجا» في اسم الباقة غالبًا سرعة مش كمية، فبناخد الجيجا والتيرا بس
-    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(جيجا|جيجابايت|gb|تيرا|tb)", str(name), re.I)
-    if not m:
-        return None
-    n, u = float(m.group(1).replace(",", ".")), m.group(2).lower()
-    if u in ("تيرا", "tb"):
-        return n * 1024 ** 4
-    return n * 1024 ** 3
+        mb = 0
+    if mb > 0 and str(d.get("limit_traffic", 1)) != "0":
+        return mb * 1024 * 1024
+    return None
+
+
+def _num(v):
+    """«EGP 340.00» أو "340.000" → 340.0"""
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = re.search(r"-?\d+(?:\.\d+)?", str(v or "").replace(",", ""))
+    return float(m.group(0)) if m else None
 
 
 def _user_balance(uid):
     status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
-    try:
-        return float(_first(_data(j), "balance", "credit") or 0)
-    except (TypeError, ValueError):
-        return 0.0
+    return _num(_first(_data(j), "balance")) or 0.0
 
 
-def _activation_price(uid):
-    """سعر تجديد الباقة الحالية للمشترك."""
-    try:
-        status, j = sas_admin.request("GET", f"user/activationData/{uid}")
-        d = _data(j)
-        v = _first(d, "price", "total", "amount", "unit_price", "profile_price", "user_price", "cost")
-        if v not in (None, ""):
-            return float(v)
-    except (SasError, TypeError, ValueError):
-        pass
-    status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
-    u = _data(j)
-    pid = _first(u, "profile_id", "profile_details.id")
-    v = _first(u, "profile_details.price")
-    if v in (None, ""):
-        for p in load_profiles():
-            if str(p["id"]) == str(pid):
-                v = p.get("price")
-                break
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        raise HTTPException(400, "مش عارف سعر الباقة من SAS — فعّل من رصيد المدير")
+def _activation_data(uid):
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/activationData/{uid}")
+    return _data(j)
 
 
 def _mask(v):
@@ -1014,27 +992,11 @@ def user_overview(uid: int, refresh: bool = False):
             status, j = sas_admin.request("GET", f"user/debt/{uid}")
             if status < 400:
                 d = _data(j)
-                debt = _first(d, "debt", "amount", "total", "value") if isinstance(d, dict) else d
+                debt = _first(d, "total", "debt") if isinstance(d, dict) else d
         except SasError:
             pass
-        remaining = _first(info, "remaining_traffic", "remaining_rxtx", "traffic.remaining", "remaining.traffic")
-        limit = _first(info, "traffic_limit", "profile_details.traffic", "profile.traffic_limit", "limits.rxtx_bytes")
-        used = _first(info, "used_traffic", "consumed_traffic", "traffic.used", "rxtx")
-        try:
-            rem_f = float(remaining) if remaining is not None else None
-            lim_f = float(limit) if limit not in (None, "", 0, "0") else None
-            if rem_f is None and lim_f and used is not None:
-                rem_f = max(0.0, lim_f - float(used))
-        except (TypeError, ValueError):
-            rem_f, lim_f = None, None
-        if rem_f is not None and not lim_f:
-            lim_f = _profile_limit_bytes(_first(info, "profile_id", "profile_details.id"),
-                                         _first(info, "profile_name", "profile_details.name", "profile.name"))
-        if rem_f is not None and not lim_f and used is not None:
-            try:
-                lim_f = rem_f + float(used) if float(used) > 0 else None
-            except (TypeError, ValueError):
-                pass
+        rem_f = _num(info.get("remaining_rxtx"))          # بايت، ممكن سالب
+        lim_f = _profile_limit_bytes(_first(info, "profile_id"))
         exp = _first(info, "expiration", "expiration_date")
         days = _first(info, "remaining_days")
         return {
@@ -1047,8 +1009,8 @@ def user_overview(uid: int, refresh: bool = False):
             "remaining_traffic": rem_f,
             "traffic_limit": lim_f,
             "percent": max(0.0, min(100.0, round(rem_f / lim_f * 100, 1))) if rem_f is not None and lim_f else None,
-            "balance": _first(info, "balance", "credit"),
-            "debt": debt,
+            "balance": _num(_first(info, "balance", "credit")),
+            "debt": abs(_num(debt) or 0) if debt is not None else None,
             "online": _first(info, "online_status", "online"),
             "enabled": _first(info, "enabled"),
         }
@@ -1075,16 +1037,15 @@ def user_edit(uid: int, body: UserEditIn):
     changes = {k: v for k, v in body.fields.items() if v is not None}
     new_username = changes.pop("username", None)
     if new_username and new_username != current.get("username"):
-        sas_or_502(sas_admin.call, "POST", f"user/rename/{uid}", {"username": new_username, "new_username": new_username},
-                   "تغيير اسم المستخدم")
+        sas_or_502(sas_admin.call, "POST", f"user/rename/{uid}", {"new_username": new_username}, "تغيير اسم المستخدم")
         current["username"] = new_username
-    if changes.get("password") in ("", None):
-        changes.pop("password", None)
+    password = changes.pop("password", None)
+    if password:
+        sas_or_502(sas_admin.call, "POST", "user/password",
+                   {"user_id": uid, "new_password": password, "confirm_password": password}, "تغيير كلمة السر")
     if changes:
         merged = {k: v for k, v in current.items() if not isinstance(v, (dict, list))}
         merged.update(changes)
-        if "password" in changes:
-            merged["confirm_password"] = changes["password"]
         sas_or_502(sas_admin.call, "PUT", f"user/{uid}", merged, "حفظ البيانات")
     _cache.pop(f"ov:{uid}", None)
     _cache.pop("users", None)
@@ -1101,19 +1062,22 @@ def user_delete(uid: int):
 
 @app.get("/api/manager/users/{uid}/extensions", dependencies=[Depends(manager_auth)])
 def user_extensions(uid: int):
-    for path in (f"user/extensionData/{uid}", f"allowedExtensions/{uid}"):
-        status, j = sas_or_502(sas_admin.request, "GET", path)
-        rows = SasAdmin._rows(j)
-        if not rows and isinstance(j, dict):
-            d = _data(j)
-            for k in ("extensions", "data", "items"):
-                if isinstance(d.get(k), list):
-                    rows = d[k]
-                    break
-        if status < 400 and rows:
-            return {"data": [{"id": _first(r, "id", "extension_id"), "name": _first(r, "name") or "-",
-                              "price": _first(r, "price", "cost"), "raw": r} for r in rows]}
-    return {"data": []}
+    """نفس لوحة SAS: user/extensionData/{user} ← profile_id، ثم allowedExtensions/{profile_id}."""
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/extensionData/{uid}")
+    pid = _first(_data(j), "profile_id")
+    if pid is None:
+        return {"data": []}
+    status, j = sas_or_502(sas_admin.request, "GET", f"allowedExtensions/{pid}")
+    out = []
+    for r in SasAdmin._rows(j):
+        eid = _first(r, "id")
+        d = _profile_details(eid)
+        price = _num(d.get("price") if d else _first(r, "price"))
+        vat = _num(d.get("vat")) if d else 0
+        cost = round(price + price * (vat or 0), 2) if price is not None else None
+        out.append({"id": eid, "name": _first(r, "name") or d.get("name") or "-", "price": cost,
+                    "traffic_mb": d.get("traffic_amount") if d else None})
+    return {"data": out}
 
 
 @app.get("/api/manager/users/{uid}/activation", dependencies=[Depends(manager_auth)])
@@ -1141,33 +1105,30 @@ def user_action(uid: int, a: UserActionIn):
     note = a.comment or "من تطبيق المدير"
     act = a.action
     if act == "activate":
-        # من رصيد المدير: بيتسجل مدفوع على طول (مش دين).
-        # من رصيد المشترك: لو رصيده مكفي بيتفعّل من رصيده، ولو مش مكفي بيتفعّل والفرق بيتخصم بالسالب من رصيده.
+        # نفس طلب لوحة SAS: user/activate {method, user_id, units, money_collected, comments, user_price, issue_invoice, transaction_id, activation_units}
+        ad = _activation_data(uid)
+        price = _num(ad.get("n_required_amount")) or _num(ad.get("user_price")) or 0
+        base = {"user_id": uid, "units": 1, "activation_units": 1, "money_collected": 1, "issue_invoice": 1,
+                "user_price": ad.get("user_price"), "comments": note, "transaction_id": tid, "pin": ""}
         if a.method == "user":
-            price = _activation_price(uid)
-            bal = _user_balance(uid)
+            bal = _num(ad.get("user_balance")) or 0
             if bal >= price:
-                payload = {"user_id": uid, "method": "user_balance", "activate_by_user_balance": 1,
-                           "using_user_balance": 1, "activation_units": 1, "money_collected": 1,
-                           "issue_invoice": 1, "comments": note, "transaction_id": tid}
-                res = sas_or_502(sas_admin.call, "POST", "user/activate", payload, "التفعيل")
+                res = sas_or_502(sas_admin.call, "POST", "user/activate", {**base, "method": "user_balance"}, "التفعيل")
             else:
-                payload = {"user_id": uid, "method": "credit", "activation_units": 1, "money_collected": 1,
-                           "issue_invoice": 1, "comments": note + " (من رصيد المشترك)", "transaction_id": tid}
-                res = sas_or_502(sas_admin.call, "POST", "user/activate", payload, "التفعيل")
+                # الرصيد مش مكفي: تفعيل من رصيد المدير وخصم السعر من رصيد المشترك (الباقي بالسالب)
+                res = sas_or_502(sas_admin.call, "POST", "user/activate",
+                                 {**base, "method": "credit", "comments": note + " (من رصيد المشترك)"}, "التفعيل")
                 sas_or_502(sas_admin.call, "POST", "user/withdraw",
                            {"user_id": uid, "amount": price, "comment": "تجديد الباقة — الباقي بالسالب",
                             "transaction_id": _uuid.uuid4().hex}, "خصم سعر الباقة من رصيد المشترك")
         else:
-            payload = {"user_id": uid, "method": "credit", "activation_units": 1, "money_collected": 1,
-                       "issue_invoice": 1, "comments": note, "transaction_id": tid}
-            res = sas_or_502(sas_admin.call, "POST", "user/activate", payload, "التفعيل")
+            res = sas_or_502(sas_admin.call, "POST", "user/activate", {**base, "method": "credit"}, "التفعيل")
     elif act == "change_profile":
         if not a.profile_id:
             raise HTTPException(400, "اختار الباقة")
-        payload = {"user_id": uid, "profile_id": a.profile_id, "new_profile_id": a.profile_id,
-                   "change_type": "immediate" if a.immediate else "schedule", "comments": note, "transaction_id": tid}
-        res = sas_or_502(sas_admin.call, "POST", "user/changeProfile", payload, "تغيير الباقة")
+        res = sas_or_502(sas_admin.call, "POST", "user/changeProfile",
+                         {"user_id": uid, "profile_id": a.profile_id,
+                          "change_type": "immediate" if a.immediate else "schedule"}, "تغيير الباقة")
     elif act in ("deposit", "withdraw"):
         if not a.amount or a.amount <= 0:
             raise HTTPException(400, "اكتب المبلغ")
@@ -1175,35 +1136,36 @@ def user_action(uid: int, a: UserActionIn):
                          {"user_id": uid, "amount": a.amount, "comment": note, "transaction_id": tid},
                          "الإيداع" if act == "deposit" else "السحب")
     elif act == "add_traffic":
+        # نفس لوحة SAS: user/addTraffic {user_id, target: rxtx_mbytes, amount (ميجا), comment, transaction_id}
         if not a.amount:
             raise HTTPException(400, "اكتب الكمية")
-        unit = (a.unit or "GB").upper()
-        mb = a.amount * (1024 if unit == "GB" else 1)
-        payload = {"user_id": uid, "amount": a.amount, "unit": unit, "traffic": mb, "traffic_mb": mb,
-                   "bytes": int(mb * 1024 * 1024), "traffic_type": "rxtx", "comments": note, "transaction_id": tid}
-        res = sas_or_502(sas_admin.call, "POST", "user/addTraffic", payload, "إضافة الرصيد")
+        mb = a.amount * (1024 if (a.unit or "GB").upper() == "GB" else 1)
+        res = sas_or_502(sas_admin.call, "POST", "user/addTraffic",
+                         {"user_id": uid, "target": "rxtx_mbytes", "amount": round(mb, 3), "comment": note,
+                          "transaction_id": tid}, "إضافة الرصيد")
     elif act == "extend":
+        # نفس لوحة SAS: user/extend {user_id, profile_id: <الخدمة>, method: user_balance, transaction_id}
         if not a.extension_id:
             raise HTTPException(400, "اختار الخدمة الإضافية")
         ext = next((e for e in user_extensions(uid)["data"] if str(e["id"]) == str(a.extension_id)), None)
-        price = None
-        try:
-            price = float(ext["price"]) if ext and ext.get("price") not in (None, "") else None
-        except (TypeError, ValueError):
-            pass
+        if not ext:
+            raise HTTPException(400, "الخدمة دي مش متاحة لباقة المشترك")
         bal = _user_balance(uid)
+        price = ext.get("price")
         if price is not None and bal < price:
             raise HTTPException(400, f"رصيد المشترك {bal:g} {CURRENCY} مش كفاية — سعر الخدمة {price:g} {CURRENCY}")
         res = sas_or_502(sas_admin.call, "POST", "user/extend",
-                         {"user_id": uid, "extension_id": a.extension_id, "extension": a.extension_id,
-                          "id": a.extension_id, "method": "user_balance", "using_user_balance": 1,
-                          "extend_using_user_balance": 1, "comments": note, "transaction_id": tid},
-                         "الخدمة الإضافية")
+                         {"user_id": uid, "profile_id": a.extension_id, "method": "user_balance",
+                          "transaction_id": tid}, "الخدمة الإضافية")
     elif act == "pay_debt":
-        payload = {"user_id": uid, "comment": note, "transaction_id": tid}
-        if a.amount:
-            payload["amount"] = a.amount
-        res = sas_or_502(sas_admin.call, "POST", "user/payDebt", payload, "دفع الدين")
+        status, j = sas_or_502(sas_admin.request, "GET", f"user/debt/{uid}")
+        total = abs(_num(_first(_data(j), "total")) or 0)
+        amount = a.amount or total
+        if amount <= 0:
+            raise HTTPException(400, "مفيش دين على المشترك")
+        res = sas_or_502(sas_admin.call, "POST", "user/payDebt",
+                         {"user_id": uid, "amount": amount, "comment": note, "transaction_id": tid,
+                          "is_loan": False}, "دفع الدين")
     elif act == "end":
         # إنهاء الباقة: الانتهاء = دلوقتي
         status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
