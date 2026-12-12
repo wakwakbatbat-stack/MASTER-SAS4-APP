@@ -7,6 +7,10 @@ on:
         description: "Build run id to test"
         required: true
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   smoke:
     runs-on: ubuntu-latest
