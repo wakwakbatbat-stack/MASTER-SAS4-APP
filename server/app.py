@@ -674,6 +674,72 @@ def manager_profiles(refresh: bool = False):
     return {"data": profiles, "total": len(profiles)}
 
 
+class ProfileIn(BaseModel):
+    fields: dict
+    base_id: Optional[int] = None
+
+
+_PROFILE_SKIP = {"id", "created_at", "updated_at", "deleted_at", "created_by"}
+
+
+def _drop_profile_caches(pid=None):
+    for k in ("profiles", "all_profiles", "users"):
+        _cache.pop(k, None)
+    if pid is not None:
+        _cache.pop(f"prof:{pid}", None)
+
+
+@app.get("/api/manager/profiles/{pid}", dependencies=[Depends(manager_auth)])
+def profile_get(pid: int):
+    status, j = sas_or_502(sas_admin.request, "GET", f"profile/{pid}")
+    if status >= 400:
+        raise HTTPException(502, f"SAS رد بخطأ ({status})")
+    return {"data": _data(j)}
+
+
+@app.put("/api/manager/profiles/{pid}", dependencies=[Depends(manager_auth)])
+def profile_update(pid: int, body: ProfileIn):
+    """تعديل الباقة: بنبعت بيانات الباقة كاملة زي فورم لوحة SAS بعد تعديل الحقول المطلوبة."""
+    status, j = sas_or_502(sas_admin.request, "GET", f"profile/{pid}")
+    cur = _data(j)
+    if not cur:
+        raise HTTPException(404, "الباقة مش موجودة")
+    cur.update({k: v for k, v in body.fields.items() if k not in _PROFILE_SKIP})
+    sas_or_502(sas_admin.call, "PUT", f"profile/{pid}", cur, "تعديل الباقة")
+    _drop_profile_caches(pid)
+    return {"ok": True}
+
+
+@app.post("/api/manager/profiles", dependencies=[Depends(manager_auth)])
+def profile_create(body: ProfileIn):
+    """باقة جديدة: بناخد إعدادات باقة موجودة كأساس (علشان كل حقول SAS المطلوبة تكون موجودة) ونغيّر اللي اتكتب."""
+    base_id = body.base_id
+    if base_id is None:
+        rows = load_profiles(True)
+        if not rows:
+            raise HTTPException(400, "مفيش باقة موجودة ناخد منها الإعدادات")
+        base_id = rows[0]["id"]
+    status, j = sas_or_502(sas_admin.request, "GET", f"profile/{base_id}")
+    data = {k: v for k, v in _data(j).items() if k not in _PROFILE_SKIP}
+    data.update({k: v for k, v in body.fields.items() if k not in _PROFILE_SKIP})
+    if not str(data.get("name") or "").strip():
+        raise HTTPException(400, "اكتب اسم الباقة")
+    res = sas_or_502(sas_admin.call, "POST", "profile", data, "إضافة الباقة")
+    _drop_profile_caches()
+    return {"ok": True, "id": (res.get("data") or {}).get("id") if isinstance(res, dict) and isinstance(res.get("data"), dict) else None}
+
+
+@app.delete("/api/manager/profiles/{pid}", dependencies=[Depends(manager_auth)])
+def profile_delete(pid: int):
+    n = sum(1 for u in load_users(True) if str(u.get("profile_id")) == str(pid))
+    if n:
+        raise HTTPException(400, f"مينفعش تمسح الباقة دي — عليها {n} مشترك")
+    sas_or_502(sas_admin.call, "DELETE", f"profile/{pid}", None, "حذف الباقة")
+    _drop_profile_caches(pid)
+    log.warning("profile %s deleted by manager", pid)
+    return {"ok": True}
+
+
 @app.post("/api/manager/messages", dependencies=[Depends(manager_auth)])
 def send_message(m: MessageIn):
     if not m.body.strip():

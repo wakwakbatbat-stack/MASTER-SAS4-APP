@@ -14,7 +14,7 @@ import urllib.request
 OUT = "/tmp/sas_diag.txt"
 KEYS = ["addTraffic", "user/activate", "activate(", "user/extend", "extend(", "user/withdraw", "user/deposit",
         "changeProfile", "payDebt", "extensionData", "allowedExtensions", "activationData", "user/overview",
-        "traffic_type", "user_balance"]
+        "traffic_type", "user_balance", 'post("profile"', 'put("profile/', 'delete("profile/', '"profile/"+']
 lines = []
 
 
@@ -22,8 +22,9 @@ def out(s=""):
     lines.append(str(s))
 
 
-files = [f for f in glob.glob("/opt/sas4/site/admin/**/*.js", recursive=True)
-         if os.path.getsize(f) < 30_000_000]
+files = [f for f in glob.glob("/opt/sas4/site/admin/frontend/*.js") if os.path.getsize(f) < 30_000_000]
+if len(sys.argv) > 2:
+    KEYS = sys.argv[2:]
 print("بيقرا ملفات لوحة SAS...", flush=True)
 out("===== files =====")
 for f in files:

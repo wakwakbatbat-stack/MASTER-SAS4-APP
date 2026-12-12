@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../main.dart';
+import 'profile_edit_page.dart';
 import 'users_page.dart';
 
 /// كل البروفيلات المتاحة في SAS مع عدد المشتركين في كل بروفيل
@@ -50,9 +51,17 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
     if (_error != null && _items.isEmpty) return ErrorBox(_error!, () => _load(refresh: true));
     final total = _items.fold<int>(0, (s, p) => s + ((p['users_count'] as num?)?.toInt() ?? 0));
 
-    return RefreshIndicator(
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'new_profile',
+        onPressed: () => _open(null, 0),
+        icon: const Icon(Icons.add),
+        label: const Text('باقة جديدة'),
+      ),
+      body: RefreshIndicator(
       onRefresh: () => _load(refresh: true),
-      child: ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
+      child: ListView(padding: const EdgeInsets.only(top: 12, bottom: 90), children: [
         CardBox(
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
             _stat('بروفيل', '${_items.length}'),
@@ -61,7 +70,14 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
         ),
         ..._items.map(_card),
       ]),
+      ),
     );
+  }
+
+  Future<void> _open(dynamic id, int count) async {
+    final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => ProfileEditPage(id: id == null ? null : int.tryParse('$id'), usersCount: count)));
+    if (changed == true) _load(refresh: true);
   }
 
   Widget _stat(String label, String v) => Column(children: [
@@ -79,9 +95,7 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
     final count = (p['users_count'] as num?)?.toInt() ?? 0;
     return CardBox(
       child: InkWell(
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => UsersPage(initialProfile: '${p['name']}')),
-        ),
+        onTap: () => _open(p['id'], count),
         child: Row(children: [
           Container(
             width: 44,
@@ -98,11 +112,21 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
               Text('ID: ${p['id']}', style: TextStyle(color: kMuted, fontSize: 11)),
             ]),
           ),
-          Column(children: [
-            Text('$count', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-            const Text('مشترك', style: TextStyle(fontSize: 11)),
-          ]),
-          const Icon(Icons.chevron_left),
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => UsersPage(initialProfile: '${p['name']}')),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Column(children: [
+                Text('$count', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const Text('مشترك', style: TextStyle(fontSize: 11, color: kAccent)),
+              ]),
+            ),
+          ),
+          const SizedBox(width: 4),
+          const Icon(Icons.edit_outlined, size: 20, color: kMuted),
         ]),
       ),
     );
