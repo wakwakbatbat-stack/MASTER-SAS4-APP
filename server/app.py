@@ -262,13 +262,18 @@ def _match_notifications():
     - فودافون كاش: بالرقم اللي العميل كتبه قبل التحويل (لازم يطابق الرقم اللي في الإشعار) + المبلغ
     - إنستاباي: بالمبلغ بس (تحويل لحظي) — أقدم طلب معلّق بنفس المبلغ
     - لو التحليل مش متأكد أو الرقم مش موجود/مختلف → الطلب يروح «قيد المراجعة»"""
-    notifs = q("SELECT * FROM sms WHERE source='notification' AND status IN ('unmatched','uncertain') AND received_at > ? "
-               "ORDER BY received_at", (now() - SMS_WINDOW_MIN * 60,))
+    # الإشعار ممكن يوصل متأخر (موبايل المدير كان من غير نت) — بنحسب المهلة من وقت وصوله للسيرفر،
+    # وبنطابقه حتى مع الطلبات اللي العميل رفع لها صورة (قيد المراجعة) أو اللي مدتها خلصت
+    notifs = q("SELECT * FROM sms WHERE source='notification' AND status IN ('unmatched','uncertain') "
+               "AND (received_at > ? OR created_at > ?) ORDER BY received_at",
+               (now() - SMS_WINDOW_MIN * 60, now() - SMS_WINDOW_MIN * 60))
     for n in notifs:
         if n["amount"] is None:
             continue
-        cands = [r for r in q("SELECT * FROM requests WHERE status IN ('pending','awaiting_proof') AND method=? "
-                              "AND created_at > ? ORDER BY created_at", (n["method"], n["received_at"] - SMS_WINDOW_MIN * 60))
+        cands = [r for r in q("SELECT * FROM requests WHERE method=? AND created_at BETWEEN ? AND ? AND ("
+                              "status IN ('pending','awaiting_proof','expired') OR (status='review' AND sms_id IS NULL)) "
+                              "ORDER BY created_at",
+                              (n["method"], n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
                  if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
         if not cands:
             continue

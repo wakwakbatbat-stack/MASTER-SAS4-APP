@@ -22,7 +22,14 @@ class NotifListener : NotificationListenerService() {
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val poll = object : Runnable {
         override fun run() {
-            Thread { try { Alerts.check(this@NotifListener) } catch (e: Exception) { } }.start()
+            Thread {
+                try {
+                    // لو النت رجع: ابعت الإشعارات المتأجلة فورًا، وبعدين شيّك على الطلبات المعلّقة
+                    Forwarder.flush(this@NotifListener,
+                        getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE))
+                    Alerts.check(this@NotifListener)
+                } catch (e: Exception) { }
+            }.start()
             handler.postDelayed(this, 60_000)
         }
     }
@@ -82,10 +89,34 @@ class NotifListener : NotificationListenerService() {
         Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
         handler.removeCallbacks(poll)
         handler.post(poll)   // كل دقيقة: فيه طلبات مستنية موافقة؟
+        // أول ما النت يرجع: ابعت المتأجل على طول
+        try {
+            if (netCb == null && Build.VERSION.SDK_INT >= 24) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                netCb = object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) {
+                        Thread {
+                            try {
+                                Thread.sleep(3000)
+                                Forwarder.flush(this@NotifListener, prefs)
+                                Alerts.check(this@NotifListener)
+                            } catch (e: Exception) { }
+                        }.start()
+                    }
+                }
+                cm.registerDefaultNetworkCallback(netCb!!)
+            }
+        } catch (e: Exception) { }
     }
+
+    private var netCb: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onListenerDisconnected() {
         handler.removeCallbacks(poll)
+        try {
+            netCb?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) }
+        } catch (e: Exception) { }
+        netCb = null
     }
 
     private fun pkgs(prefs: SharedPreferences, key: String): Set<String> =
