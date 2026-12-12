@@ -226,6 +226,24 @@ class SasAdmin:
             return rows
         raise SasError(f"تعذر قراءة البروفيلات من SAS ({last or status})")
 
+    def list_profiles_table(self):
+        """جدول كل الباقات زي صفحة Profiles في لوحة SAS (فيه باقات الـ extended اللي مش بتظهر في list/profile)."""
+        out, page = [], 1
+        while page < 20:
+            status, j = self._post("index/profile", {
+                "page": page, "count": 500, "sortBy": "name", "direction": "asc", "search": "",
+                "columns": ["id", "name", "price", "type", "enabled", "traffic_amount", "users_count"],
+            })
+            if status >= 400:
+                raise SasError(f"SAS رفض طلب جدول الباقات ({status})")
+            rows = self._rows(j)
+            out.extend(rows)
+            total = self._total(j)
+            if not rows or len(rows) < 500 or (total is not None and len(out) >= total):
+                break
+            page += 1
+        return out
+
     def list_addons(self):
         """الباقات الإضافية (Addons) المتعرّفة في SAS."""
         last = None

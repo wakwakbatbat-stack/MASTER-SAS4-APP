@@ -894,6 +894,30 @@ def sas_or_502(fn, *a, **kw):
         raise HTTPException(502, str(e))
 
 
+def _all_profiles():
+    """كل الباقات من جدول SAS (index/profile)، ولو فشل من list/profile."""
+    def fn():
+        try:
+            rows = sas_admin.list_profiles_table()
+            if rows:
+                return rows
+        except SasError as e:
+            log.warning("index/profile: %s", e)
+        return sas_admin.list_profiles()
+    return cached("all_profiles", 300, fn)
+
+
+@app.get("/api/manager/profiles/all", dependencies=[Depends(manager_auth)])
+def all_profiles_raw():
+    """للتشخيص: جدول الباقات زي ما SAS بيرجعه."""
+    try:
+        rows = sas_admin.list_profiles_table()
+        src = "index/profile"
+    except SasError as e:
+        rows, src = sas_admin.list_profiles(), f"list/profile ({e})"
+    return {"source": src, "count": len(rows), "data": rows}
+
+
 def _profile_details(pid):
     """profile/{id} من SAS: traffic_amount بالميجا، price و vat."""
     if pid in (None, ""):
@@ -1072,8 +1096,8 @@ def user_extensions(uid: int):
     # باقات الجيجات الإضافية في SAS اسمها فيه «extended» — بنعرضها كلها لو الباقة مش محدد لها خدمات
     try:
         allowed = {str(_first(r, "id")) for r in rows}
-        rows = rows + [{"id": p["id"], "name": p["name"]} for p in load_profiles()
-                       if "extend" in str(p.get("name") or "").lower() and str(p["id"]) not in allowed]
+        rows = rows + [{"id": _first(p, "id"), "name": _first(p, "name")} for p in _all_profiles()
+                       if "extend" in str(_first(p, "name") or "").lower() and str(_first(p, "id")) not in allowed]
     except SasError:
         pass
     out = []
