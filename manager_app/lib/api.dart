@@ -25,6 +25,26 @@ class Settings {
   static const kQueue = 'sms_queue';
   static const defaultSenders = 'VF-Cash,VFCash,Vodafone,InstaPay';
 
+  // متسجلين جوه التطبيق نفسه — مش محتاج تكتبهم تاني بعد إعادة التنزيل.
+  // المفتاح بييجي من GitHub Secret اسمه MANAGER_KEY وقت البناء.
+  static const defaultLocal = 'http://192.168.70.77:8090';
+  static const defaultExternal = 'http://prince2ahmed.ddns.net:8090';
+  static const defaultKey = String.fromEnvironment('MANAGER_KEY');
+
+  /// لو الإعدادات فاضية (أول تشغيل / بعد إعادة التنزيل) بيحط القيم المتسجلة.
+  /// بيكتبها في التخزين علشان مستقبل الرسائل (Kotlin) يشوفها كمان.
+  static Future<void> ensureDefaults() async {
+    final p = await prefs();
+    Future<void> fill(String k, String v) async {
+      if (v.isNotEmpty && (p.getString(k) ?? '').trim().isEmpty) await p.setString(k, v);
+    }
+
+    await fill(kLocal, defaultLocal);
+    if ((p.getString(kServer) ?? '').trim().isEmpty) await fill(kExternal, defaultExternal);
+    await fill(kKey, defaultKey);
+    await fill(kSenders, defaultSenders);
+  }
+
   static Future<SharedPreferences> prefs() async {
     final p = await SharedPreferences.getInstance();
     await p.reload(); // مستقبل الرسائل (Kotlin) بيكتب في نفس الملف

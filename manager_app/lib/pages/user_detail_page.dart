@@ -69,42 +69,40 @@ class _UserDetailPageState extends State<UserDetailPage> {
 
   // ---------------- العمليات ----------------
   Future<void> _activate() async {
-    var method = 'manager';
-    var asDebt = false;
-    final ok = await showDialog<bool>(
+    final bal = num.tryParse('${_ov?['balance'] ?? ''}');
+    final method = await showModalBottomSheet<String>(
       context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          title: const Text('تفعيل / تجديد الباقة'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('الدفع من:'),
-            const SizedBox(height: 6),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'manager', label: Text('رصيد المدير')),
-                ButtonSegment(value: 'user', label: Text('رصيد المشترك')),
-              ],
-              selected: {method},
-              onSelectionChanged: (s) => set(() => method = s.first),
-            ),
-            const SizedBox(height: 8),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: asDebt,
-              onChanged: (v) => set(() => asDebt = v ?? false),
-              title: const Text('تسجيل المبلغ كدين على المشترك'),
-              subtitle: const Text('لو ماستلمتش الفلوس منه دلوقتي'),
-            ),
+      showDragHandle: true,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('تفعيل / تجديد الباقة', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 14),
+            _choice(c, 'manager', Icons.account_balance_wallet_outlined, kAccent, 'من رصيد المدير',
+                'بيتسجل مدفوع على طول'),
+            const SizedBox(height: 10),
+            _choice(c, 'user', Icons.person_outline, Colors.indigo, 'من رصيد المشترك',
+                'رصيده الحالي ${bal == null ? '-' : money(bal)} — لو مش مكفي الباقي بيتخصم بالسالب'),
           ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('تفعيل')),
-          ],
         ),
       ),
     );
-    if (ok == true) await _act({'action': 'activate', 'method': method, 'as_debt': asDebt}, 'تم التفعيل');
+    if (method != null) await _act({'action': 'activate', 'method': method}, 'تم التفعيل');
   }
+
+  Widget _choice(BuildContext c, String v, IconData icon, Color color, String title, String sub) => Material(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        child: ListTile(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          leading: Icon(icon, color: color),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text(sub),
+          onTap: () => Navigator.pop(c, v),
+        ),
+      );
 
   Future<void> _changeProfile() async {
     List<dynamic> profiles = [];
@@ -238,27 +236,41 @@ class _UserDetailPageState extends State<UserDetailPage> {
       snack(context, 'مفيش خدمات إضافية متاحة لباقة المشترك ده', error: true);
       return;
     }
+    final bal = num.tryParse('${_ov?['balance'] ?? ''}');
     final picked = await showModalBottomSheet<Map>(
       context: context,
       showDragHandle: true,
       builder: (c) => Directionality(
         textDirection: TextDirection.rtl,
         child: ListView(shrinkWrap: true, children: [
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text('شراء خدمة إضافية', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const Text('شراء خدمة إضافية', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Text('بتتخصم من رصيد المشترك: ${bal == null ? '-' : money(bal)}',
+                textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600)),
           ),
           for (final e in items.whereType<Map>())
-            ListTile(
-              leading: const Icon(Icons.add_chart, color: kAccent),
-              title: Text('${e['name']}'),
-              trailing: e['price'] != null ? Text(money(e['price'])) : null,
-              onTap: () => Navigator.pop(c, e),
-            ),
+            Builder(builder: (_) {
+              final price = num.tryParse('${e['price'] ?? ''}');
+              final short = price != null && bal != null && bal < price;
+              return ListTile(
+                leading: Icon(Icons.add_chart, color: short ? Colors.grey : kAccent),
+                title: Text('${e['name']}'),
+                subtitle: short ? const Text('الرصيد مش كفاية', style: TextStyle(color: Colors.red)) : null,
+                trailing: price != null ? Text(money(price), style: const TextStyle(fontWeight: FontWeight.bold)) : null,
+                onTap: () {
+                  if (short) {
+                    snack(context, 'رصيد المشترك ${money(bal)} مش كفاية للخدمة دي (${money(price)})', error: true);
+                    return;
+                  }
+                  Navigator.pop(c, e);
+                },
+              );
+            }),
         ]),
       ),
     );
-    if (picked != null) await _act({'action': 'extend', 'extension_id': picked['id']}, 'تم إضافة ${picked['name']}');
+    if (picked != null) await _act({'action': 'extend', 'extension_id': picked['id']}, 'تم إضافة ${picked['name']} وخصمها من رصيد المشترك');
   }
 
   Future<void> _payDebt() async {
@@ -295,22 +307,18 @@ class _UserDetailPageState extends State<UserDetailPage> {
   }
 
   Future<void> _delete() async {
-    final ctrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded, color: Colors.red, size: 40),
         title: const Text('حذف المشترك نهائيًا'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('الحذف مش بيترجع. للتأكيد اكتب اسم المستخدم: $_username'),
-          const SizedBox(height: 10),
-          TextField(controller: ctrl, textDirection: TextDirection.ltr),
-        ]),
+        content: Text('هيتم حذف $_username وكل بياناته من SAS، والحذف مش بيترجع. متأكد؟'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(c, ctrl.text.trim() == _username),
-            child: const Text('حذف'),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('أيوه، احذف'),
           ),
         ],
       ),

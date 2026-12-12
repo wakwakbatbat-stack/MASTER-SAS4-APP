@@ -13,8 +13,11 @@ import 'pages/users_page.dart';
 const kPrimary = Color(0xFF1E1E2E);
 const kAccent = Color(0xFF00A383);
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Settings.ensureDefaults();
+  } catch (_) {}
   runApp(const ManagerApp());
 }
 
