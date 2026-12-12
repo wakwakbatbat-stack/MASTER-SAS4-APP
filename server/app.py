@@ -1429,6 +1429,52 @@ def my_traffic(type: str = "daily", month: Optional[int] = None, year: Optional[
     return _traffic(_client_uid(user), "monthly" if type == "monthly" else "daily", month or t.month, year or t.year)
 
 
+def _sessions_between(uid, d_from, d_to):
+    """جلسات المشترك اللي بدأت بين يومين (شاملين) — index/UserSessions/{id} الأحدث الأول، بنقلب الصفحات لحد ما نعدي البداية"""
+    lo, hi = d_from.strftime("%Y-%m-%d"), d_to.strftime("%Y-%m-%d")
+    out = []
+    for page in range(1, 31):
+        status, j = sas_or_502(sas_admin.request, "POST", f"index/UserSessions/{uid}",
+                               {"page": page, "count": 100, "sortBy": "acctstarttime", "direction": "desc", "search": ""})
+        rows = SasAdmin._rows(j)
+        if not rows:
+            break
+        for r in rows:
+            day = str(r.get("acctstarttime") or "")[:10]
+            if lo <= day <= hi:
+                out.append(r)
+        last = str(rows[-1].get("acctstarttime") or "")[:10]
+        if len(rows) < 100 or (last and last < lo):
+            break
+    return out
+
+
+@app.get("/api/my/sessions")
+def my_sessions(date_from: str, date_to: Optional[str] = None, user=Depends(client_user)):
+    """جلسات العميل في يوم أو فترة (YYYY-MM-DD) — لتفاصيل الاستهلاك اليومي والشهري"""
+    try:
+        f = datetime.strptime(date_from[:10], "%Y-%m-%d")
+        t = datetime.strptime((date_to or date_from)[:10], "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "التاريخ غلط")
+    rows = _sessions_between(_client_uid(user), f, t)
+    def num(v):
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    data = [{
+        "start": r.get("acctstarttime"), "stop": r.get("acctstoptime"),
+        "duration": r.get("acctsessiontime"), "ip": r.get("framedipaddress"),
+        "mac": r.get("callingstationid"), "download": num(r.get("acctoutputoctets")),
+        "upload": num(r.get("acctinputoctets")),
+        "profile": (r.get("profile_details") or {}).get("name") if isinstance(r.get("profile_details"), dict) else None,
+        "terminate": r.get("acctterminatecause"), "nas": r.get("nasipaddress"), "device": r.get("oui"),
+    } for r in rows]
+    return {"data": data, "count": len(data),
+            "sum_download": sum(x["download"] for x in data), "sum_upload": sum(x["upload"] for x in data)}
+
+
 @app.get("/api/manager/users/{uid}/activation", dependencies=[Depends(manager_auth)])
 def user_activation_data(uid: int):
     status, j = sas_or_502(sas_admin.request, "GET", f"user/activationData/{uid}")

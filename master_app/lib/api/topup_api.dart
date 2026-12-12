@@ -98,8 +98,13 @@ class TopupApi {
   Future<Map<String, dynamic>> buyExtension(dynamic id) async =>
       Map<String, dynamic>.from(await _req('POST', '/api/extensions/buy', {'extension_id': id}) as Map);
 
-  Future<Map<String, dynamic>> myTraffic(int month, int year) async =>
-      Map<String, dynamic>.from(await _req('GET', '/api/my/traffic?type=daily&month=$month&year=$year') as Map);
+  /// type: daily = كل يوم في الشهر، monthly = كل شهر في السنة
+  Future<Map<String, dynamic>> myTraffic(int month, int year, {String type = 'daily'}) async =>
+      Map<String, dynamic>.from(await _req('GET', '/api/my/traffic?type=$type&month=$month&year=$year') as Map);
+
+  /// جلسات العميل اللي بدأت بين يومين (YYYY-MM-DD)
+  Future<Map<String, dynamic>> mySessions(String from, String to) async => Map<String, dynamic>.from(
+      await _req('GET', '/api/my/sessions?date_from=$from&date_to=$to', null, const Duration(seconds: 40)) as Map);
 
   Future<Map<String, dynamic>> addons() async => Map<String, dynamic>.from(await _req('GET', '/api/addons') as Map);
 
