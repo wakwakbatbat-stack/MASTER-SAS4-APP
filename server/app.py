@@ -809,8 +809,47 @@ def norm_user(u, profiles_by_id):
     }
 
 
+_EXP_UNITS = {0: "يوم", 1: "شهر", 2: "ساعة", 3: "دقيقة"}   # زي لوحة SAS: profileExpiryResolver
+
+
+def _profile_full(p):
+    """الباقة بالسعر والحجم والمدة: جدول index/profile + تفاصيل profile/{id}"""
+    pid = _first(p, "id", "profile_id")
+    d = {}
+    try:
+        d = _profile_details(pid) or {}
+    except Exception:  # noqa
+        d = {}
+    row = dict(p)
+    for k, v in d.items():
+        if row.get(k) in (None, ""):
+            row[k] = v
+    n = norm_profile(row)
+    mb = _num(row.get("traffic_amount"))
+    if n["traffic"] is None and mb:
+        n["traffic"] = (f"{mb / 1024:g} GB" if mb >= 1024 else f"{mb:g} MB")
+    amt = _num(row.get("expiration_amount"))
+    if amt:
+        n["duration"] = f"{amt:g} {_EXP_UNITS.get(int(_num(row.get('expiration_unit')) or 0), 'يوم')}"
+    rate = _num(row.get("downrate"))
+    n["speed"] = f"{rate:g}" if rate else None
+    if n["price"] is not None:
+        try:
+            n["price"] = round(float(n["price"]) * (1 + float(_num(row.get("vat")) or 0)), 2)
+        except (TypeError, ValueError):
+            pass
+    return n
+
+
 def load_profiles(refresh=False):
-    return cached("profiles", 300, lambda: [norm_profile(p) for p in sas_admin.list_profiles()], refresh)
+    def fn():
+        if refresh:
+            _cache.pop("all_profiles", None)
+        rows = _all_profiles()
+        # من غير الـ Extension (type 3) — دي بتظهر في "خدمة إضافية"
+        rows = [r for r in rows if str(_first(r, "type")) != "3"]
+        return [_profile_full(r) for r in rows]
+    return cached("profiles", 300, fn, refresh)
 
 
 def load_users(refresh=False):
