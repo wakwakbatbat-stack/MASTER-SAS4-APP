@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import re
+import requests
 import sqlite3
 import threading
 import time
@@ -2150,3 +2151,43 @@ _PORTAL = os.getenv("PORTAL_DIR") or next((d for d in ("/opt/master-src/server/p
 if _PORTAL:
     from fastapi.staticfiles import StaticFiles
     app.mount("/portal", StaticFiles(directory=_PORTAL, html=True), name="portal")
+
+
+# اللوحة شغالة كمان على نفس بورت سيرفر الشحن (8090) من غير أي إعداد في الراوتر:
+#   /           → اللوحة
+#   /user/...   → بوابة المشترك في SAS (نفس اللي بيستخدمه برنامج العميل)
+#   /topup/...  → نفس API سيرفر الشحن (اللوحة بتنادي عليه بالاسم ده)
+@app.middleware("http")
+async def _topup_prefix(request, call_next):
+    p = request.scope.get("path", "")
+    if p == "/topup" or p.startswith("/topup/"):
+        request.scope["path"] = p[len("/topup"):] or "/"
+        request.scope["raw_path"] = request.scope["path"].encode()
+    return await call_next(request)
+
+
+@app.get("/", include_in_schema=False)
+def _root():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/portal/" if _PORTAL else "/app")
+
+
+from fastapi import Request as _Req  # noqa: E402
+
+
+@app.api_route("/user/{path:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+async def _sas_user_proxy(path: str, request: _Req):
+    """بوابة المشترك في SAS عن طريق سيرفر الشحن — علشان اللوحة وبرنامج العميل يشتغلوا من بره على 8090"""
+    import asyncio
+    body = await request.body()
+    hdrs = {k: v for k, v in request.headers.items() if k.lower() in ("authorization", "content-type", "accept", "accept-language")}
+    url = f"{SAS_HOST.rstrip('/')}/user/{path}"
+    def go():
+        return requests.request(request.method, url, params=dict(request.query_params), data=body or None,
+                                headers=hdrs, timeout=30, allow_redirects=False)
+    try:
+        r = await asyncio.get_event_loop().run_in_executor(None, go)
+    except requests.RequestException:
+        raise HTTPException(502, "تعذر الاتصال بسيرفر SAS")
+    keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "cache-control", "location")}
+    return Response(content=r.content, status_code=r.status_code, headers=keep)
