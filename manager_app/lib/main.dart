@@ -9,6 +9,7 @@ import 'pages/requests_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sms_page.dart';
 import 'pages/journal_page.dart';
+import 'pages/tickets_page.dart';
 import 'pages/users_page.dart';
 
 const kPrimary = Color(0xFF171B24);
@@ -134,6 +135,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     const titles = ['المشتركين', 'البروفيلات', 'طلبات الشحن', 'رسائل التحويل', 'الإعدادات'];
     return Scaffold(
       appBar: AppBar(title: Text(titles[_index]), actions: [
+        IconButton(
+          tooltip: 'تذاكر الدعم',
+          icon: const Icon(Icons.support_agent),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TicketsPage())),
+        ),
         IconButton(
           tooltip: 'سجل الرصيد',
           icon: const Icon(Icons.account_balance_wallet_outlined),

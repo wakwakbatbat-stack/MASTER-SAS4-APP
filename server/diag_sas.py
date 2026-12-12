@@ -27,10 +27,12 @@ def out(s=""):
 files = sorted({f for pat in ("/opt/sas4/site/admin/frontend/*.js", "/opt/sas4/site/user/*.js", "/opt/sas4/site/user/**/*.js")
                 for f in glob.glob(pat, recursive=True) if os.path.getsize(f) < 30_000_000})
 PROBES = []
+APIS = []
 if len(sys.argv) > 2:
     # "probe:index/xxx" = جرّب جدول قراءة بس من SAS (أول 3 صفوف)، والباقي كلمات بندوّر عليها في ملفات اللوحة
     PROBES = [a[6:] for a in sys.argv[2:] if a.startswith("probe:")]
-    KEYS = [a for a in sys.argv[2:] if not a.startswith("probe:")]
+    APIS = [a[4:] for a in sys.argv[2:] if a.startswith("api:")]   # api:/api/manager/... = رد سيرفر الشحن نفسه
+    KEYS = [a for a in sys.argv[2:] if not a.startswith(("probe:", "api:"))]
 print("بيقرا ملفات لوحة SAS...", flush=True)
 out("===== files =====")
 for f in files:
@@ -84,6 +86,13 @@ try:
     out(json.dumps(profiles, ensure_ascii=False, indent=1))
 except Exception as e:
     out(f"raw error: {e}")
+
+for pth in APIS:
+    out(f"\n===== api {pth} =====")
+    try:
+        out(json.dumps(get(pth), ensure_ascii=False, indent=1)[:8000])
+    except Exception as e:
+        out(f"api error: {e}")
 
 for pth in PROBES:
     out(f"\n===== probe {pth} =====")

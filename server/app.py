@@ -717,8 +717,16 @@ def pending_count():
     rows = q("SELECT id, username, amount, method FROM requests WHERE status IN ('review','failed') "
              "OR (status='awaiting_proof' AND proof_path IS NOT NULL) ORDER BY id DESC")
     last = rows[0] if rows else None
-    return {"count": len(rows), "last_id": last["id"] if last else 0,
-            "last": f"{last['username']} — {last['amount']:g} {CURRENCY} ({METHOD_NAMES.get(last['method'], last['method'])})" if last else ""}
+    out = {"count": len(rows), "last_id": last["id"] if last else 0,
+           "last": f"{last['username']} — {last['amount']:g} {CURRENCY} ({METHOD_NAMES.get(last['method'], last['method'])})" if last else ""}
+    try:   # تذاكر الدعم المفتوحة (إشعار منفصل)
+        open_t = [t for t in _tickets_table() if str(t.get("closed")) != "1"]
+        lt = max(open_t, key=lambda t: int(t.get("id") or 0)) if open_t else None
+        out.update(tickets=len(open_t), ticket_last_id=int(lt["id"]) if lt else 0,
+                   ticket_last=f"{_ticket_user(lt)} — {lt.get('subject') or ''}" if lt else "")
+    except Exception as e:  # noqa
+        log.warning("tickets count: %s", e)
+    return out
 
 
 @app.get("/api/manager/sms", dependencies=[Depends(manager_auth)])
@@ -1839,3 +1847,75 @@ def journal_list(date_from: str, date_to: Optional[str] = None, direction: str =
             "net": (tot.get("tin") or 0) - (tot.get("tout") or 0),
             "count": tot.get("n") or 0, "count_in": tot.get("nin") or 0, "count_out": tot.get("nout") or 0,
             "sync": _journal_status()}
+
+
+
+# ---------------------------------------------------------------- تذاكر الدعم (نفس لوحة SAS)
+# index/tickets (جدول) — GET ticket/{id} — POST ticket {thread_id, message} — POST ticket/close {thread_id, is_solved}
+# POST ticket/create {user_id, subject} — DELETE ticket/{id}
+def _tickets_table(refresh=False):
+    def fn():
+        status, j = sas_admin.request("POST", "index/tickets",
+                                      {"page": 1, "count": 200, "sortBy": "id", "direction": "desc", "search": ""})
+        if status >= 400:
+            raise SasError(f"SAS رفض قائمة التذاكر ({status})")
+        return SasAdmin._rows(j)
+    return cached("tickets", 45, fn, refresh)
+
+
+def _ticket_user(t):
+    ud = t.get("user_details") if isinstance(t.get("user_details"), dict) else {}
+    return _first(t, "username", "user_details.username") or ud.get("username") or \
+        " ".join(x for x in [ud.get("firstname") or "", ud.get("lastname") or ""] if x) or "-"
+
+
+@app.get("/api/manager/tickets", dependencies=[Depends(manager_auth)])
+def tickets_list(refresh: bool = False):
+    rows = sas_or_502(_tickets_table, refresh)
+    data = [{
+        "id": t.get("id"), "subject": t.get("subject"), "username": _ticket_user(t),
+        "name": " ".join(x for x in [_first(t, "user_details.firstname") or "", _first(t, "user_details.lastname") or ""] if x),
+        "user_id": _first(t, "user_id", "user_details.id"),
+        "closed": str(t.get("closed")) == "1", "solved": str(t.get("solved")) == "1",
+        "created_at": t.get("created_at"), "updated_at": t.get("updated_at"),
+    } for t in rows]
+    return {"data": data, "open": sum(1 for d in data if not d["closed"])}
+
+
+@app.get("/api/manager/tickets/{tid}", dependencies=[Depends(manager_auth)])
+def ticket_get(tid: int):
+    status, j = sas_or_502(sas_admin.request, "GET", f"ticket/{tid}")
+    if status >= 400:
+        raise HTTPException(502, f"SAS رد بخطأ ({status})")
+    return {"data": _data(j)}
+
+
+class TicketMsgIn(BaseModel):
+    message: str
+
+
+@app.post("/api/manager/tickets/{tid}/reply", dependencies=[Depends(manager_auth)])
+def ticket_reply(tid: int, m: TicketMsgIn):
+    if len(m.message.strip()) < 2:
+        raise HTTPException(400, "اكتب الرد")
+    sas_or_502(sas_admin.call, "POST", "ticket", {"thread_id": tid, "message": m.message.strip()}, "الرد")
+    _cache.pop("tickets", None)
+    return {"ok": True}
+
+
+class TicketCloseIn(BaseModel):
+    solved: bool = True
+
+
+@app.post("/api/manager/tickets/{tid}/close", dependencies=[Depends(manager_auth)])
+def ticket_close(tid: int, c: TicketCloseIn):
+    sas_or_502(sas_admin.call, "POST", "ticket/close", {"thread_id": tid, "is_solved": c.solved}, "قفل التذكرة")
+    _cache.pop("tickets", None)
+    return {"ok": True}
+
+
+@app.delete("/api/manager/tickets/{tid}", dependencies=[Depends(manager_auth)])
+def ticket_delete(tid: int):
+    sas_or_502(sas_admin.call, "DELETE", f"ticket/{tid}", None, "حذف التذكرة")
+    _cache.pop("tickets", None)
+    return {"ok": True}

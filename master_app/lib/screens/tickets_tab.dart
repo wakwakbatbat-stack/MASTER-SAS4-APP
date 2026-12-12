@@ -91,7 +91,10 @@ class _TicketsTabState extends State<TicketsTab> {
 
   Widget _ticketCard(dynamic t) {
     final subject = pick(t, ['subject', 'title'])?.toString() ?? 'تذكرة';
-    final status = pick(t, ['status_name', 'status'])?.toString();
+    final closed = pick(t, ['closed']);
+    final status = closed != null
+        ? ('$closed' == '1' || closed == true ? ('${pick(t, ['solved'])}' == '1' ? 'اتحلت' : 'مقفولة') : 'مفتوحة')
+        : pick(t, ['status_name', 'status'])?.toString();
     final date = pick(t, ['created_at', 'date']);
     final id = pick(t, ['id', 'ticket_id']);
     return GestureDetector(
@@ -142,7 +145,8 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
     }
     setState(() => _sending = true);
     try {
-      await SasApi.instance.post(Endpoints.tickets, {'subject': _subject.text.trim(), 'body': _body.text.trim()});
+      // نفس بوابة المشترك في SAS: POST ticket {subject, message}
+      await SasApi.instance.post(Endpoints.tickets, {'subject': _subject.text.trim(), 'message': _body.text.trim()});
       if (!mounted) return;
       showSnack(context, 'تم إرسال التذكرة');
       Navigator.pop(context, true);
@@ -200,11 +204,11 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
   Future<void> _load() async {
     try {
       final res = await SasApi.instance.get('${Endpoints.tickets}/${widget.id}');
-      final t = asMap(res);
-      final msgs = pick(t, ['replies', 'messages', 'comments', 'responses']);
+      final body = res is Map && res['data'] != null ? res['data'] : res;
+      final t = body is Map ? Map<String, dynamic>.from(body) : <String, dynamic>{};
       setState(() {
         _ticket = t;
-        _messages = msgs is List ? msgs : [];
+        _messages = ticketMessages(body);
         _error = null;
       });
     } on SasException catch (e) {
@@ -221,7 +225,8 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
     if (text.isEmpty) return;
     setState(() => _sending = true);
     try {
-      await SasApi.instance.post('${Endpoints.tickets}/${widget.id}', {'body': text});
+      // نفس بوابة المشترك في SAS: POST ticket/{id} {message}
+      await SasApi.instance.post('${Endpoints.tickets}/${widget.id}', {'message': text});
       _reply.clear();
       await _load();
     } on SasException catch (e) {
@@ -244,15 +249,14 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
           title: widget.subject,
           icon: Icons.confirmation_number_outlined,
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (pick(t, ['body', 'message', 'description']) != null)
+            if (_messages.isEmpty && pick(t, ['body', 'message', 'description']) != null)
               Text(pick(t, ['body', 'message', 'description']).toString()),
             const SizedBox(height: 8),
             Text(fmtDate(pick(t, ['created_at'])), style: TextStyle(color: AppConfig.textMuted, fontSize: 12)),
           ]),
         ),
         ..._messages.map((m) {
-          final fromAdmin = pick(m, ['is_admin', 'admin', 'manager_id']) != null &&
-              pick(m, ['is_admin', 'admin', 'manager_id']).toString() != '0';
+          final fromAdmin = ticketFromManager(m);
           return Align(
             alignment: fromAdmin ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
             child: Container(
@@ -266,7 +270,7 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (fromAdmin)
                   const Text('الدعم الفني', style: TextStyle(fontWeight: FontWeight.bold, color: AppConfig.primary, fontSize: 12)),
-                Text(pick(m, ['body', 'message', 'reply', 'comment'])?.toString() ?? ''),
+                Text(pick(m, ['message', 'body', 'reply', 'comment', 'content'])?.toString() ?? ''),
                 const SizedBox(height: 4),
                 Text(fmtDate(pick(m, ['created_at'])), style: TextStyle(color: AppConfig.textMuted, fontSize: 11)),
               ]),
@@ -305,4 +309,46 @@ class _TicketDetailsScreenState extends State<TicketDetailsScreen> {
       ]),
     );
   }
+}
+
+
+/// رسايل التذكرة من رد SAS (ticket/{id}) — بندوّر على أول قايمة فيها رسايل
+List ticketMessages(dynamic v, [int depth = 0]) {
+  if (depth > 3 || v == null) return const [];
+  if (v is List) {
+    final maps = v.whereType<Map>().toList();
+    if (maps.isNotEmpty && maps.any((m) => m.containsKey('message') || m.containsKey('body') || m.containsKey('content'))) {
+      return maps;
+    }
+    return const [];
+  }
+  if (v is Map) {
+    for (final k in ['messages', 'replies', 'thread', 'posts', 'comments', 'responses', 'data']) {
+      final r = ticketMessages(v[k], depth + 1);
+      if (r.isNotEmpty) return r;
+    }
+    for (final e in v.values) {
+      if (e is List || e is Map) {
+        final r = ticketMessages(e, depth + 1);
+        if (r.isNotEmpty) return r;
+      }
+    }
+  }
+  return const [];
+}
+
+/// الرسالة من الإدارة؟ (رد المدير)
+bool ticketFromManager(dynamic m) {
+  if (m is! Map) return false;
+  bool truthy(dynamic x) => x != null && x != false && '$x' != '0' && '$x' != '' && '$x' != 'null';
+  for (final k in ['is_manager', 'from_manager', 'is_admin', 'admin', 'manager_reply']) {
+    if (m.containsKey(k)) return truthy(m[k]);
+  }
+  for (final k in ['sender_type', 'writer_type', 'type', 'sender', 'author_type']) {
+    final v = '${m[k] ?? ''}'.toLowerCase();
+    if (v.contains('manager') || v.contains('admin')) return true;
+    if (v.contains('user')) return false;
+  }
+  if (m.containsKey('manager_id')) return truthy(m['manager_id']);
+  return false;
 }

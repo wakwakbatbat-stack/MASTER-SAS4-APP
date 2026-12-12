@@ -19,11 +19,13 @@ import org.json.JSONObject
 object Alerts {
     private const val CHANNEL = "reviews"
     private const val NOTIF_ID = 4401
+    private const val TICKET_ID = 4402
 
     fun check(context: Context) {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val body = Forwarder.get(context, prefs, "/api/manager/pending-count") ?: return
         val j = try { JSONObject(body) } catch (e: Exception) { return }
+        checkTickets(context, j)
         val count = j.optInt("count", 0)
         val lastId = j.optLong("last_id", 0)
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
@@ -63,6 +65,44 @@ object Alerts {
             .setContentIntent(pi)
             .build()
         try { nm.notify(NOTIF_ID, n) } catch (e: SecurityException) { }
+    }
+
+    /** تذاكر الدعم المفتوحة: إشعار منفصل + صفارة لما تيجي تذكرة جديدة */
+    private fun checkTickets(context: Context, j: JSONObject) {
+        if (!j.has("tickets")) return
+        val count = j.optInt("tickets", 0)
+        val lastId = j.optLong("ticket_last_id", 0)
+        val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
+        val seen = state.getLong("ticket_last_id", -1)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (seen < 0) {   // أول مرة: مانطلعش إشعار بالتذاكر القديمة
+            state.edit().putLong("ticket_last_id", lastId).apply()
+            return
+        }
+        if (count <= 0) {
+            nm.cancel(TICKET_ID)
+            return
+        }
+        if (lastId <= seen) return
+        state.edit().putLong("ticket_last_id", lastId).apply()
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+            val ch = NotificationChannel(CHANNEL, "طلبات مستنية موافقة", NotificationManager.IMPORTANCE_HIGH)
+            ch.setShowBadge(true)
+            nm.createNotificationChannel(ch)
+        }
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val pi = PendingIntent.getActivity(context, 1, launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(context.applicationInfo.icon)
+            .setContentTitle("تذكرة دعم جديدة")
+            .setContentText(j.optString("ticket_last", "افتح «تذاكر الدعم»"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        try { nm.notify(TICKET_ID, n) } catch (e: SecurityException) { }
+        beep()
     }
 
     /** صفارة لمدة ثانيتين */
