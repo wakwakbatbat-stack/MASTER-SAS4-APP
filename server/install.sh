@@ -71,13 +71,14 @@ if [ -d "$DIR/venv" ] && { [ ! -x "$DIR/venv/bin/pip" ] || ! "$DIR/venv/bin/pyth
   rm -rf "$DIR/venv"   # venv ناقص أو بإصدار مش مناسب
 fi
 if [ ! -d "$DIR/venv" ]; then
-  if ! $PY -m venv "$DIR/venv"; then
-    # ensurepip مش موجود (بيحصل على Ubuntu 18.04): نعمل venv من غير pip ونسطّبه
+  if ! $PY -m venv "$DIR/venv" 2>/dev/null || [ ! -x "$DIR/venv/bin/pip" ]; then
+    # Ubuntu 18.04: python3.8 ناقصها ensurepip/distutils — نستخدم uv يجيب Python 3.11 كاملة في فولدر لوحدها
     rm -rf "$DIR/venv"
-    $PY -m venv --without-pip "$DIR/venv"
-    PYV=$($PY -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-    curl -fsSL "https://bootstrap.pypa.io/pip/$PYV/get-pip.py" -o /tmp/get-pip.py || curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-    "$DIR/venv/bin/python" /tmp/get-pip.py -q
+    echo "==> هسطّب Python 3.11 مستقلة عن طريق uv (مش هتأثر على النظام)"
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    uv venv --seed -p 3.11 "$DIR/venv"
   fi
 fi
 "$DIR/venv/bin/pip" install -q --upgrade pip
