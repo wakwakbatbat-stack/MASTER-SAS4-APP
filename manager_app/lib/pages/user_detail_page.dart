@@ -302,6 +302,100 @@ class _UserDetailPageState extends State<UserDetailPage> {
     }
   }
 
+  bool get _stopped {
+    final en = _ov?['enabled'] ?? widget.user['enabled'];
+    return en != null && !(en == 1 || en == true || '$en' == '1');
+  }
+
+  Future<void> _toggleStop() async {
+    if (_stopped) {
+      final ok = await _confirm('تشغيل المشترك', 'هيرجع $_username يشتغل بنفس باقته ورصيده. متأكد؟', 'تشغيل');
+      if (ok) await _act({'action': 'enable'}, 'تم تشغيل المشترك');
+    } else {
+      final ok = await _confirm('إيقاف المشترك',
+          'هيتوقف $_username ويتطرد من الجلسة الحالية فورًا.\nالباقة والأيام والرصيد مش هيتغيروا. متأكد؟', 'إيقاف');
+      if (ok) await _act({'action': 'disable'}, 'تم إيقاف المشترك وطرده من الجلسة');
+    }
+  }
+
+  Future<void> _kick() async {
+    final ok = await _confirm('طرد من الجلسة', 'هيتقطع اتصال $_username الحالي ويقدر يتصل تاني. متأكد؟', 'طرد');
+    if (ok) await _act({'action': 'disconnect'}, 'تم طرد المشترك من الجلسة');
+  }
+
+  Future<void> _days() async {
+    DateTime? cur;
+    try {
+      cur = DateTime.parse('${_ov?['expiration'] ?? widget.user['expiration']}'.replaceFirst(' ', 'T'));
+    } catch (_) {}
+    int delta = 0;
+    final ctl = TextEditingController(text: '0');
+    String fmt(DateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} '
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    DateTime preview() {
+      final now = DateTime.now();
+      final base = (cur != null && (cur.isAfter(now) || delta < 0)) ? cur : now;
+      final n = base.add(Duration(days: delta));
+      return n.isBefore(now) ? now : n;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(builder: (c, set) {
+        void put(int v) => set(() {
+              delta = v;
+              ctl.text = '$v';
+            });
+        final p = preview();
+        return AlertDialog(
+          title: const Text('تعديل الأيام المتبقية'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('الانتهاء الحالي: ${cur == null ? '-' : fmt(cur)}', style: TextStyle(color: kMuted, fontSize: 13)),
+            const SizedBox(height: 14),
+            Row(children: [
+              IconButton.filledTonal(onPressed: () => put(delta - 1), icon: const Icon(Icons.remove)),
+              Expanded(
+                child: TextField(
+                  controller: ctl,
+                  textAlign: TextAlign.center,
+                  keyboardType: const TextInputType.numberWithOptions(signed: true),
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  decoration: const InputDecoration(suffixText: 'يوم'),
+                  onChanged: (v) => set(() => delta = int.tryParse(v.trim()) ?? 0),
+                ),
+              ),
+              IconButton.filledTonal(onPressed: () => put(delta + 1), icon: const Icon(Icons.add)),
+            ]),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, alignment: WrapAlignment.center, children: [
+              for (final v in const [-7, -3, 3, 7, 30])
+                ActionChip(label: Text(v > 0 ? '+$v' : '$v'), onPressed: () => put(delta + v)),
+            ]),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                  color: (delta < 0 ? Colors.red : kAccent).withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
+              child: Text(
+                delta == 0 ? 'اكتب عدد الأيام (بالسالب للنقصان)' : 'الانتهاء الجديد: ${fmt(p)}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: delta == 0 ? null : () => Navigator.pop(c, true), child: const Text('حفظ')),
+          ],
+        );
+      }),
+    );
+    if (ok == true && delta != 0) {
+      await _act({'action': 'set_days', 'days': delta}, delta > 0 ? 'تم زيادة $delta يوم' : 'تم نقص ${-delta} يوم');
+    }
+  }
+
   Future<void> _end() async {
     final ok = await _confirm('إنهاء الباقة', 'الباقة الحالية لـ $_username هتنتهي دلوقتي ويفصل الإنترنت. متأكد؟', 'إنهاء');
     if (ok) await _act({'action': 'end'}, 'تم إنهاء الباقة');
@@ -374,6 +468,11 @@ class _UserDetailPageState extends State<UserDetailPage> {
       (Icons.request_quote_outlined, 'دفع الدين', Colors.brown, _payDebt),
       (Icons.insights_outlined, 'الاستهلاك والجلسات', Colors.cyan,
           () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => UserUsagePage(id: _id, username: _username)))),
+      (Icons.edit_calendar_outlined, 'تعديل الأيام', Colors.lightBlue, _days),
+      _stopped
+          ? (Icons.play_circle_outline, 'تشغيل المشترك', kStGreen, _toggleStop)
+          : (Icons.pause_circle_outline, 'إيقاف المشترك', kStStopped, _toggleStop),
+      (Icons.link_off, 'طرد من الجلسة', Colors.amber, _kick),
       (Icons.edit_note, 'تعديل البيانات', Colors.blueGrey, _edit),
       (Icons.message_outlined, 'رسالة', Colors.blue,
           () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ComposeMessagePage(username: _username)))),
@@ -401,6 +500,7 @@ class _UserDetailPageState extends State<UserDetailPage> {
                               child: Text('${ov['profile_name'] ?? widget.user['profile_name'] ?? '-'}',
                                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
                             ),
+                            if (_stopped) ...[const Pill('موقوف', kStStopped), const SizedBox(width: 6)],
                             Pill(
                               (ov['online'] == 1 || '${ov['online']}' == '1' || ov['online'] == true) ? 'متصل' : 'غير متصل',
                               (ov['online'] == 1 || '${ov['online']}' == '1' || ov['online'] == true) ? Colors.green : Colors.grey,

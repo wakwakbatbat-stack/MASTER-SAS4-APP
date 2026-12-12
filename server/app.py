@@ -11,7 +11,7 @@ import re
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 try:  # Python 3.9+
@@ -1444,7 +1444,27 @@ class UserActionIn(BaseModel):
     profile_id: Optional[int] = None
     extension_id: Optional[int] = None
     immediate: bool = True
+    days: Optional[int] = None            # تعديل الأيام: موجب زيادة، سالب نقصان
     comment: str = ""
+
+
+def _disconnect(uid):
+    """طرد المشترك من جلسته الحالية — نفس لوحة SAS: GET user/disconnect/userid/{id}"""
+    try:
+        sas_admin.request("GET", f"user/disconnect/userid/{uid}")
+        return True
+    except SasError as e:
+        log.warning("disconnect %s failed: %s", uid, e)
+        return False
+
+
+def _parse_dt(v):
+    for fmt_ in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(str(v)[:19], fmt_)
+        except (ValueError, TypeError):
+            continue
+    return None
 
 
 @app.post("/api/manager/users/{uid}/action", dependencies=[Depends(manager_auth)])
@@ -1516,11 +1536,36 @@ def user_action(uid: int, a: UserActionIn):
                          {"user_id": uid, "amount": amount, "comment": note, "transaction_id": tid,
                           "is_loan": False}, "دفع الدين")
     elif act == "end":
-        # إنهاء الباقة: الانتهاء = دلوقتي
+        # إنهاء الباقة: الانتهاء = دلوقتي — نفس لوحة SAS: POST user/expiration {expiration, id}
+        res = sas_or_502(sas_admin.call, "POST", "user/expiration",
+                         {"expiration": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "id": uid}, "إنهاء الباقة")
+        _disconnect(uid)
+    elif act in ("enable", "disable"):
+        # نفس لوحة SAS: POST user/enable | user/disable {user_ids: [id]} — الباقة والرصيد زي ما هم
+        res = sas_or_502(sas_admin.call, "POST", f"user/{act}", {"user_ids": [uid]},
+                         "التشغيل" if act == "enable" else "الإيقاف")
+        if act == "disable":
+            _disconnect(uid)   # يطرده من الجلسة الحالية علشان الإيقاف يتنفذ فورًا
+    elif act == "disconnect":
+        if not _disconnect(uid):
+            raise HTTPException(502, "تعذر طرد المشترك من الجلسة")
+        res = {"message": "تم طرد المشترك من الجلسة"}
+    elif act == "set_days":
+        # تعديل تاريخ الانتهاء بالأيام — نفس لوحة SAS: POST user/expiration {expiration, id}
+        if not a.days:
+            raise HTTPException(400, "اكتب عدد الأيام")
         status, j = sas_or_502(sas_admin.request, "GET", f"user/{uid}")
-        merged = {k: v for k, v in _data(j).items() if not isinstance(v, (dict, list))}
-        merged["expiration"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        res = sas_or_502(sas_admin.call, "PUT", f"user/{uid}", merged, "إنهاء الباقة")
+        cur = _parse_dt(_first(_data(j), "expiration"))
+        nowdt = datetime.now().replace(microsecond=0)
+        base = cur if cur and (cur > nowdt or a.days < 0) else nowdt
+        new_exp = max(base + timedelta(days=a.days), nowdt)
+        res = sas_or_502(sas_admin.call, "POST", "user/expiration",
+                         {"expiration": new_exp.strftime("%Y-%m-%d %H:%M:%S"), "id": uid}, "تعديل الأيام")
+        if new_exp <= nowdt:
+            _disconnect(uid)
+        _cache.pop(f"ov:{uid}", None)
+        log.info("manager set_days %s on user %s: %s -> %s", a.days, uid, cur, new_exp)
+        return {"ok": True, "message": "تم تعديل الأيام", "expiration": new_exp.strftime("%Y-%m-%d %H:%M:%S")}
     else:
         raise HTTPException(400, "عملية غير معروفة")
     _cache.pop(f"ov:{uid}", None)

@@ -23,6 +23,7 @@ const kStRed = Color(0xFFEF4444); // الأيام خلصت
 const kStYellow = Color(0xFFEAB308); // الجيجات خلصت والأيام لسه
 const kStGreen = Color(0xFF22C55E); // صالح ومتصل
 const kStGrey = Color(0xFF9CA3AF); // صالح وغير متصل
+const kStStopped = Color(0xFF8B5CF6); // موقوف من المدير
 
 /// قوة تظليل كروت المشتركين (0.15 – 0.9)
 final statusOpacity = ValueNotifier<double>(0.45);

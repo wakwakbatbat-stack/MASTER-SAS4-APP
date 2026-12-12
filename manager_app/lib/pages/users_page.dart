@@ -122,6 +122,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
           _legend(kStGrey, 'غير متصل'),
           _legend(kStYellow, 'خلص جيجا'),
           _legend(kStRed, 'منتهي'),
+          _legend(kStStopped, 'موقوف'),
           if (_error != null) Icon(Icons.warning_amber, color: Colors.orange.shade700, size: 18),
         ]),
       ),
@@ -162,6 +163,8 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
   /// لون كارت المشترك حسب حالته:
   /// أحمر = الأيام خلصت، أصفر = الجيجات خلصت والأيام لسه، أخضر = صالح ومتصل، رمادي = صالح وغير متصل
   Color _statusColor(Map u, Map? ov) {
+    final en = ov?['enabled'] ?? u['enabled'];
+    if (en != null && !_truthy(en)) return kStStopped;
     final days = ov?['remaining_days'] ?? _daysFromExpiration(u['expiration']);
     if (days is num && days <= 0) return kStRed;
     final rem = num.tryParse('${ov?['remaining_traffic'] ?? ''}');
@@ -235,7 +238,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
             ),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
               Pill('${u['profile_name']}', Colors.white),
-              if (disabled) ...[const SizedBox(height: 4), const Pill('معطّل', Colors.red)],
+              if (disabled) ...[const SizedBox(height: 4), const Pill('موقوف', kStStopped)],
             ]),
           ]),
           const SizedBox(height: 10),
