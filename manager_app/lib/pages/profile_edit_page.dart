@@ -21,6 +21,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   final _up = TextEditingController();
   int _unit = 1; // SAS: 0 يوم، 1 شهر، 2 ساعة
   bool _enabled = true;
+  bool _visible = true; // available_ucp: ظاهرة للعميل في برنامجه
+  int _type = 0; // 3 = باقة إضافية
+  List<Map> _exts = []; // الخدمات الإضافية وهل مسموحة للباقة دي
+  bool _extsLoaded = false;
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -55,6 +59,15 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       _down.text = _s(d['downrate']);
       _up.text = _s(d['uprate']);
       _enabled = '${d['enabled']}' != '0';
+      _visible = '${d['available_ucp']}' == '1';
+      _type = int.tryParse(_s(d['type'])) ?? 0;
+      if (_type != 3) {
+        try {
+          final e = await Api.req('GET', '/api/manager/profiles/${widget.id}/extensions') as Map;
+          _exts = ((e['data'] as List?) ?? const []).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+          _extsLoaded = true;
+        } on ApiError catch (_) {}
+      }
     } on ApiError catch (e) {
       _error = e.message;
     }
@@ -78,6 +91,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       'expiration_amount': int.tryParse(_duration.text.trim()) ?? 1,
       'expiration_unit': _unit,
       'enabled': _enabled ? 1 : 0,
+      'available_ucp': _visible ? 1 : 0,
       if (_down.text.trim().isNotEmpty) 'downrate': int.tryParse(_down.text.trim()) ?? 0,
       if (_up.text.trim().isNotEmpty) 'uprate': int.tryParse(_up.text.trim()) ?? 0,
     };
@@ -87,6 +101,11 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         await Api.req('POST', '/api/manager/profiles', {'fields': fields});
       } else {
         await Api.req('PUT', '/api/manager/profiles/${widget.id}', {'fields': fields});
+        if (_extsLoaded) {
+          await Api.req('PUT', '/api/manager/profiles/${widget.id}/extras', {
+            'extensions': [for (final e in _exts) if (e['allowed'] == true) e['id']],
+          });
+        }
       }
       if (!mounted) return;
       snack(context, _isNew ? 'تمت إضافة الباقة' : 'تم حفظ الباقة');
@@ -182,6 +201,35 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                     onChanged: (v) => setState(() => _enabled = v),
                     title: const Text('الباقة مفعّلة'),
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _visible,
+                    onChanged: (v) => setState(() => _visible = v),
+                    title: const Text('ظاهرة للعميل'),
+                    subtitle: Text(_visible ? 'العميل يشوفها ويقدر يختارها من برنامجه' : 'مخفية عن العميل — إنت بس اللي تقدر تفعّلها له',
+                        style: const TextStyle(fontSize: 12)),
+                  ),
+                  if (_extsLoaded) ...[
+                    const SizedBox(height: 6),
+                    const Text('الخدمات الإضافية المسموحة للباقة دي', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 4),
+                    if (_exts.isEmpty)
+                      Text('مفيش باقات إضافية في SAS — اعمل باقة نوعها «إضافية» الأول', style: TextStyle(color: kMuted, fontSize: 12))
+                    else
+                      for (final e in _exts)
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          value: e['allowed'] == true,
+                          onChanged: (v) => setState(() => e['allowed'] = v == true),
+                          title: Text('${e['name']}'),
+                          subtitle: Text([
+                            if (e['traffic_mb'] != null && (e['traffic_mb'] as num) > 0)
+                              (e['traffic_mb'] as num) >= 1024 ? '${_fmt((e['traffic_mb'] as num) / 1024)} جيجا' : '${_fmt(e['traffic_mb'] as num)} ميجا',
+                            if (e['price'] != null) money(e['price']),
+                          ].join(' • ')),
+                        ),
+                  ],
                   if (_isNew)
                     Text('باقي إعدادات SAS (الـ IP Pool، الحدود اليومية...) بتتنسخ من أول باقة موجودة.',
                         style: TextStyle(color: kMuted, fontSize: 12)),

@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import List, Optional
 
 try:  # Python 3.9+
     from zoneinfo import ZoneInfo
@@ -867,6 +867,7 @@ def _profile_full(p):
         n["duration"] = f"{amt:g} {_EXP_UNITS.get(int(_num(row.get('expiration_unit')) or 0), 'يوم')}"
     rate = _num(row.get("downrate"))
     n["speed"] = f"{rate:g}" if rate else None
+    n["visible"] = str(row.get("available_ucp")) == "1"   # ظاهرة للعميل في برنامجه
     if n["price"] is not None:
         try:
             n["price"] = round(float(n["price"]) * (1 + float(_num(row.get("vat")) or 0)), 2)
@@ -2426,3 +2427,67 @@ def my_usage_alerts(response: Response, user=Depends(client_user)):
                                 "body": f"باقتك بتنتهي {exp.strftime('%Y-%m-%d %H:%M')}. اشحن رصيدك وجدّد قبل المعاد علشان النت ميقفش."})
                     break
     return {"data": out}
+
+
+# ---------------------------------------------------------------- ظهور الباقة للعميل + الخدمات الإضافية لكل باقة
+# من فورم الباقة في لوحة SAS: available_ucp (switch) و extension_allowed_profiles (أرقام الباقات الأساسية،
+# متخزنة على الباقة الإضافية type=3 نفسها)
+def _ids(v):
+    out = []
+    for x in v or []:
+        x = x.get("id") if isinstance(x, dict) else x
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _put_profile(pid, changes):
+    status, j = sas_or_502(sas_admin.request, "GET", f"profile/{pid}")
+    cur = _data(j)
+    if not cur:
+        raise HTTPException(404, "الباقة مش موجودة")
+    cur.update(changes)
+    sas_or_502(sas_admin.call, "PUT", f"profile/{pid}", cur, "تعديل الباقة")
+    _drop_profile_caches(pid)
+
+
+@app.get("/api/manager/profiles/{pid}/extensions", dependencies=[Depends(manager_auth)])
+def profile_extensions(pid: int):
+    exts = [p for p in _all_profiles() if str(_first(p, "type")) == "3"]
+    out = []
+    for e in exts:
+        eid = int(_first(e, "id"))
+        d = _profile_details(eid) or {}
+        out.append({"id": eid, "name": _first(e, "name") or d.get("name"),
+                    "price": _num(d.get("price")), "traffic_mb": _num(d.get("traffic_amount")),
+                    "allowed": pid in _ids(d.get("extension_allowed_profiles"))})
+    status, j = sas_or_502(sas_admin.request, "GET", f"profile/{pid}")
+    cur = _data(j) or {}
+    return {"data": out, "visible": str(cur.get("available_ucp")) == "1"}
+
+
+class ProfileExtrasIn(BaseModel):
+    visible: Optional[bool] = None
+    extensions: Optional[List[int]] = None
+
+
+@app.put("/api/manager/profiles/{pid}/extras", dependencies=[Depends(manager_auth)])
+def profile_extras(pid: int, body: ProfileExtrasIn):
+    if body.visible is not None:
+        _put_profile(pid, {"available_ucp": 1 if body.visible else 0})
+    changed = 0
+    if body.extensions is not None:
+        want = set(body.extensions)
+        for e in [p for p in _all_profiles() if str(_first(p, "type")) == "3"]:
+            eid = int(_first(e, "id"))
+            _cache.pop(f"prof:{eid}", None)
+            d = _profile_details(eid) or {}
+            cur = _ids(d.get("extension_allowed_profiles"))
+            has = pid in cur
+            if (eid in want) != has:
+                new = [x for x in cur if x != pid] + ([pid] if eid in want else [])
+                _put_profile(eid, {"extension_allowed_profiles": new})
+                changed += 1
+    return {"ok": True, "changed": changed}

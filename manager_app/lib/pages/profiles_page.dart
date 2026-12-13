@@ -91,6 +91,7 @@ class _ProfilesPageState extends State<ProfilesPage> with AutomaticKeepAliveClie
       if (p['speed'] != null) 'السرعة: ${p['speed']}',
       if (p['traffic'] != null && '${p['traffic']}' != '0') 'الحجم: ${p['traffic']}',
       if (p['duration'] != null) 'المدة: ${p['duration']}',
+      if (p['visible'] == false) '🙈 مخفية عن العميل',
     ];
     final count = (p['users_count'] as num?)?.toInt() ?? 0;
     return CardBox(
