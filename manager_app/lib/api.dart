@@ -137,7 +137,9 @@ class Api {
     try {
       final f = switch (method) {
         'POST' => http.post(uri, headers: headers, body: jsonEncode(body ?? {})),
-        'DELETE' => http.delete(uri, headers: headers),
+        'PUT' => http.put(uri, headers: headers, body: jsonEncode(body ?? {})),
+        'PATCH' => http.patch(uri, headers: headers, body: jsonEncode(body ?? {})),
+        'DELETE' => http.delete(uri, headers: headers, body: body == null ? null : jsonEncode(body)),
         _ => http.get(uri, headers: headers),
       };
       res = await f.timeout(const Duration(seconds: 30));
