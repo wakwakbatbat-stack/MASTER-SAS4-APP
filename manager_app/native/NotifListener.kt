@@ -18,6 +18,9 @@ import java.net.URL
  * ويبعتها لسيرفر الشحن يحللها ويأكد التحويل. لو مفيش نت بتتحفظ في طابور.
  */
 class NotifListener : NotificationListenerService() {
+    companion object {
+        @Volatile var connected = false
+    }
     private val recent = LinkedHashMap<String, Long>()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val poll = object : Runnable {
@@ -41,7 +44,7 @@ class NotifListener : NotificationListenerService() {
             val method = when {
                 pkg in pkgs(prefs, "flutter.notif_pkgs_vodafone") -> "vodafone"
                 pkg in pkgs(prefs, "flutter.notif_pkgs_instapay") -> "instapay"
-                else -> { Diag.log(prefs, pkg, "ignored", ""); return }
+                else -> return   // برنامج مش متختار: مالناش دعوة بيه خالص (ولا حتى بنسجله)
             }
             val n = sbn.notification ?: return
             if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) { Diag.log(prefs, pkg, "summary", ""); return }
@@ -66,6 +69,11 @@ class NotifListener : NotificationListenerService() {
             val json = JSONObject()
                 .put("package", pkg).put("app_name", appName).put("method", method)
                 .put("title", title).put("text", text).put("posted_at", sbn.postTime)
+            // الموبايل ممكن يكون نايم (الشاشة مقفولة): نصحّي المعالج لحد ما الإشعار يتبعت
+            val wl = try {
+                (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "manager:notif").apply { acquire(60_000) }
+            } catch (e: Exception) { null }
             Thread {
                 try {
                     if (Forwarder.send(this, prefs, "/api/manager/notification", json)) {
@@ -79,6 +87,8 @@ class NotifListener : NotificationListenerService() {
                 } catch (e: Exception) {
                     Diag.log(prefs, pkg, "queued:" + e.javaClass.simpleName, title)
                     Forwarder.enqueue(prefs, json)
+                } finally {
+                    try { if (wl?.isHeld == true) wl.release() } catch (e: Exception) { }
                 }
             }.start()
         } catch (e: Exception) {
@@ -88,6 +98,7 @@ class NotifListener : NotificationListenerService() {
 
     /** لما النظام يشغّل الخدمة (بعد ريستارت أو فتح الشاشة) ابعت المتأجل */
     override fun onListenerConnected() {
+        connected = true
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         prefs.edit().putString("flutter.notif_listener_at", System.currentTimeMillis().toString()).apply()
         Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
@@ -116,6 +127,7 @@ class NotifListener : NotificationListenerService() {
     private var netCb: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onListenerDisconnected() {
+        connected = false
         try {
             getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit()
                 .putString("flutter.notif_listener_off", System.currentTimeMillis().toString()).apply()

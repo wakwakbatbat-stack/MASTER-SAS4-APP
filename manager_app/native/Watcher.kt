@@ -62,7 +62,10 @@ class Watcher : BroadcastReceiver() {
                 val pi = PendingIntent.getBroadcast(context, 91, Intent(context, Watcher::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
                 val at = SystemClock.elapsedRealtime() + EVERY_MS
-                if (Build.VERSION.SDK_INT >= 23) {
+                val exactOk = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+                if (Build.VERSION.SDK_INT >= 23 && exactOk) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                } else if (Build.VERSION.SDK_INT >= 23) {
                     am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
                 } else {
                     am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
@@ -78,9 +81,17 @@ class Watcher : BroadcastReceiver() {
  */
 class KeepAlive : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private var wake: android.os.PowerManager.WakeLock? = null
     private val loop = object : Runnable {
         override fun run() {
             Thread { try { Checker.run(applicationContext) } catch (e: Exception) { } }.start()
+            // خدمة قراءة الإشعارات وقفت؟ نطلب من النظام يرجّعها
+            if (!NotifListener.connected && Build.VERSION.SDK_INT >= 24) {
+                try {
+                    android.service.notification.NotificationListenerService.requestRebind(
+                        android.content.ComponentName(applicationContext, NotifListener::class.java))
+                } catch (e: Exception) { }
+            }
             handler.postDelayed(this, 60_000)
         }
     }
@@ -115,6 +126,15 @@ class KeepAlive : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // المعالج يفضل صاحي والشاشة مقفولة علشان الفحص كل دقيقة يحصل في وقته
+        // (مع استثناء البرنامج من توفير البطارية، الأندرويد بيسيبه يوصل للنت في وضع الخمول)
+        try {
+            if (wake == null) {
+                wake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "manager:keepalive")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+        } catch (e: Exception) { }
         handler.removeCallbacks(loop)
         handler.post(loop)
         return START_STICKY
@@ -122,6 +142,8 @@ class KeepAlive : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(loop)
+        try { if (wake?.isHeld == true) wake?.release() } catch (e: Exception) { }
+        wake = null
         super.onDestroy()
         // لو اتقفلت وهي مفعّلة: المنبّه يرجّعها
         if (enabled(applicationContext)) Watcher.schedule(applicationContext)

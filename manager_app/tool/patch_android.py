@@ -21,7 +21,8 @@ shutil.copy("native/Watcher.kt", target / "Watcher.kt")
 mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
 perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS",
-         "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE"]
+         "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
+         "SCHEDULE_EXACT_ALARM"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)

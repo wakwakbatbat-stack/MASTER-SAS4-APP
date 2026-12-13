@@ -332,7 +332,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           Text(_listenerLine(), style: TextStyle(color: _diagAt == null ? Colors.orange : kMuted, fontSize: 12)),
           const SizedBox(height: 6),
           if (_diag.isEmpty)
-            const Text('لسه مفيش إشعارات وصلت لخدمة القراءة.', style: TextStyle(color: kMuted, fontSize: 12))
+            const Text('لسه مفيش إشعارات وصلت من البرامج المختارة فوق.', style: TextStyle(color: kMuted, fontSize: 12))
           else
             for (final d in _diag.reversed.take(15))
               Padding(
