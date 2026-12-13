@@ -2370,3 +2370,59 @@ def notifications_purge(kind: str = "all"):
         q("UPDATE requests SET sms_id=NULL WHERE sms_id=?", (r["id"],), commit=True)
         q("DELETE FROM sms WHERE id=?", (r["id"],), commit=True)
     return {"ok": True, "deleted": len(rows)}
+
+
+# ---------------------------------------------------------------- تنبيهات الاستهلاك والتجديد للعميل
+USAGE_STEPS = (100, 90, 75)
+DAY_STEPS = (1, 2, 3)
+
+
+def _fmt_gb(b):
+    return f"{b / 1024 ** 3:.1f} GB" if b >= 1024 ** 3 else f"{b / 1024 ** 2:.0f} MB"
+
+
+@app.get("/api/my/usage-alerts")
+def my_usage_alerts(response: Response, user=Depends(client_user)):
+    """التنبيهات المستحقة دلوقتي: استهلاك 75٪/90٪/100٪، وفاضل 3/2/1 يوم على التجديد، والباقة خلصت.
+    كل تنبيه ليه key ثابت مربوط بتاريخ الانتهاء — البرنامج بيظهره مرة واحدة، ومع التجديد الدورة بتبدأ من جديد."""
+    response.headers["Cache-Control"] = "no-store"
+    uid = _client_uid(user)
+    status, j = sas_or_502(sas_admin.request, "GET", f"user/overview/{uid}")
+    ov = _data(j) or {}
+    exp_s = str(ov.get("expiration") or "")
+    cycle = exp_s[:16]
+    out = []
+    # الاستهلاك
+    try:
+        limit = _profile_limit_bytes(ov.get("profile_id"))
+        remaining = _num(ov.get("remaining_rxtx"))
+        if limit and remaining is not None:
+            total = max(limit, remaining)
+            pct = max(0.0, min(100.0, (1 - remaining / total) * 100)) if total else 0
+            for step in USAGE_STEPS:
+                if pct >= step:
+                    if step == 100:
+                        title, body = "خلصت جيجات الباقة", "استهلكت باقتك كلها. اشحن أو اشتري جيجات إضافية علشان النت يرجع بسرعته."
+                    else:
+                        title = f"استهلكت {step}٪ من باقتك"
+                        body = f"فاضل {_fmt_gb(max(remaining, 0))} من باقة {ov.get('profile_name') or ''}. لو محتاج زيادة اشتري جيجات إضافية من البرنامج."
+                    out.append({"key": f"u{step}|{cycle}", "kind": "usage", "title": title, "body": body})
+                    break
+    except Exception as e:  # noqa
+        log.warning("usage alert %s: %s", uid, e)
+    # الأيام
+    exp = _parse_dt(exp_s)
+    if exp:
+        secs = (exp - datetime.now()).total_seconds()
+        if secs <= 0:
+            out.append({"key": f"d0|{cycle}", "kind": "days", "title": "باقتك انتهت",
+                        "body": "مدة الباقة خلصت. جدّد دلوقتي من البرنامج علشان النت يرجع."})
+        else:
+            days = int(secs // 86400) + 1   # فاضل كام يوم (اليوم الجاري محسوب)
+            for d in DAY_STEPS:
+                if days <= d:
+                    word = {1: "بكرة", 2: "بعد يومين", 3: "بعد 3 أيام"}[d] if d > 1 or secs > 3600 * 12 else "النهارده"
+                    out.append({"key": f"d{d}|{cycle}", "kind": "days", "title": f"تجديد الباقة {word}",
+                                "body": f"باقتك بتنتهي {exp.strftime('%Y-%m-%d %H:%M')}. اشحن رصيدك وجدّد قبل المعاد علشان النت ميقفش."})
+                    break
+    return {"data": out}

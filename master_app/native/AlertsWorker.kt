@@ -30,6 +30,7 @@ class AlertsWorker : BroadcastReceiver() {
     companion object {
         private const val CHANNEL = "alerts"
         private const val NOTIF_ID = 5501
+        private const val USAGE_CHANNEL = "usage"
 
         /** كل 15 دقيقة تقريبًا (منبّه النظام — بيشتغل والبرنامج مقفول) */
         fun schedule(context: Context) {
@@ -49,12 +50,65 @@ class AlertsWorker : BroadcastReceiver() {
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
         }
 
+        private fun fetch(servers: List<String>, token: String, path: String): String? {
+            for ((i, base) in servers.withIndex()) {
+                try {
+                    val conn = URL("$base$path").openConnection() as HttpURLConnection
+                    try {
+                        conn.connectTimeout = if (i == 0 && servers.size > 1) 5000 else 12000
+                        conn.readTimeout = 20000
+                        conn.setRequestProperty("Authorization", "Bearer $token")
+                        if (conn.responseCode in 200..299) return conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (e: Exception) { }
+            }
+            return null
+        }
+
+        /** تنبيهات الاستهلاك (75٪/90٪/100٪) والتجديد (3/2/1 يوم) — كل تنبيه بيظهر مرة واحدة في الدورة */
+        private fun checkUsage(context: Context, servers: List<String>, token: String) {
+            val arr = try { JSONObject(fetch(servers, token, "/api/my/usage-alerts") ?: return).optJSONArray("data") }
+                      catch (e: Exception) { null } ?: return
+            val state = context.getSharedPreferences("client_alerts", Context.MODE_PRIVATE)
+            val shown = (state.getString("usage_keys", "") ?: "").split("\n").filter { it.isNotEmpty() }.toMutableList()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(USAGE_CHANNEL) == null) {
+                val ch = NotificationChannel(USAGE_CHANNEL, "الاستهلاك والتجديد", NotificationManager.IMPORTANCE_HIGH)
+                ch.setShowBadge(true)
+                nm.createNotificationChannel(ch)
+            }
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val pi = PendingIntent.getActivity(context, 1, launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+            for (k in 0 until arr.length()) {
+                val a = arr.getJSONObject(k)
+                val key = a.optString("key")
+                if (key.isEmpty() || key in shown) continue
+                shown.add(key)
+                val n = NotificationCompat.Builder(context, USAGE_CHANNEL)
+                    .setSmallIcon(context.applicationInfo.icon)
+                    .setContentTitle(a.optString("title"))
+                    .setContentText(a.optString("body"))
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(a.optString("body")))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                val id = if (a.optString("kind") == "days") 5503 else 5502
+                try { nm.notify(id, n) } catch (e: SecurityException) { }
+            }
+            state.edit().putString("usage_keys", shown.takeLast(40).joinToString("\n")).apply()
+        }
+
         fun check(context: Context) {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val token = prefs.getString("flutter.token", "") ?: ""
             if (token.isEmpty()) return
             val servers = (prefs.getString("flutter.topup_servers", "") ?: "")
                 .split(",").map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+            try { checkUsage(context, servers, token) } catch (e: Exception) { }
             var body: String? = null
             for ((i, base) in servers.withIndex()) {
                 try {
