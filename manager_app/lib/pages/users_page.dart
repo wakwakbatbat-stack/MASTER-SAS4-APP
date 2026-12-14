@@ -64,7 +64,9 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
   }
 
   // الجيجات خلصت: المتبقي (available_traffic بالبايت) صفر أو بالسالب، و null = باقة غير محدودة
+  // الباقات غير المحدودة بالكمية (بتنتهي بالأيام بس) مش بتدخل هنا
   static bool _isExpiredTraffic(Map u) {
+    if (u['traffic_limited'] != true) return false;
     final t = num.tryParse('${u['available_traffic'] ?? ''}');
     return t != null && t <= 0;
   }
