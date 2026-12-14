@@ -60,6 +60,11 @@ class Native {
   static Future<bool> hasNotifAccess() async => (await _ch.invokeMethod<bool>('hasNotifAccess')) ?? false;
   static Future<void> openNotifAccess() => _ch.invokeMethod('openNotifAccess');
   static Future<void> setKeepAlive(bool on) => _ch.invokeMethod('setKeepAlive', {'on': on}).catchError((_) => null);
+  // اتصال SSTP بالميكروتيك
+  static Future<Map> sstpGet() async => (await _ch.invokeMethod<Map>('sstpGet')) ?? {};
+  static Future<void> sstpSave(Map<String, dynamic> s) => _ch.invokeMethod('sstpSave', s);
+  static Future<bool> sstpConnect() async => (await _ch.invokeMethod<bool>('sstpConnect')) ?? false;
+  static Future<void> sstpDisconnect() => _ch.invokeMethod('sstpDisconnect');
   static Future<void> rebindListener() => _ch.invokeMethod('rebindListener').catchError((_) => null);
   static Future<List<Map>> listApps() async =>
       ((await _ch.invokeMethod<List>('listApps')) ?? const []).whereType<Map>().toList();

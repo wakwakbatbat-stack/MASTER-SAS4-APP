@@ -16,6 +16,12 @@ shutil.copy("native/MainActivity.kt", target / "MainActivity.kt")
 shutil.copy("native/NotifListener.kt", target / "NotifListener.kt")
 shutil.copy("native/Alerts.kt", target / "Alerts.kt")
 shutil.copy("native/Watcher.kt", target / "Watcher.kt")
+shutil.copy("native/Sstp.kt", target / "Sstp.kt")
+# محرك SSTP (Open SSTP Client، رخصة MIT) — بنفس الباكدج بتاعه
+osc = Path("android/app/src/main/kotlin/kittoku/osc")
+if osc.exists():
+    shutil.rmtree(osc)
+shutil.copytree("native/osc", osc)
 
 # 2) المانيفست
 mf = Path("android/app/src/main/AndroidManifest.xml")
@@ -57,6 +63,20 @@ watcher = """
     </application>"""
 if ".Watcher" not in s:
     s = s.replace("</application>", watcher, 1)
+# اتصال SSTP بالميكروتيك
+vpn = """
+        <service android:name="kittoku.osc.service.SstpVpnService" android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService"/>
+            </intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="SSTP VPN to the operator's own MikroTik network"/>
+        </service>
+    </application>"""
+if "SstpVpnService" not in s:
+    s = s.replace("</application>", vpn, 1)
 # علشان نقدر نعرض قايمة البرامج المتسطبة ونختار منها
 launcher = """
         <intent>
@@ -77,7 +97,13 @@ for g in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")
         t = g.read_text(encoding="utf-8")
         if "androidx.core:core" not in t:
             t += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n'
-            g.write_text(t, encoding="utf-8")
+        # مكتبات محرك SSTP
+        if "kotlinx-coroutines-android" not in t:
+            t += ('\ndependencies {\n    implementation("androidx.core:core-ktx:1.13.1")\n'
+                  '    implementation("androidx.preference:preference-ktx:1.2.1")\n'
+                  '    implementation("androidx.documentfile:documentfile:1.0.1")\n'
+                  '    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")\n}\n')
+        g.write_text(t, encoding="utf-8")
         break
 
 # lint بيقع جوه بعض المكتبات (زي image_picker) وقت البناء — نوقّف فحص lintVital

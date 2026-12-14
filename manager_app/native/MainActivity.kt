@@ -10,6 +10,20 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val VPN_REQ = 7071
+    private var pendingVpn: MethodChannel.Result? = null
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VPN_REQ) {
+            val ok = resultCode == RESULT_OK
+            if (ok) Sstp.connect(applicationContext)
+            pendingVpn?.success(ok)
+            pendingVpn = null
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // أندرويد 13+: صلاحية الإشعارات (تنبيه الطلبات + الرقم على الأيقونة)
@@ -21,6 +35,26 @@ class MainActivity : FlutterActivity() {
         try { Watcher.schedule(applicationContext); KeepAlive.start(applicationContext) } catch (e: Exception) { }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "manager/native").setMethodCallHandler { call, result ->
             when (call.method) {
+                "sstpSave" -> {
+                    Sstp.save(applicationContext, call.arguments as Map<*, *>)
+                    result.success(null)
+                }
+                "sstpGet" -> result.success(Sstp.get(applicationContext))
+                "sstpConnect" -> {
+                    val prep = android.net.VpnService.prepare(this)
+                    if (prep == null) {
+                        Sstp.connect(applicationContext)
+                        result.success(true)
+                    } else {
+                        // أول مرة: أندرويد بيسأل عن إذن الـ VPN
+                        pendingVpn = result
+                        startActivityForResult(prep, VPN_REQ)
+                    }
+                }
+                "sstpDisconnect" -> {
+                    Sstp.disconnect(applicationContext)
+                    result.success(null)
+                }
                 "setKeepAlive" -> {
                     val on = call.argument<Boolean>("on") ?: true
                     getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit().putBoolean("flutter.keep_alive", on).apply()
