@@ -840,6 +840,8 @@ def norm_user(u, profiles_by_id):
         "online": _first(u, "online_status", "online"),
         "mac": _first(u, "mac", "mac_address"),
         "ip": _first(u, "static_ip", "framedipaddress"),
+        "available_traffic": _first(u, "available_traffic"),   # بايت، null = غير محدود
+        "debt_days": _first(u, "debt_days"),
     }
 
 

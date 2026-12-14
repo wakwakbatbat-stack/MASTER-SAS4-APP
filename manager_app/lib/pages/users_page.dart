@@ -20,8 +20,9 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
   String? _error;
   bool _loading = true;
   String _search = '';
-  String? _profile;
+  String? _profile; // بييجي بس من صفحة الباقات (مفيش بحث بالبروفيلات)
   String _state = 'all'; // all | online | offline | disabled
+  String _cond = 'any'; // any | debt | expired_days | expired_traffic | negative
   final _searchCtrl = TextEditingController();
 
   @override
@@ -54,6 +55,31 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
 
   static bool _truthy(dynamic v) => v == true || v == 1 || '$v' == '1' || '$v'.toLowerCase() == 'true';
 
+  // مديون: أيام المديونية في SAS (debt_days) > 0
+  static bool _isDebt(Map u) => (num.tryParse('${u['debt_days'] ?? ''}') ?? 0) > 0;
+  // الأيام خلصت: remaining_days أو تاريخ الانتهاء فات
+  bool _isExpiredDays(Map u) {
+    final d = num.tryParse('${u['remaining_days'] ?? ''}') ?? _daysFromExpiration(u['expiration']);
+    return d != null && d <= 0;
+  }
+
+  // الجيجات خلصت: المتبقي (available_traffic بالبايت) صفر أو بالسالب، و null = باقة غير محدودة
+  static bool _isExpiredTraffic(Map u) {
+    final t = num.tryParse('${u['available_traffic'] ?? ''}');
+    return t != null && t <= 0;
+  }
+
+  static bool _isNegative(Map u) => (num.tryParse('${u['balance'] ?? ''}') ?? 0) < 0;
+
+  bool _matchCond(Map u) => switch (_cond) {
+        'debt' => _isDebt(u),
+        'expired_days' => _isExpiredDays(u),
+        'expired_traffic' => _isExpiredTraffic(u),
+        'expired_any' => _isExpiredDays(u) || _isExpiredTraffic(u),
+        'negative' => _isNegative(u),
+        _ => true,
+      };
+
   List<Map> get _filtered {
     final q = _search.trim().toLowerCase();
     return _all.where((u) {
@@ -61,6 +87,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
       if (_state == 'online' && !_truthy(u['online'])) return false;
       if (_state == 'offline' && _truthy(u['online'])) return false;
       if (_state == 'disabled' && (u['enabled'] == null || _truthy(u['enabled']))) return false;
+      if (!_matchCond(u)) return false;
       if (q.isEmpty) return true;
       return '${u['username']} ${u['name'] ?? ''} ${u['phone'] ?? ''}'.toLowerCase().contains(q);
     }).toList();
@@ -72,7 +99,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null && _all.isEmpty) return ErrorBox(_error!, () => _load(refresh: true));
 
-    final profiles = _all.map((u) => '${u['profile_name']}').toSet().toList()..sort();
+    int n(bool Function(Map) f) => _all.where(f).length;
     final items = _filtered;
     final online = _all.where((u) => _truthy(u['online'])).length;
 
@@ -107,9 +134,30 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
               _chip('متصل ($online)', _state == 'online', () => setState(() => _state = 'online')),
               _chip('غير متصل', _state == 'offline', () => setState(() => _state = 'offline')),
               _chip('معطّل', _state == 'disabled', () => setState(() => _state = 'disabled')),
-              const VerticalDivider(),
-              _chip('كل البروفيلات', _profile == null, () => setState(() => _profile = null)),
-              ...profiles.map((p) => _chip(p, _profile == p, () => setState(() => _profile = p))),
+              if (_profile != null) ...[
+                const VerticalDivider(),
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: InputChip(
+                    label: Text('باقة: $_profile'),
+                    onDeleted: () => setState(() => _profile = null),
+                  ),
+                ),
+              ],
+            ]),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 38,
+            child: ListView(scrollDirection: Axis.horizontal, children: [
+              _chip('أي حالة', _cond == 'any', () => setState(() => _cond = 'any')),
+              _chip('مديون (${n(_isDebt)})', _cond == 'debt', () => setState(() => _cond = 'debt')),
+              _chip('منتهي (${n((u) => _isExpiredDays(u) || _isExpiredTraffic(u))})', _cond == 'expired_any',
+                  () => setState(() => _cond = 'expired_any')),
+              _chip('خلصت الأيام (${n(_isExpiredDays)})', _cond == 'expired_days', () => setState(() => _cond = 'expired_days')),
+              _chip('خلص التحميل (${n(_isExpiredTraffic)})', _cond == 'expired_traffic',
+                  () => setState(() => _cond = 'expired_traffic')),
+              _chip('رصيد بالسالب (${n(_isNegative)})', _cond == 'negative', () => setState(() => _cond = 'negative')),
             ]),
           ),
         ]),
@@ -182,7 +230,7 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     final days = ov?['remaining_days'] ?? _daysFromExpiration(u['expiration']);
     if (days is num && days <= 0) return kStRed;
     final rem = num.tryParse('${ov?['remaining_traffic'] ?? ''}');
-    if (rem != null && rem <= 0) return kStYellow;
+    if ((rem != null && rem <= 0) || (rem == null && _isExpiredTraffic(u))) return kStYellow;
     return _truthy(u['online']) ? kStGreen : kStGrey;
   }
 

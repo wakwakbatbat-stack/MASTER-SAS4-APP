@@ -198,7 +198,9 @@ class SasAdmin:
                 "page": page, "count": page_size, "sortBy": "username", "direction": "asc", "search": "",
                 "columns": ["id", "username", "firstname", "lastname", "expiration", "parent_username", "name",
                             "profile_id", "balance", "phone", "enabled", "online_status", "remaining_days",
-                            "static_ip", "mac", "created_at", "notes"],
+                            "static_ip", "mac", "created_at", "notes",
+                            # أعمدة جدول المشتركين في لوحة SAS نفسها (dataKey): المتبقي بالبايت وأيام المديونية
+                            "available_traffic", "debt_days"],
             })
             if status >= 400:
                 raise SasError(f"SAS رفض طلب قائمة المشتركين ({status})")
