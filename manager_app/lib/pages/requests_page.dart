@@ -83,6 +83,52 @@ class _RequestsPageState extends State<RequestsPage> {
     _load();
   }
 
+  /// طلب اتضاف تلقائي بعد رفع الصورة: سليمة أو مشبوهة
+  Future<void> _verdict(Map r, String v) async {
+    bool withdraw = true, disable = false;
+    if (v == 'suspect') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => StatefulBuilder(
+          builder: (c, set) => AlertDialog(
+            title: const Text('عملية مشبوهة'),
+            content: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (r['has_proof'] == true) SizedBox(width: 300, child: ProofThumb(id: r['id'], height: 200)),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: withdraw,
+                onChanged: (x) => set(() => withdraw = x == true),
+                title: Text('اسحب ${money(r['amount'])} من رصيد ${r['username']}'),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: disable,
+                onChanged: (x) => set(() => disable = x == true),
+                title: const Text('وقّف المشترك'),
+              ),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('تأكيد'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true) return;
+    }
+    try {
+      await Api.req('POST', '/api/manager/requests/${r['id']}/verdict', {'verdict': v, 'withdraw': withdraw, 'disable': disable});
+      if (mounted) snack(context, v == 'ok' ? 'تمام — العملية سليمة' : 'اتسجلت مشبوهة');
+      _load();
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+  }
+
   Future<void> _reject(Map r) async {
     final ctrl = TextEditingController();
     final ok = await showDialog<bool>(
@@ -124,7 +170,7 @@ class _RequestsPageState extends State<RequestsPage> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null && _items.isEmpty) return ErrorBox(_error!, _load);
     final pending = _items.where((r) => r['status'] == 'pending' || r['status'] == 'awaiting_proof').length;
-    final failed = _items.where((r) => r['status'] == 'failed' || r['status'] == 'review').length;
+    final failed = _items.where((r) => r['status'] == 'failed' || r['status'] == 'review' || r['needs_review'] == true).length;
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
@@ -265,6 +311,48 @@ class _RequestsPageState extends State<RequestsPage> {
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text('${r['note']}', style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+          ),
+        if (r['auto_credited'] == true)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: (r['needs_review'] == true ? Colors.orange : (r['verdict'] == 'suspect' ? Colors.red : Colors.green)).withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(
+                switch (r['verdict']) {
+                  'ok' => '✅ اتضاف تلقائي بعد الصورة — راجعتها: سليمة',
+                  'suspect' => '⚠️ اتضاف تلقائي بعد الصورة — راجعتها: مشبوهة',
+                  _ => '⏱ اتضاف تلقائي بعد رفع الصورة — محتاج مراجعتك',
+                },
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              if (r['verdict'] == 'suspect' && (r['note'] ?? '').toString().contains('مشبوهة'))
+                Text('${r['note']}'.split('|').last.trim(), style: const TextStyle(fontSize: 12)),
+              if (r['needs_review'] == true) ...[
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _verdict(r, 'ok'),
+                      icon: const Icon(Icons.verified, size: 18),
+                      label: const Text('سليمة'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                      onPressed: () => _verdict(r, 'suspect'),
+                      icon: const Icon(Icons.report_gmailerrorred, size: 18),
+                      label: const Text('مشبوهة'),
+                    ),
+                  ),
+                ]),
+              ],
+            ]),
           ),
         if (actionable) ...[
           const SizedBox(height: 8),

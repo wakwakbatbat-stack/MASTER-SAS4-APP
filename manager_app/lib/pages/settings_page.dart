@@ -22,6 +22,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _payIpa = TextEditingController();
   final _payNote = TextEditingController();
   final _payTimer = TextEditingController();
+  int _autoProof = 5; // دقايق الإضافة التلقائية بعد رفع صورة التحويل، 0 = مقفولة
   String? _payUpdated;
   bool _paySaving = false;
   bool _notif = false;
@@ -66,6 +67,27 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     await _checkPerms();
     _loadDiag();
     _loadPay();
+    _loadAutoProof();
+  }
+
+  Future<void> _loadAutoProof() async {
+    try {
+      final r = await Api.req('GET', '/api/manager/auto-proof') as Map;
+      if (mounted) setState(() => _autoProof = (r['minutes'] as num?)?.toInt() ?? 5);
+    } catch (_) {}
+  }
+
+  Future<void> _setAutoProof(int m) async {
+    final old = _autoProof;
+    setState(() => _autoProof = m);
+    try {
+      await Api.req('PUT', '/api/manager/auto-proof', {'minutes': m});
+    } on ApiError catch (e) {
+      if (mounted) {
+        setState(() => _autoProof = old);
+        snack(context, e.message, error: true);
+      }
+    }
   }
 
   Future<void> _loadPay() async {
@@ -272,6 +294,31 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             icon: const Icon(Icons.sync),
             label: Text(_paySaving ? 'جاري التحديث...' : 'تحديث للعملاء'),
           ),
+        ]),
+      ),
+      CardBox(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _autoProof > 0,
+            onChanged: (on) => _setAutoProof(on ? 5 : 0),
+            title: const Text('إضافة الرصيد تلقائي بعد رفع صورة التحويل'),
+            subtitle: Text(
+                _autoProof > 0
+                    ? 'لو العميل رفع الصورة ومراجعتهاش خلال $_autoProof دقايق، الرصيد يتضاف وتراجعه بعدين (سليمة / مشبوهة). من غير صورة الطلب يفضل متعلق.'
+                    : 'مقفولة — طلبات الصور بتستنى موافقتك',
+                style: const TextStyle(fontSize: 12)),
+          ),
+          if (_autoProof > 0)
+            Row(children: [
+              const Text('المهلة بعد رفع الصورة:'),
+              const Spacer(),
+              DropdownButton<int>(
+                value: const [2, 5, 10, 15, 30, 60].contains(_autoProof) ? _autoProof : 5,
+                items: [for (final m in const [2, 5, 10, 15, 30, 60]) DropdownMenuItem(value: m, child: Text('$m دقيقة'))],
+                onChanged: (v) => _setAutoProof(v ?? 5),
+              ),
+            ]),
         ]),
       ),
       CardBox(

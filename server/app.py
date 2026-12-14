@@ -123,7 +123,9 @@ CREATE TABLE IF NOT EXISTS templates(
   name TEXT, method TEXT NOT NULL, sender TEXT, template TEXT NOT NULL, created_at INTEGER
 );
 """)
-for col in ("customer_name TEXT", "customer_phone TEXT", "proof_path TEXT", "proof_at INTEGER"):
+for col in ("customer_name TEXT", "customer_phone TEXT", "proof_path TEXT", "proof_at INTEGER",
+            # إضافة تلقائية بعد رفع الصورة + حكم المدير بعدها (ok / suspect)
+            "auto_credited INTEGER", "verdict TEXT", "verdict_at INTEGER"):
     try:
         _db.execute(f"ALTER TABLE requests ADD COLUMN {col}")
     except sqlite3.OperationalError:
@@ -180,6 +182,9 @@ def present_request(r):
         "wait_until": r["created_at"] + WAIT_SECONDS if r["status"] == "pending" else None,
         "server_now": now(),
         "has_proof": bool(r.get("proof_path")),
+        "auto_credited": bool(r.get("auto_credited")),
+        "verdict": r.get("verdict"),
+        "needs_review": bool(r.get("auto_credited")) and not r.get("verdict"),
         "evidence": _evidence(r.get("sms_id")),
         "proof_deadline": fmt(r["created_at"] + PROOF_HOURS * 3600) if r["status"] == "awaiting_proof" else None,
     }
@@ -704,8 +709,9 @@ def list_requests(status: Optional[str] = None):
     if status:
         rows = q("SELECT * FROM requests WHERE status=? ORDER BY id DESC LIMIT 200", (status,))
     else:
-        rows = q("SELECT * FROM requests ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'failed' THEN 1 WHEN 'pending' THEN 2 "
-                 "WHEN 'awaiting_proof' THEN 3 ELSE 4 END, id DESC LIMIT 200")
+        rows = q("SELECT * FROM requests ORDER BY CASE WHEN status='completed' AND auto_credited=1 AND verdict IS NULL THEN 0 "
+                 "WHEN status='review' THEN 1 WHEN status='failed' THEN 2 WHEN status='pending' THEN 3 "
+                 "WHEN status='awaiting_proof' THEN 4 ELSE 5 END, id DESC LIMIT 200")
     return {"data": [present_request(r) for r in rows]}
 
 
@@ -737,7 +743,8 @@ def pending_count():
     """عدد الطلبات اللي مستنية موافقة المدير (للإشعار والرقم اللي على أيقونة البرنامج)."""
     expire_old()
     rows = q("SELECT id, username, amount, method FROM requests WHERE status IN ('review','failed') "
-             "OR (status='awaiting_proof' AND proof_path IS NOT NULL) ORDER BY id DESC")
+             "OR (status='awaiting_proof' AND proof_path IS NOT NULL) "
+             "OR (status='completed' AND auto_credited=1 AND verdict IS NULL) ORDER BY id DESC")
     last = rows[0] if rows else None
     out = {"count": len(rows), "last_id": last["id"] if last else 0,
            "last": f"{last['username']} — {last['amount']:g} {CURRENCY} ({METHOD_NAMES.get(last['method'], last['method'])})" if last else ""}
@@ -2509,3 +2516,102 @@ def profile_fup_list():
         if isinstance(r, dict) and r.get("id") is not None:
             out.append({"id": int(r["id"]), "name": r.get("name")})
     return {"data": out}
+
+
+
+# ---------------------------------------------------------------- إضافة الرصيد تلقائياً بعد رفع صورة التحويل
+# العميل رفع الصورة ومحدش راجعها خلال N دقيقة (المدير مش متاح أو برنامجه مش متصل) → الرصيد يتضاف
+# والطلب يفضل "محتاج مراجعة" لحد ما المدير يقول سليمة أو مشبوهة (ومع مشبوهة يقدر يسحب المبلغ).
+AUTO_PROOF_DEFAULT = int(os.getenv("AUTO_PROOF_MINUTES", "5"))
+
+
+def auto_proof_minutes():
+    row = q("SELECT value FROM settings WHERE key='auto_proof_minutes'", one=True)
+    try:
+        return max(0, int(row["value"])) if row and str(row["value"]).strip() != "" else AUTO_PROOF_DEFAULT
+    except (TypeError, ValueError):
+        return AUTO_PROOF_DEFAULT
+
+
+def auto_credit_proofs():
+    mins = auto_proof_minutes()
+    if mins <= 0:
+        return 0
+    done = 0
+    with _match_lock:
+        rows = q("SELECT * FROM requests WHERE status='review' AND proof_path IS NOT NULL AND sms_id IS NULL "
+                 "AND proof_at IS NOT NULL AND proof_at < ?", (now() - mins * 60,))
+        for r in rows:
+            # تأكيد إن محدش غيّر الطلب في اللحظة دي
+            cur = q("SELECT status FROM requests WHERE id=?", (r["id"],), one=True)
+            if not cur or cur["status"] != "review":
+                continue
+            ok, err = complete_request(r, by="auto-proof")
+            if ok:
+                q("UPDATE requests SET auto_credited=1 WHERE id=?", (r["id"],), commit=True)
+                done += 1
+                log.info("request %s auto-credited after proof (%s min)", r["id"], mins)
+    return done
+
+
+def _auto_proof_loop():
+    while True:
+        try:
+            auto_credit_proofs()
+        except Exception as e:  # noqa
+            log.warning("auto proof loop: %s", e)
+        time.sleep(30)
+
+
+threading.Thread(target=_auto_proof_loop, daemon=True, name="auto-proof").start()
+
+
+class AutoProofIn(BaseModel):
+    minutes: int
+
+
+@app.get("/api/manager/auto-proof", dependencies=[Depends(manager_auth)])
+def get_auto_proof():
+    pending = q("SELECT COUNT(*) AS n FROM requests WHERE status='completed' AND auto_credited=1 AND verdict IS NULL", one=True)
+    return {"minutes": auto_proof_minutes(), "needs_review": pending["n"] if pending else 0}
+
+
+@app.put("/api/manager/auto-proof", dependencies=[Depends(manager_auth)])
+def set_auto_proof(body: AutoProofIn):
+    m = max(0, min(int(body.minutes), 24 * 60))
+    q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES('auto_proof_minutes', ?, ?)", (str(m), now()), commit=True)
+    return {"minutes": m}
+
+
+class VerdictIn(BaseModel):
+    verdict: str                 # ok | suspect
+    withdraw: bool = False       # مع "مشبوهة": اسحب المبلغ من رصيد المشترك
+    disable: bool = False        # مع "مشبوهة": وقّف المشترك
+
+
+@app.post("/api/manager/requests/{rid}/verdict", dependencies=[Depends(manager_auth)])
+def request_verdict(rid: int, body: VerdictIn):
+    r = q("SELECT * FROM requests WHERE id=?", (rid,), one=True)
+    if not r:
+        raise HTTPException(404, "الطلب مش موجود")
+    if body.verdict not in ("ok", "suspect"):
+        raise HTTPException(400, "الحكم لازم يكون سليمة أو مشبوهة")
+    if r["status"] != "completed":
+        raise HTTPException(400, "الطلب ده لسه ما اتضافش")
+    notes = []
+    if body.verdict == "suspect":
+        uid = r.get("sas_user_id") or sas_admin.find_user_id(r["username"])
+        if body.withdraw and r.get("verdict") != "suspect":
+            sas_or_502(sas_admin.withdraw, uid, r["amount"], f"سحب تحويل مشبوه — طلب #{rid}")
+            notes.append("اتسحب المبلغ")
+        if body.disable:
+            sas_or_502(sas_admin.call, "POST", "user/disable", {"user_ids": [int(uid)]}, "إيقاف المشترك")
+            try:
+                _disconnect(uid)
+            except Exception:  # noqa
+                pass
+            notes.append("المشترك اتوقف")
+    note = (r.get("note") or "") + (f" | مشبوهة: {'، '.join(notes)}" if notes else "")
+    q("UPDATE requests SET verdict=?, verdict_at=?, note=? WHERE id=?",
+      (body.verdict, now(), note if body.verdict == "suspect" else r.get("note"), rid), commit=True)
+    return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
