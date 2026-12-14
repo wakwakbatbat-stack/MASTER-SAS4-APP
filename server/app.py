@@ -872,7 +872,7 @@ def _profile_full(p):
     n["speed"] = f"{rate:g}" if rate else None
     n["visible"] = str(row.get("available_ucp")) == "1"   # ظاهرة للعميل في برنامجه
     # الباقة محدودة بكمية تحميل؟ (limit_traffic في فورم الباقة) — غير المحدودة بتنتهي بالأيام بس
-    n["traffic_limited"] = str(row.get("limit_traffic")) == "1" and bool(mb)
+    n["traffic_limited"] = str(row.get("limit_traffic")).lower() in ("1", "true") and bool(mb)
     if n["price"] is not None:
         try:
             n["price"] = round(float(n["price"]) * (1 + float(_num(row.get("vat")) or 0)), 2)
