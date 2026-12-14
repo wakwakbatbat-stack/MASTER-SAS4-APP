@@ -20,6 +20,13 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   final _down = TextEditingController();
   final _up = TextEditingController();
   int _unit = 1; // SAS: 0 يوم، 1 شهر، 2 ساعة
+  int _trafficUnit = 1; // 0 ميجا، 1 جيجا، 2 تيرا (SAS بيخزن بالميجا)
+  final _daily = TextEditingController(); // الحد اليومي، فاضي = مفيش
+  int _dailyUnit = 1;
+  int? _dailyNext, _quotaNext, _expiredNext; // الباقة اللي العميل يتحول لها
+  bool _carry = false; // احتساب الكوتا المتبقية من التفعيل السابق (carry_over)
+  bool _resetExp = true; // إعادة تحديد تاريخ الانتهاء عند التفعيل (reset_expiration_on_activation)
+  List<Map> _fup = []; // باقات السرعة المخفضة من SAS (list/profile/2)
   bool _enabled = true;
   bool _visible = true; // available_ucp: ظاهرة للعميل في برنامجه
   int _type = 0; // 3 = باقة إضافية
@@ -34,6 +41,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   @override
   void initState() {
     super.initState();
+    _loadFup();
     if (_isNew) {
       _loading = false;
     } else {
@@ -42,6 +50,34 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   String _s(dynamic v) => v == null ? '' : '$v';
+
+  static const _mult = [1, 1024, 1024 * 1024];
+  static const _unitNames = ['ميجا', 'جيجا', 'تيرا'];
+
+  /// ميجا من SAS → رقم + أنسب وحدة
+  (String, int) _fromMb(num? mb) {
+    if (mb == null || mb <= 0) return ('', 1);
+    final u = mb >= _mult[2] && mb % _mult[2] == 0 ? 2 : (mb >= 1024 && mb % 1024 == 0 ? 1 : (mb >= 1024 ? 1 : 0));
+    return (_fmt(mb / _mult[u]), u);
+  }
+
+  int _toMb(String text, int unit) {
+    final v = double.tryParse(text.trim());
+    return v == null || v <= 0 ? 0 : (v * _mult[unit]).round();
+  }
+
+  int? _id(dynamic v) {
+    final n = int.tryParse(_s(v));
+    return n == null || n <= 0 ? null : n;
+  }
+
+  Future<void> _loadFup() async {
+    try {
+      final r = await Api.req('GET', '/api/manager/profile-fup') as Map;
+      final l = ((r['data'] as List?) ?? const []).whereType<Map>().toList();
+      if (mounted) setState(() => _fup = l);
+    } on ApiError catch (_) {}
+  }
 
   Future<void> _load() async {
     try {
@@ -52,7 +88,17 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       _price.text = price == null ? '' : (price == price.roundToDouble() ? price.toStringAsFixed(0) : '$price');
       final mb = num.tryParse(_s(d['traffic_amount']));
       final limited = '${d['limit_traffic']}' != '0';
-      _traffic.text = (mb != null && mb > 0 && limited) ? _fmt(mb / 1024) : '';
+      final t = _fromMb(limited ? mb : null);
+      _traffic.text = t.$1;
+      _trafficUnit = t.$2;
+      final dl = _fromMb(num.tryParse(_s(d['daily_traffic_limit'])));
+      _daily.text = dl.$1;
+      _dailyUnit = dl.$2;
+      _dailyNext = _id(d['daily_next_profile_id']);
+      _quotaNext = _id(d['quota_next_profile_id']);
+      _expiredNext = _id(d['expired_next_profile_id']);
+      _carry = '${d['carry_over']}' == '1';
+      _resetExp = '${d['reset_expiration_on_activation']}' != '0';
       _duration.text = _s(d['expiration_amount']).isEmpty ? '1' : _s(d['expiration_amount']);
       _unit = int.tryParse(_s(d['expiration_unit'])) ?? 1;
       if (_unit < 0 || _unit > 2) _unit = 1;
@@ -82,12 +128,18 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       snack(context, 'اكتب اسم الباقة', error: true);
       return;
     }
-    final gb = double.tryParse(_traffic.text.trim());
+    final mbTotal = _toMb(_traffic.text, _trafficUnit);
     final fields = <String, dynamic>{
       'name': name,
       'price': double.tryParse(_price.text.trim()) ?? 0,
-      'traffic_amount': gb == null || gb <= 0 ? 0 : (gb * 1024).round(),
-      'limit_traffic': gb == null || gb <= 0 ? 0 : 1,
+      'traffic_amount': mbTotal,
+      'limit_traffic': mbTotal > 0 ? 1 : 0,
+      'daily_traffic_limit': _toMb(_daily.text, _dailyUnit),
+      'daily_next_profile_id': _dailyNext,
+      'quota_next_profile_id': _quotaNext,
+      'expired_next_profile_id': _expiredNext,
+      'carry_over': _carry ? 1 : 0,
+      'reset_expiration_on_activation': _resetExp ? 1 : 0,
       'expiration_amount': int.tryParse(_duration.text.trim()) ?? 1,
       'expiration_unit': _unit,
       'enabled': _enabled ? 1 : 0,
@@ -153,6 +205,43 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         ),
       );
 
+  /// حقل رقم + اختيار الوحدة (ميجا/جيجا/تيرا)
+  Widget _sized(TextEditingController c, String label, String hint, int unit, ValueChanged<int> onUnit) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(flex: 3, child: _field(c, label, hint: hint)),
+          const SizedBox(width: 10),
+          Expanded(
+            flex: 2,
+            child: DropdownButtonFormField<int>(
+              initialValue: unit,
+              decoration: const InputDecoration(labelText: 'الوحدة'),
+              items: [for (var i = 0; i < 3; i++) DropdownMenuItem(value: i, child: Text(_unitNames[i]))],
+              onChanged: (v) => onUnit(v ?? 1),
+            ),
+          ),
+        ],
+      );
+
+  /// اختيار باقة التحويل (من باقات SAS السرعة المخفضة) أو «بدون»
+  Widget _next(String label, int? value, ValueChanged<int?> onChanged) {
+    final ids = {for (final p in _fup) int.tryParse('${p['id']}')};
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DropdownButtonFormField<int?>(
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(labelText: label),
+        items: [
+          const DropdownMenuItem<int?>(value: null, child: Text('بدون')),
+          for (final p in _fup) DropdownMenuItem<int?>(value: int.tryParse('${p['id']}'), child: Text('${p['name']}')),
+          if (value != null && !ids.contains(value)) DropdownMenuItem<int?>(value: value, child: Text('باقة رقم $value')),
+        ],
+        onChanged: onChanged,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -170,7 +259,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               : ListView(padding: const EdgeInsets.all(14), children: [
                   _field(_name, 'اسم الباقة', number: false),
                   _field(_price, 'السعر', suffix: 'ج.م'),
-                  _field(_traffic, 'حجم الباقة', hint: 'سيبه فاضي لو الباقة غير محدودة', suffix: 'جيجا'),
+                  _sized(_traffic, 'حجم الباقة', 'سيبه فاضي لو الباقة غير محدودة', _trafficUnit, (u) => setState(() => _trafficUnit = u)),
                   Row(children: [
                     Expanded(child: _field(_duration, 'المدة')),
                     const SizedBox(width: 10),
@@ -195,6 +284,29 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                     const SizedBox(width: 10),
                     Expanded(child: _field(_up, 'سرعة الرفع', hint: 'نفس رقم SAS')),
                   ]),
+                  _next('الباقة بعد خلوص حجم الباقة', _quotaNext, (v) => setState(() => _quotaNext = v)),
+                  _next('الباقة بعد انتهاء المدة', _expiredNext, (v) => setState(() => _expiredNext = v)),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6, bottom: 8),
+                    child: Text('الحد اليومي', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                  _sized(_daily, 'الحد اليومي للاستهلاك', 'سيبه فاضي لو مفيش حد يومي', _dailyUnit, (u) => setState(() => _dailyUnit = u)),
+                  _next('الباقة بعد استهلاك الحد اليومي', _dailyNext, (v) => setState(() => _dailyNext = v)),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _carry,
+                    onChanged: (v) => setState(() => _carry = v),
+                    title: const Text('احتساب الكوتا المتبقية من التفعيل السابق'),
+                    subtitle: const Text('الجيجات اللي فاضلة من الشهر اللي فات تتضاف على التفعيل الجديد', style: TextStyle(fontSize: 12)),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _resetExp,
+                    onChanged: (v) => setState(() => _resetExp = v),
+                    title: const Text('إعادة تحديد تاريخ التفعيل'),
+                    subtitle: Text(_resetExp ? 'المدة تتحسب من يوم التجديد' : 'المدة تتضاف على تاريخ الانتهاء القديم',
+                        style: const TextStyle(fontSize: 12)),
+                  ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     value: _enabled,

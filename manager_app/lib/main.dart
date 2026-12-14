@@ -28,19 +28,26 @@ const kStGreen = Color(0xFF22C55E); // صالح ومتصل
 const kStGrey = Color(0xFF9CA3AF); // صالح وغير متصل
 const kStStopped = Color(0xFF8B5CF6); // موقوف من المدير
 
-/// قوة تظليل كروت المشتركين (0.15 – 0.9)
+/// قوة تظليل كروت المشتركين (0.05 – 0.9)، و0 = التظليل مقفول (الكارت عادي وحواليه إطار بلون الحالة)
 final statusOpacity = ValueNotifier<double>(0.45);
 
-Color stBg(Color base) =>
-    base == kStGrey ? Colors.white.withValues(alpha: statusOpacity.value * 0.4) : base.withValues(alpha: statusOpacity.value);
-Color stBorder(Color base) =>
-    base == kStGrey ? Colors.white.withValues(alpha: 0.18) : base.withValues(alpha: (statusOpacity.value * 1.8).clamp(0.4, 1.0));
+Color stBg(Color base) => statusOpacity.value <= 0
+    ? kSurface
+    : base == kStGrey
+        ? Colors.white.withValues(alpha: statusOpacity.value * 0.4)
+        : base.withValues(alpha: statusOpacity.value);
+Color stBorder(Color base) => statusOpacity.value <= 0
+    ? (base == kStGrey ? Colors.white.withValues(alpha: 0.18) : base.withValues(alpha: 0.8))
+    : base == kStGrey
+        ? Colors.white.withValues(alpha: 0.18)
+        : base.withValues(alpha: (statusOpacity.value * 1.8).clamp(0.4, 1.0));
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     await Settings.ensureDefaults();
-    statusOpacity.value = (await Settings.prefs()).getDouble('status_opacity') ?? 0.45;
+    final p = await Settings.prefs();
+    statusOpacity.value = (p.getBool('status_shading') ?? true) ? (p.getDouble('status_opacity') ?? 0.45).clamp(0.05, 0.9) : 0;
   } catch (_) {}
   runApp(const ManagerApp());
 }

@@ -2491,3 +2491,16 @@ def profile_extras(pid: int, body: ProfileExtrasIn):
                 _put_profile(eid, {"extension_allowed_profiles": new})
                 changed += 1
     return {"ok": True, "changed": changed}
+
+
+# ---------------------------------------------------------------- باقات السرعة المخفضة (FUP) لاختيار «الباقة بعد الحد اليومي/الحجم/الانتهاء»
+# نفس فورم الباقة في لوحة SAS: الاختيارات من list/profile/2 + None
+@app.get("/api/manager/profile-fup", dependencies=[Depends(manager_auth)])
+def profile_fup_list():
+    status, j = sas_or_502(sas_admin.request, "GET", "list/profile/2")
+    rows = j.get("data") if isinstance(j, dict) else j
+    out = []
+    for r in rows or []:
+        if isinstance(r, dict) and r.get("id") is not None:
+            out.append({"id": int(r["id"]), "name": r.get("name")})
+    return {"data": out}

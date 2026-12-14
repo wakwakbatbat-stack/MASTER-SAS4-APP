@@ -171,16 +171,28 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('ألوان كروت المشتركين', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('قوة التظليل: ${(statusOpacity.value * 100).round()}%', style: TextStyle(color: kMuted, fontSize: 12)),
-          Slider(
-            value: statusOpacity.value,
-            min: 0.15,
-            max: 0.9,
-            divisions: 15,
-            label: '${(statusOpacity.value * 100).round()}%',
-            onChanged: (v) => setState(() => statusOpacity.value = v),
-            onChangeEnd: (v) async => (await Settings.prefs()).setDouble('status_opacity', v),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: statusOpacity.value > 0,
+            title: const Text('تظليل الكروت بلون الحالة'),
+            subtitle: Text(statusOpacity.value > 0 ? 'قوة التظليل: ${(statusOpacity.value * 100).round()}%' : 'مقفول — الكارت عادي وحواليه إطار بلون الحالة',
+                style: TextStyle(color: kMuted, fontSize: 12)),
+            onChanged: (on) async {
+              final p = await Settings.prefs();
+              await p.setBool('status_shading', on);
+              setState(() => statusOpacity.value = on ? (p.getDouble('status_opacity') ?? 0.45).clamp(0.05, 0.9) : 0);
+            },
           ),
+          if (statusOpacity.value > 0)
+            Slider(
+              value: statusOpacity.value.clamp(0.05, 0.9),
+              min: 0.05,
+              max: 0.9,
+              divisions: 17,
+              label: '${(statusOpacity.value * 100).round()}%',
+              onChanged: (v) => setState(() => statusOpacity.value = v),
+              onChangeEnd: (v) async => (await Settings.prefs()).setDouble('status_opacity', v),
+            ),
           Row(children: [
             for (final c in const [kStGreen, kStGrey, kStYellow, kStRed])
               Expanded(
