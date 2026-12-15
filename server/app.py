@@ -279,24 +279,28 @@ def _match_notifications():
     for n in notifs:
         if n["amount"] is None:
             continue
-        cands = [r for r in q("SELECT * FROM requests WHERE method=? AND created_at BETWEEN ? AND ? AND ("
-                              "status IN ('pending','awaiting_proof','expired') OR (status='review' AND sms_id IS NULL)) "
-                              "ORDER BY created_at",
-                              (n["method"], n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
-                 if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
-        if not cands:
+        allc = [r for r in q("SELECT * FROM requests WHERE created_at BETWEEN ? AND ? AND ("
+                             "status IN ('pending','awaiting_proof','expired') OR (status='review' AND sms_id IS NULL)) "
+                             "ORDER BY created_at",
+                             (n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
+                if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
+        phone = normalize_phone(n["phone"] or "")
+        # نفس رقم المحوِّل + نفس المبلغ = نفس التحويل، حتى لو طريقة الطلب مختلفة عن البرنامج اللي جه منه الإشعار
+        # (زي AxisPay اللي بيستقبل فودافون كاش وإنستاباي، والعميل اختار «فودافون كاش» في الطلب)
+        same_phone = [r for r in allc if phone and normalize_phone(r["sender"]) == phone]
+        cands = [r for r in allc if r["method"] == n["method"]]
+        if not same_phone and not cands:
             continue
         sure = (n["confidence"] or 0) >= AUTO_CONFIDENCE and n["status"] == "unmatched"
-        if n["method"] == "instapay":
+        if same_phone:
+            target, ok = same_phone[0], sure
+            why = f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
+        elif n["method"] == "instapay":
             target, why = cands[0], f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
             ok = sure
         else:
-            phone = normalize_phone(n["phone"] or "")
-            same = [r for r in cands if phone and normalize_phone(r["sender"]) == phone]
-            target = same[0] if same else cands[0]
-            ok = sure and bool(same)
-            why = (f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%" if same else
-                   ("رقم المحوِّل في الإشعار (" + phone + ") مختلف عن الرقم اللي العميل كتبه") if phone else
+            target, ok = cands[0], False
+            why = (("رقم المحوِّل في الإشعار (" + phone + ") مختلف عن الرقم اللي العميل كتبه") if phone else
                    "الإشعار مفيهوش رقم المحوِّل")
         if ok:
             q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
