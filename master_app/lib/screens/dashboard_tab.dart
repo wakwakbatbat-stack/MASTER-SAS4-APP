@@ -1,8 +1,11 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../api/sas_api.dart';
 import '../api/topup_api.dart';
 import '../config.dart';
+import '../services/session.dart';
 import '../main.dart' show goToLogin;
 import '../utils/data.dart';
 import '../widgets/common.dart';
@@ -110,16 +113,58 @@ class _DashboardTabState extends State<DashboardTab> {
     }
   }
 
+  bool _renewing = false;
+
+  /// نفس guid اللي لوحة SAS بتعمله لكل محاولة تجديد
+  static String _guid() {
+    final r = Random.secure();
+    final b = List<int>.generate(16, (_) => r.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
+  Future<String?> _askPassword() async {
+    final c = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد التجديد'),
+        content: TextField(
+          controller: c,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'كلمة السر بتاعة حسابك'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('تجديد')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _activate() async {
+    if (_renewing) return; // منع الضغط مرتين (SAS بيرد operation already in progress)
     final ok = await confirm(context, 'تجديد الباقة', 'هيتم تجديد الباقة الحالية وخصم قيمتها من رصيدك. متأكد؟');
     if (!ok || !mounted) return;
+    // لوحة SAS بتبعت: user/activate {uuid, current_password}
+    var pass = await Session.savedPassword();
+    if (pass == null) {
+      pass = await _askPassword();
+      if (pass == null || pass.isEmpty || !mounted) return;
+    }
+    setState(() => _renewing = true);
     try {
-      final res = await SasApi.instance.post(Endpoints.activate, {});
+      final res = await SasApi.instance.post(Endpoints.activate, {'uuid': _guid(), 'current_password': pass});
       if (!mounted) return;
       showSnack(context, SasApi.translateMessage(res) ?? 'تم تجديد الباقة بنجاح');
       _load();
     } on SasException catch (e) {
       if (mounted) showSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _renewing = false);
     }
   }
 

@@ -140,6 +140,9 @@ class SasApi {
   }
 
   static const Map<String, String> _messages = {
+    'operation already in progress': 'فيه عملية تجديد شغالة بالفعل — استنى دقيقة وجرّب تاني',
+    'invalid current password': 'كلمة السر غلط',
+    'rsp_invalid_current_password': 'كلمة السر غلط',
     'user_pass_err': 'اسم المستخدم أو كلمة المرور غير صحيحة',
     'rsp_invalid_password': 'كلمة المرور الحالية غير صحيحة',
     'rsp_card_used': 'الكارت ده اتستخدم قبل كده',

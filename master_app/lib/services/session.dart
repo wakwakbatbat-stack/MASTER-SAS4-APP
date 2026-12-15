@@ -137,6 +137,12 @@ class Session {
     ServerResolver.startMonitoring();
   }
 
+  /// كلمة السر المحفوظة (لو العميل اختار يفتكرها) — لازمة لتجديد الباقة زي لوحة SAS
+  static Future<String?> savedPassword() async {
+    final v = (await SharedPreferences.getInstance()).getString(_kPass);
+    return v == null || v.isEmpty ? null : v;
+  }
+
   static Future<bool> relogin() async {
     if (_relogging) return false;
     _relogging = true;
