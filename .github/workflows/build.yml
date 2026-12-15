@@ -114,6 +114,42 @@ jobs:
           git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "web portal build [skip ci]"
           for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
 
+  # ملف تحديث واحد للتركيب من غير GitHub/إنترنت على السيرفر: السيرفر + لوحة العميل + البرنامجين
+  offline:
+    needs: [build, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Latest portal build
+        run: git pull -q --rebase || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: Master-APK
+          path: dl/master
+      - uses: actions/download-artifact@v4
+        with:
+          name: Manager-APK
+          path: dl/manager
+      - name: Pack
+        run: |
+          D=master-update
+          mkdir -p $D/server $D/apk
+          cp server/*.py server/requirements.txt $D/server/
+          cp server/*.html $D/server/ 2>/dev/null || true
+          cp -r server/portal $D/server/portal
+          cp server/install-offline.sh $D/
+          cp dl/master/*.apk $D/apk/Master.apk
+          cp dl/manager/*.apk $D/apk/Manager.apk
+          echo "${GITHUB_SHA::7} $(date -u +%F_%H:%M)" > $D/VERSION.txt
+          zip -qr master-update.zip $D
+          ls -la master-update.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Offline-Update
+          path: master-update.zip
+
   # بعد البناء: نسطّب كل تطبيق على محاكي أندرويد ونتأكد إنه بيفتح من غير ما يقفل
   smoke:
     needs: build
