@@ -47,28 +47,73 @@ class NotifListener : NotificationListenerService() {
                 else -> return   // برنامج مش متختار: مالناش دعوة بيه خالص (ولا حتى بنسجله)
             }
             val n = sbn.notification ?: return
-            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) { Diag.log(prefs, pkg, "summary", ""); return }
             val ex = n.extras ?: return
             val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-            val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            val lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n") { it.toString() }
-            val text = big ?: lines ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-            if (title.isBlank() && text.isBlank()) { Diag.log(prefs, pkg, "empty", ""); return }
-
-            // نفس الإشعار ممكن يتحدث كذا مرة — نبعته مرة واحدة
-            val sig = "$pkg|$title|$text"
+            // لما الإشعارات بتكتر، البرنامج بيجمعها في إشعار واحد (سطور / رسايل محادثة) أو في «ملخص».
+            // نفصلها رسالة رسالة علشان كل تحويل يتحلل لوحده، ونتجاهل اللي اتبعت قبل كده.
+            val summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            val parts = messagesOf(ex, !summary, sbn.postTime)
+            if (parts.isEmpty()) {
+                Diag.log(prefs, pkg, if (summary) "summary" else "empty", title)
+                return
+            }
+            val fresh = mutableListOf<Triple<String, String, Long>>()   // (عنوان، نص، وقت الرسالة)
             synchronized(recent) {
                 val t = System.currentTimeMillis()
-                recent.entries.removeAll { t - it.value > 10 * 60 * 1000 }
-                if (recent.containsKey(sig)) { Diag.log(prefs, pkg, "dup", title); return }
-                recent[sig] = t
+                recent.entries.removeAll { t - it.value > 24 * 3600 * 1000L }
+                for ((ttl, txt, at) in parts) {
+                    val sig = pkg + "|" + txt.replace(Regex("\\s+"), " ").trim()
+                    if (recent.containsKey(sig)) continue
+                    recent[sig] = t
+                    fresh.add(Triple(ttl.ifBlank { title }, txt, at))
+                }
+                while (recent.size > 500) recent.remove(recent.keys.first())
             }
+            if (fresh.isEmpty()) { Diag.log(prefs, pkg, "dup", title); return }
+            for ((ttl, txt, at) in fresh) forward(prefs, pkg, method, ttl, txt, at)
+        } catch (e: Exception) {
+            // ما نوقعش الخدمة أبدًا
+        }
+    }
+
+    /** كل الرسايل اللي جوه الإشعار: محادثة (MessagingStyle) ← سطور (InboxStyle) ← النص الكبير ← النص */
+    private fun messagesOf(ex: android.os.Bundle, allowPlain: Boolean, postTime: Long): List<Triple<String, String, Long>> {
+        val out = mutableListOf<Triple<String, String, Long>>()
+        try {
+            val msgs = ex.getParcelableArray(Notification.EXTRA_MESSAGES)
+            if (msgs != null) {
+                for (m in msgs) {
+                    val b = m as? android.os.Bundle ?: continue
+                    val txt = b.getCharSequence("text")?.toString() ?: continue
+                    val sender = b.getCharSequence("sender")?.toString() ?: ""
+                    // وقت الرسالة نفسها (مش وقت تحديث الإشعار) علشان رسالة قديمة ما تتطابقش مع طلب جديد
+                    val at = b.getLong("time", postTime).takeIf { it > 0 } ?: postTime
+                    if (txt.isNotBlank()) out.add(Triple(sender, txt, at))
+                }
+            }
+        } catch (e: Exception) { }
+        if (out.isEmpty()) {
+            ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach {
+                val l = it?.toString() ?: ""
+                if (l.isNotBlank()) out.add(Triple("", l, postTime))
+            }
+        }
+        if (out.isEmpty() && allowPlain) {
+            val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            val txt = big ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+            if (txt.isNotBlank()) out.add(Triple("", txt, postTime))
+        }
+        return out
+    }
+
+    private fun forward(prefs: SharedPreferences, pkg: String, method: String, title: String, text: String, postedAt: Long) {
+        try {
             val appName = try {
                 packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
             } catch (e: Exception) { pkg }
             val json = JSONObject()
                 .put("package", pkg).put("app_name", appName).put("method", method)
-                .put("title", title).put("text", text).put("posted_at", sbn.postTime)
+                .put("title", title).put("text", text).put("posted_at", postedAt)
             // الموبايل ممكن يكون نايم (الشاشة مقفولة): نصحّي المعالج لحد ما الإشعار يتبعت
             val wl = try {
                 (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
@@ -91,9 +136,7 @@ class NotifListener : NotificationListenerService() {
                     try { if (wl?.isHeld == true) wl.release() } catch (e: Exception) { }
                 }
             }.start()
-        } catch (e: Exception) {
-            // ما نوقعش الخدمة أبدًا
-        }
+        } catch (e: Exception) { }
     }
 
     /** لما النظام يشغّل الخدمة (بعد ريستارت أو فتح الشاشة) ابعت المتأجل */

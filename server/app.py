@@ -2522,7 +2522,7 @@ def profile_fup_list():
 # ---------------------------------------------------------------- إضافة الرصيد تلقائياً بعد رفع صورة التحويل
 # العميل رفع الصورة ومحدش راجعها خلال N دقيقة (المدير مش متاح أو برنامجه مش متصل) → الرصيد يتضاف
 # والطلب يفضل "محتاج مراجعة" لحد ما المدير يقول سليمة أو مشبوهة (ومع مشبوهة يقدر يسحب المبلغ).
-AUTO_PROOF_DEFAULT = int(os.getenv("AUTO_PROOF_MINUTES", "5"))
+AUTO_PROOF_DEFAULT = int(os.getenv("AUTO_PROOF_MINUTES", "1"))
 
 
 def auto_proof_minutes():
@@ -2560,7 +2560,7 @@ def _auto_proof_loop():
             auto_credit_proofs()
         except Exception as e:  # noqa
             log.warning("auto proof loop: %s", e)
-        time.sleep(30)
+        time.sleep(15)
 
 
 threading.Thread(target=_auto_proof_loop, daemon=True, name="auto-proof").start()

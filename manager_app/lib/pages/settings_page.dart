@@ -22,7 +22,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _payIpa = TextEditingController();
   final _payNote = TextEditingController();
   final _payTimer = TextEditingController();
-  int _autoProof = 5; // دقايق الإضافة التلقائية بعد رفع صورة التحويل، 0 = مقفولة
+  int _autoProof = 1; // دقايق الإضافة التلقائية بعد رفع صورة التحويل، 0 = مقفولة
   String? _payUpdated;
   bool _paySaving = false;
   bool _notif = false;
@@ -73,7 +73,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Future<void> _loadAutoProof() async {
     try {
       final r = await Api.req('GET', '/api/manager/auto-proof') as Map;
-      if (mounted) setState(() => _autoProof = (r['minutes'] as num?)?.toInt() ?? 5);
+      if (mounted) setState(() => _autoProof = (r['minutes'] as num?)?.toInt() ?? 1);
     } catch (_) {}
   }
 
@@ -301,11 +301,11 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: _autoProof > 0,
-            onChanged: (on) => _setAutoProof(on ? 5 : 0),
+            onChanged: (on) => _setAutoProof(on ? 1 : 0),
             title: const Text('إضافة الرصيد تلقائي بعد رفع صورة التحويل'),
             subtitle: Text(
                 _autoProof > 0
-                    ? 'لو العميل رفع الصورة ومراجعتهاش خلال $_autoProof دقايق، الرصيد يتضاف وتراجعه بعدين (سليمة / مشبوهة). من غير صورة الطلب يفضل متعلق.'
+                    ? 'لو العميل رفع الصورة ومراجعتهاش خلال ${_autoProof == 1 ? 'دقيقة' : '$_autoProof دقايق'}، الرصيد يتضاف وتراجعه بعدين (سليمة / مشبوهة). من غير صورة الطلب يفضل متعلق.'
                     : 'مقفولة — طلبات الصور بتستنى موافقتك',
                 style: const TextStyle(fontSize: 12)),
           ),
@@ -314,9 +314,9 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               const Text('المهلة بعد رفع الصورة:'),
               const Spacer(),
               DropdownButton<int>(
-                value: const [2, 5, 10, 15, 30, 60].contains(_autoProof) ? _autoProof : 5,
-                items: [for (final m in const [2, 5, 10, 15, 30, 60]) DropdownMenuItem(value: m, child: Text('$m دقيقة'))],
-                onChanged: (v) => _setAutoProof(v ?? 5),
+                value: const [1, 2, 5, 10, 15, 30, 60].contains(_autoProof) ? _autoProof : 1,
+                items: [for (final m in const [1, 2, 5, 10, 15, 30, 60]) DropdownMenuItem(value: m, child: Text(m == 1 ? 'دقيقة واحدة' : '$m دقايق'))],
+                onChanged: (v) => _setAutoProof(v ?? 1),
               ),
             ]),
         ]),
