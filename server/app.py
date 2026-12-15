@@ -239,6 +239,7 @@ def try_match():
         # الرسالة لو اتأخرت ووصلت بعد المهلة أو بعد رفع الصورة، برضه بتأكد الطلب
         pending = q("SELECT * FROM requests WHERE status IN ('pending','awaiting_proof','review') ORDER BY created_at")
         if not pending:
+            _match_notifications()   # إشعار متأخر ممكن يأكد طلب اتضاف تلقائي بعد الصورة
             return
         smss = q("SELECT * FROM sms WHERE status='unmatched' AND COALESCE(source,'sms')!='notification' AND received_at > ? ORDER BY received_at",
                  (now() - SMS_WINDOW_MIN * 60,))
@@ -290,6 +291,18 @@ def _match_notifications():
         same_phone = [r for r in allc if phone and normalize_phone(r["sender"]) == phone]
         cands = [r for r in allc if r["method"] == n["method"]]
         if not same_phone and not cands:
+            # الطلب ممكن يكون اتضاف تلقائي بعد الصورة قبل ما الإشعار يوصل → الإشعار يأكده
+            # (الطلب يتعلّم «سليمة» لوحده ومش محتاج مراجعة)
+            auto = [r for r in q("SELECT * FROM requests WHERE status='completed' AND auto_credited=1 AND sms_id IS NULL "
+                                 "AND created_at BETWEEN ? AND ? ORDER BY created_at",
+                                 (n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
+                    if abs(float(r["amount"]) - float(n["amount"])) <= 0.01
+                    and phone and normalize_phone(r["sender"]) == phone]
+            if auto and (n["confidence"] or 0) >= AUTO_CONFIDENCE:
+                a = auto[0]
+                q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (a["id"], n["id"]), commit=True)
+                q("UPDATE requests SET sms_id=?, verdict=COALESCE(verdict,'ok'), verdict_at=COALESCE(verdict_at,?), "
+                  "note=? WHERE id=?", (n["id"], now(), (a.get("note") or "") + " | اتأكد بإشعار التحويل", a["id"]), commit=True)
             continue
         sure = (n["confidence"] or 0) >= AUTO_CONFIDENCE and n["status"] == "unmatched"
         if same_phone:
