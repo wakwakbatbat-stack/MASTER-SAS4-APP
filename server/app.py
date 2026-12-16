@@ -56,7 +56,7 @@ APPS = {"client": "تطبيق العميل (Master)", "manager": "تطبيق ا�
 OPEN_STATUSES = ("pending", "awaiting_proof", "review")
 SMS_WINDOW_MIN = int(os.getenv("SMS_MATCH_WINDOW_MINUTES", "120"))
 MIN_AMOUNT = float(os.getenv("MIN_AMOUNT", "10"))
-MAX_AMOUNT = float(os.getenv("MAX_AMOUNT", "5000"))
+MAX_AMOUNT = float(os.getenv("MAX_AMOUNT", "20000"))
 ALLOWED_SENDERS = [s.strip().lower() for s in os.getenv("ALLOWED_SMS_SENDERS", "").split(",") if s.strip()]
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Africa/Cairo"))
 CURRENCY = os.getenv("CURRENCY", "ج.م")
@@ -357,11 +357,20 @@ def current_pay_info():
     """بيانات التحويل: اللي المدير غيّرها من التطبيق، وإلا القيم اللي في .env"""
     info = dict(PAY_INFO)
     updated = None
-    for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note','pay_timer_notice')"):
+    for row in q("SELECT * FROM settings WHERE key IN ('pay_vodafone','pay_instapay','pay_note','pay_timer_notice',"
+                 "'pay_max_vodafone','pay_max_instapay')"):
         if row["key"] == "pay_timer_notice" and not (row["value"] or "").strip():
             continue   # فاضي = التنبيه الافتراضي
         info[row["key"][4:]] = row["value"] or ""
         updated = max(updated or 0, row["updated_at"] or 0)
+    # أقصى مبلغ لكل طريقة (المدير بيحدده من الإعدادات)، وإلا MAX_AMOUNT
+    for m in ("vodafone", "instapay"):
+        try:
+            v = float(info.get(f"max_{m}") or 0)
+        except (TypeError, ValueError):
+            v = 0
+        info[f"max_{m}"] = v if v > 0 else MAX_AMOUNT
+    info["max"] = max(info["max_vodafone"], info["max_instapay"])
     info.update({"currency": CURRENCY, "wait_seconds": WAIT_SECONDS, "updated": fmt(updated)})
     return info
 
@@ -377,10 +386,11 @@ def create_topup(body: TopupIn, user=Depends(client_user)):
     method = body.method.strip().lower()
     if method not in METHOD_NAMES:
         raise HTTPException(400, "طريقة الدفع غير معروفة")
-    if not (MIN_AMOUNT <= body.amount <= MAX_AMOUNT):
-        raise HTTPException(400, f"المبلغ لازم يكون بين {MIN_AMOUNT:g} و {MAX_AMOUNT:g} {CURRENCY}")
-    sender = body.sender.strip()
     pay = current_pay_info()
+    mx = pay.get(f"max_{method}") or MAX_AMOUNT
+    if not (MIN_AMOUNT <= body.amount <= mx):
+        raise HTTPException(400, f"المبلغ لازم يكون بين {MIN_AMOUNT:g} و {mx:g} {CURRENCY}")
+    sender = body.sender.strip()
     own_numbers = {normalize_phone(pay.get("vodafone") or "")} - {""}
     own_ipa = (pay.get("instapay") or "").strip().lower()
     wrong_number = "خطأ في الرقم، برجاء إدخال رقمك الذي تريد التحويل منه"
@@ -583,6 +593,8 @@ class PayInfoIn(BaseModel):
     instapay: str = ""
     note: str = ""
     timer_notice: Optional[str] = None
+    max_vodafone: Optional[float] = None   # أقصى مبلغ للتحويل الواحد
+    max_instapay: Optional[float] = None
 
 
 class MessageIn(BaseModel):
@@ -795,6 +807,12 @@ def set_pay_info(body: PayInfoIn):
     values = {"vodafone": normalize_phone(vf) if vf else "", "instapay": body.instapay.strip(), "note": body.note.strip()}
     if body.timer_notice is not None:
         values["timer_notice"] = body.timer_notice.strip()
+    for m in ("vodafone", "instapay"):
+        v = getattr(body, f"max_{m}")
+        if v is not None:
+            if v < MIN_AMOUNT or v > 1000000:
+                raise HTTPException(400, f"أقصى مبلغ لازم يكون من {MIN_AMOUNT:g} لحد 1000000")
+            values[f"max_{m}"] = f"{v:g}"
     if not values["vodafone"] and not values["instapay"]:
         raise HTTPException(400, "لازم تكتب رقم فودافون كاش أو عنوان إنستاباي على الأقل")
     for k, v in values.items():

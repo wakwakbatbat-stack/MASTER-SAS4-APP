@@ -14,6 +14,12 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
+String fmtNum(dynamic v) {
+  final n = num.tryParse('${v ?? ''}');
+  if (n == null) return '';
+  return n == n.roundToDouble() ? n.toInt().toString() : n.toString();
+}
+
 class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
   final _local = TextEditingController();
   final _external = TextEditingController();
@@ -22,6 +28,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _payIpa = TextEditingController();
   final _payNote = TextEditingController();
   final _payTimer = TextEditingController();
+  final _maxVf = TextEditingController(); // أقصى مبلغ للتحويل الواحد
+  final _maxIpa = TextEditingController();
   int _autoProof = 1; // دقايق الإضافة التلقائية بعد رفع صورة التحويل، 0 = مقفولة
   String? _payUpdated;
   bool _paySaving = false;
@@ -99,6 +107,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         _payIpa.text = '${r['instapay'] ?? ''}';
         _payNote.text = '${r['note'] ?? ''}';
         _payTimer.text = '${r['timer_notice'] ?? ''}';
+        _maxVf.text = fmtNum(r['max_vodafone']);
+        _maxIpa.text = fmtNum(r['max_instapay']);
         _payUpdated = r['updated']?.toString();
       });
     } catch (_) {}
@@ -112,6 +122,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         'instapay': _payIpa.text.trim(),
         'note': _payNote.text.trim(),
         'timer_notice': _payTimer.text.trim(),
+        if (double.tryParse(_maxVf.text.trim()) != null) 'max_vodafone': double.parse(_maxVf.text.trim()),
+        if (double.tryParse(_maxIpa.text.trim()) != null) 'max_instapay': double.parse(_maxIpa.text.trim()),
       }) as Map;
       if (mounted) {
         setState(() {
@@ -285,6 +297,24 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               helperMaxLines: 3,
             ),
           ),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _maxVf,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'أقصى مبلغ — المحفظة', suffixText: 'ج.م'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _maxIpa,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'أقصى مبلغ — إنستاباي', suffixText: 'ج.م'),
+              ),
+            ),
+          ]),
           const SizedBox(height: 6),
           Text('سيب أي خانة فاضية عشان تخفي طريقة الدفع دي عن العملاء.',
               style: TextStyle(color: kMuted, fontSize: 12)),

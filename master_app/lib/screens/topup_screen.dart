@@ -396,7 +396,7 @@ class _TopupScreenState extends State<TopupScreen> with WidgetsBindingObserver {
   Widget _formCard() {
     final isVf = _method == 'vodafone';
     final min = _info?['min'];
-    final max = _info?['max'];
+    final max = _info?['max_$_method'] ?? _info?['max'];
     return SectionCard(
       title: '2. سجّل التحويل',
       icon: Icons.edit_note,
