@@ -12,7 +12,10 @@ STAMP=$(date +%Y%m%d-%H%M%S)
 [ -d "$APP" ] || { echo "مش لاقي $APP — السيرفر مش متسطّب بالطريقة المعتادة"; exit 1; }
 
 echo "== فحص الملفات قبل التركيب"
-for f in "$HERE"/server/*.py; do python3 -m py_compile "$f" || { echo "الملف $f فيه مشكلة — مفيش حاجة اتغيرت"; exit 1; }; done
+# نفحص بنفس Python اللي السيرفر شغال بيها (python3 بتاعة النظام ممكن تكون 3.6 وأقدم من المطلوب)
+PYC="$APP/venv/bin/python"
+[ -x "$PYC" ] || { echo "مش لاقي $PYC — Master مش متسطّب هنا. للسيستم الجديد استخدم migrate-import.sh"; exit 1; }
+for f in "$HERE"/server/*.py; do "$PYC" -m py_compile "$f" || { echo "الملف $f فيه مشكلة — مفيش حاجة اتغيرت"; exit 1; }; done
 
 echo "== نسخة احتياطية: $APP/backup-$STAMP"
 mkdir -p "$APP/backup-$STAMP"
