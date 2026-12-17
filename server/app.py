@@ -2669,7 +2669,7 @@ from we_client import WE, WEError, NeedCaptcha
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
-           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session")
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2849,6 +2849,17 @@ def we_check(force_renew=False):
         st.update(checked_at=now(), last_error="", balance=bal, quota=qt,
                   customer=(body.get("customer") or {}).get("custName"),
                   plan=sub.get("primaryOfferingEnName") or sub.get("primaryOfferingName"))
+        # الكمية الكلية: لو المدير محددها نحسب النسبة عليها (المتبقي ÷ الكلية)، وإلا من WE
+        try:
+            tot_set = float(cfg.get("we_total_gb") or 0)
+        except ValueError:
+            tot_set = 0
+        if tot_set > 0 and qt.get("remaining_gb") is not None:
+            qt["percent"] = max(0.0, min(100.0, round(qt["remaining_gb"] / tot_set * 100, 1)))
+            qt["total_gb_we"] = qt.get("total_gb")
+            qt["total_gb"] = tot_set
+            qt["total_custom"] = True
+            st["quota"] = qt
         pct = qt.get("percent")
         thr = float(cfg.get("we_threshold") or 10)
         warn = float(cfg.get("we_warn") or 20)
@@ -2969,7 +2980,8 @@ def we_status():
                      "mail_host": cfg.get("mail_host", ""), "mail_port": int(cfg.get("mail_port") or 587),
                      "mail_user": cfg.get("mail_user", ""), "mail_to": cfg.get("mail_to", ""),
                      "has_mail_pass": bool(cfg.get("mail_pass")),
-                     "bal_packs": float(cfg.get("we_bal_packs") or 0)},
+                     "bal_packs": float(cfg.get("we_bal_packs") or 0),
+                     "total_gb": float(cfg.get("we_total_gb") or 0)},
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
                                          "renewed_at", "alert", "addon_price")},
         "need_captcha": bool(st.get("captcha")),
@@ -2995,6 +3007,7 @@ class WESettingsIn(BaseModel):
     mail_pass: Optional[str] = None    # فاضي = سيب القديم
     mail_to: Optional[str] = None
     bal_packs: Optional[float] = None    # نبّهني لما الرصيد يقل عن تمن كام باقة (0 = مقفول)
+    total_gb: Optional[float] = None     # الكمية الكلية بالجيجا اللي النسبة بتتحسب عليها (0 = زي ما WE بيقول)
 
 
 @app.put("/api/manager/we/settings", dependencies=[Depends(manager_auth)])
@@ -3030,6 +3043,8 @@ def we_settings(body: WESettingsIn):
         kv["mail_port"] = str(body.mail_port)
     if body.mail_pass:
         kv["mail_pass"] = body.mail_pass
+    if body.total_gb is not None:
+        kv["we_total_gb"] = f"{max(0, min(body.total_gb, 1000000)):g}"
     if body.bal_packs is not None:
         kv["we_bal_packs"] = f"{max(0, min(body.bal_packs, 20)):g}"
     _we_set(**kv)

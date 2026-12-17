@@ -372,6 +372,7 @@ class _WeSettingsState extends State<_WeSettings> {
   late final _warn = TextEditingController(text: _n(s['warn'] ?? 20));
   late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
   late final _balPacks = TextEditingController(text: _n(s['bal_packs'] ?? 2));
+  late final _total = TextEditingController(text: _n(s['total_gb'] ?? 0));
   final _tgToken = TextEditingController();
   late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
   late final _mailHost = TextEditingController(text: '${s['mail_host'] ?? ''}'.isEmpty ? 'smtp.gmail.com' : '${s['mail_host']}');
@@ -402,6 +403,7 @@ class _WeSettingsState extends State<_WeSettings> {
         if (double.tryParse(_warn.text.trim()) != null) 'warn': double.parse(_warn.text.trim()),
         if (int.tryParse(_interval.text.trim()) != null) 'interval': int.parse(_interval.text.trim()),
         if (double.tryParse(_balPacks.text.trim()) != null) 'bal_packs': double.parse(_balPacks.text.trim()),
+        'total_gb': double.tryParse(_total.text.trim()) ?? 0,
         'addon_inst': _addonInst,
         'addon_name': _addonName,
         if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
@@ -499,6 +501,8 @@ class _WeSettingsState extends State<_WeSettings> {
             title: const Text('شحن تلقائي للباقة الإضافية'),
             subtitle: const Text('من رصيد حساب WE — لو الرصيد مش كفاية بيوصلك تنبيه شديد', style: TextStyle(fontSize: 12)),
           ),
+          _field(_total, 'الكمية الكلية (جيجا)', number: true,
+              hint: 'النسبة = المتبقي ÷ الكمية دي. مثلاً 2000 و فاضل 200 = 10% — 0 = زي ما WE بيقول'),
           Row(children: [
             Expanded(child: _field(_thr, 'اشحن عند (%)', number: true)),
             const SizedBox(width: 10),
