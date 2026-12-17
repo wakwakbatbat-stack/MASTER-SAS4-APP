@@ -1,9 +1,25 @@
 name: Build APKs
 
+# توفير دقايق البناء: البناء بيشتغل بس لما كود البرامج يتغير (تعديلات السيرفر لوحدها مش محتاجة بناء —
+# بتتركّب بـ master-update). واختبار المحاكي (أتقل جزء) بيشتغل بس لما تطلبه.
 on:
   push:
     branches: [main, master]
+    paths:
+      - 'master_app/**'
+      - 'manager_app/**'
+      - '.github/workflows/**'
   workflow_dispatch:
+    inputs:
+      smoke:
+        description: 'اختبار البرامج على المحاكي (بياخد وقت)'
+        type: boolean
+        default: false
+
+# لو اتعمل push جديد والبناء القديم لسه شغال، القديم يتلغي (ما ندفعش دقايق على نسخة مش هنستخدمها)
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -153,6 +169,8 @@ jobs:
   # بعد البناء: نسطّب كل تطبيق على محاكي أندرويد ونتأكد إنه بيفتح من غير ما يقفل
   smoke:
     needs: build
+    # بيشتغل بس لو طلبته (Run workflow ← smoke) أو رسالة الـ commit فيها [smoke]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.smoke) || contains(github.event.head_commit.message, '[smoke]') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
