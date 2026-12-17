@@ -2668,7 +2668,8 @@ import json as _json
 from we_client import WE, WEError
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
-           "we_interval", "tg_token", "tg_chat", "we_state")
+           "we_interval", "tg_token", "tg_chat", "we_state",
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2717,6 +2718,34 @@ def _tg_send(text, cfg=None):
         return False, str(e)
 
 
+def _mail_send(subject, text, cfg=None):
+    """إيميل عن طريق SMTP (Gmail: smtp.gmail.com:587 وباسورد تطبيق App Password)."""
+    import smtplib
+    import ssl
+    from email.mime.text import MIMEText
+    cfg = cfg or _we_get()
+    host, user, pw, to = (cfg.get("mail_host") or "").strip(), (cfg.get("mail_user") or "").strip(), \
+        cfg.get("mail_pass") or "", (cfg.get("mail_to") or "").strip()
+    if not host or not user or not pw or not to:
+        return False, "الإيميل مش متظبط"
+    try:
+        port = int(cfg.get("mail_port") or 587)
+        msg = MIMEText(text, "plain", "utf-8")
+        msg["Subject"], msg["From"], msg["To"] = subject, user, to
+        ctx = ssl.create_default_context()
+        if port == 465:
+            srv = smtplib.SMTP_SSL(host, port, timeout=20, context=ctx)
+        else:
+            srv = smtplib.SMTP(host, port, timeout=20)
+            srv.starttls(context=ctx)
+        srv.login(user, pw)
+        srv.sendmail(user, [x.strip() for x in to.split(",") if x.strip()], msg.as_string())
+        srv.quit()
+        return True, ""
+    except Exception as e:  # noqa
+        return False, str(e)
+
+
 def _we_alert(level, title, text, repeat_minutes=0):
     """تنبيه لبرنامج المدير (pending-count) + تيليجرام. critical بيتكرر كل repeat_minutes لحد ما يتحل."""
     st = _we_state()
@@ -2729,6 +2758,7 @@ def _we_alert(level, title, text, repeat_minutes=0):
         st["alert_sent"] = {"key": key, "at": now()}
         icon = "🚨" if level == "critical" else ("⚠️" if level == "warn" else "✅")
         _tg_send(f"{icon} {title}\n{text}")
+        _mail_send(f"{icon} {title}", text)
         _we_log(level, f"{title} — {text}")
     _we_set(we_state=_json.dumps(st, ensure_ascii=False))
 
@@ -2856,7 +2886,10 @@ def we_status():
                      "auto": cfg.get("we_auto") == "1", "threshold": float(cfg.get("we_threshold") or 10),
                      "warn": float(cfg.get("we_warn") or 20), "addon_inst": cfg.get("we_addon_inst", ""),
                      "addon_name": cfg.get("we_addon_name", ""), "interval": int(cfg.get("we_interval") or 15),
-                     "tg_chat": cfg.get("tg_chat", ""), "has_tg_token": bool(cfg.get("tg_token"))},
+                     "tg_chat": cfg.get("tg_chat", ""), "has_tg_token": bool(cfg.get("tg_token")),
+                     "mail_host": cfg.get("mail_host", ""), "mail_port": int(cfg.get("mail_port") or 587),
+                     "mail_user": cfg.get("mail_user", ""), "mail_to": cfg.get("mail_to", ""),
+                     "has_mail_pass": bool(cfg.get("mail_pass"))},
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
                                          "renewed_at", "alert")},
         "log": [dict(r) for r in q("SELECT at, level, text FROM we_log ORDER BY id DESC LIMIT 40")],
@@ -2874,6 +2907,11 @@ class WESettingsIn(BaseModel):
     interval: Optional[int] = None
     tg_token: Optional[str] = None     # فاضي = سيب القديم
     tg_chat: Optional[str] = None
+    mail_host: Optional[str] = None
+    mail_port: Optional[int] = None
+    mail_user: Optional[str] = None
+    mail_pass: Optional[str] = None    # فاضي = سيب القديم
+    mail_to: Optional[str] = None
 
 
 @app.put("/api/manager/we/settings", dependencies=[Depends(manager_auth)])
@@ -2901,6 +2939,14 @@ def we_settings(body: WESettingsIn):
         kv["tg_token"] = body.tg_token.strip()
     if body.tg_chat is not None:
         kv["tg_chat"] = body.tg_chat.strip()
+    for f in ("mail_host", "mail_user", "mail_to"):
+        v = getattr(body, f)
+        if v is not None:
+            kv[f] = v.strip()
+    if body.mail_port is not None:
+        kv["mail_port"] = str(body.mail_port)
+    if body.mail_pass:
+        kv["mail_pass"] = body.mail_pass
     _we_set(**kv)
     return we_status()
 
@@ -2934,4 +2980,12 @@ def we_tg_test():
     ok, err = _tg_send("✅ تجربة تنبيهات خطوط WE من سيرفر Master")
     if not ok:
         raise HTTPException(400, f"ما وصلتش: {err}")
+    return {"ok": True}
+
+
+@app.post("/api/manager/we/mail-test", dependencies=[Depends(manager_auth)])
+def we_mail_test():
+    ok, err = _mail_send("✅ تجربة تنبيهات خطوط WE", "الرسالة دي من سيرفر Master — التنبيهات هتوصل على الإيميل ده.")
+    if not ok:
+        raise HTTPException(400, f"ما وصلش: {err}")
     return {"ok": True}

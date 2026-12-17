@@ -283,6 +283,11 @@ class _WeSettingsState extends State<_WeSettings> {
   late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
   final _tgToken = TextEditingController();
   late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
+  late final _mailHost = TextEditingController(text: '${s['mail_host'] ?? ''}'.isEmpty ? 'smtp.gmail.com' : '${s['mail_host']}');
+  late final _mailPort = TextEditingController(text: '${s['mail_port'] ?? 587}');
+  late final _mailUser = TextEditingController(text: '${s['mail_user'] ?? ''}');
+  final _mailPass = TextEditingController();
+  late final _mailTo = TextEditingController(text: '${s['mail_to'] ?? ''}');
   late bool _auto = s['auto'] != false;
   late String _addonInst = '${s['addon_inst'] ?? ''}';
   late String _addonName = '${s['addon_name'] ?? ''}';
@@ -309,6 +314,11 @@ class _WeSettingsState extends State<_WeSettings> {
         'addon_name': _addonName,
         if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
         'tg_chat': _tgChat.text.trim(),
+        'mail_host': _mailHost.text.trim(),
+        if (int.tryParse(_mailPort.text.trim()) != null) 'mail_port': int.parse(_mailPort.text.trim()),
+        'mail_user': _mailUser.text.trim(),
+        if (_mailPass.text.isNotEmpty) 'mail_pass': _mailPass.text,
+        'mail_to': _mailTo.text.trim(),
       });
       if (mounted) {
         snack(context, 'اتحفظ ✓');
@@ -347,6 +357,22 @@ class _WeSettingsState extends State<_WeSettings> {
       });
       await Api.req('POST', '/api/manager/we/telegram-test');
       if (mounted) snack(context, 'وصلت رسالة تجربة على تيليجرام ✓');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _mailTest() async {
+    try {
+      await Api.req('PUT', '/api/manager/we/settings', {
+        'mail_host': _mailHost.text.trim(),
+        if (int.tryParse(_mailPort.text.trim()) != null) 'mail_port': int.parse(_mailPort.text.trim()),
+        'mail_user': _mailUser.text.trim(),
+        if (_mailPass.text.isNotEmpty) 'mail_pass': _mailPass.text,
+        'mail_to': _mailTo.text.trim(),
+      });
+      await Api.req('POST', '/api/manager/we/mail-test');
+      if (mounted) snack(context, 'اتبعت إيميل تجربة ✓ — شوف صندوق الوارد (أو Spam)');
     } on ApiError catch (e) {
       if (mounted) snack(context, e.message, error: true);
     }
@@ -416,6 +442,22 @@ class _WeSettingsState extends State<_WeSettings> {
           _field(_tgToken, 'توكن البوت', hint: s['has_tg_token'] == true ? 'محفوظ — سيبه فاضي عشان يفضل زي ما هو' : 'من @BotFather'),
           _field(_tgChat, 'Chat ID', hint: 'رقمك أو رقم الجروب اللي التنبيهات تروحله'),
           OutlinedButton.icon(onPressed: _tgTest, icon: const Icon(Icons.send, size: 18), label: const Text('ابعت رسالة تجربة')),
+          const Divider(height: 28),
+          const Text('تنبيهات الإيميل', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          _field(_mailTo, 'الإيميل اللي التنبيهات تروحله', hint: 'ممكن أكتر من إيميل بينهم فاصلة'),
+          _field(_mailUser, 'الإيميل اللي هيبعت', hint: 'مثلاً حساب Gmail'),
+          _field(_mailPass, 'باسورد التطبيق (App Password)',
+              pass: true,
+              hint: s['has_mail_pass'] == true
+                  ? 'محفوظ — سيبه فاضي عشان يفضل زي ما هو'
+                  : 'في Gmail: الحساب ← الأمان ← App passwords (مش باسورد الإيميل العادي)'),
+          Row(children: [
+            Expanded(flex: 3, child: _field(_mailHost, 'سيرفر SMTP')),
+            const SizedBox(width: 10),
+            Expanded(flex: 2, child: _field(_mailPort, 'البورت', number: true)),
+          ]),
+          OutlinedButton.icon(onPressed: _mailTest, icon: const Icon(Icons.mail_outline, size: 18), label: const Text('ابعت إيميل تجربة')),
           const SizedBox(height: 20),
           FilledButton.icon(
             onPressed: _saving ? null : _save,
