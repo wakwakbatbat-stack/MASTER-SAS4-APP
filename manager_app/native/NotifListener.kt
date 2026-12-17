@@ -33,11 +33,32 @@ class NotifListener : NotificationListenerService() {
                     Alerts.check(this@NotifListener)
                 } catch (e: Exception) { }
             }.start()
-            handler.postDelayed(this, 60_000)
+            scanActive()   // أي إشعار فات (النظام ما ندهش علينا وقت الزحمة) بيتقري من الموجود في الشريط
+            handler.postDelayed(this, 30_000)
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        handle(sbn)
+        // وقت الزحمة النظام ممكن يجمّع/يأخّر النداءات: نراجع كل الإشعارات الموجودة في الشريط كمان
+        handler.removeCallbacks(scanLater)
+        handler.postDelayed(scanLater, 2500)
+    }
+
+    private val scanLater = Runnable { scanActive() }
+
+    /** نقرا كل إشعارات برامج المحافظ الموجودة دلوقتي في الشريط — المكرر بيتشال بالبصمة */
+    private fun scanActive() {
+        try {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val sel = pkgs(prefs, "flutter.notif_pkgs_vodafone") + pkgs(prefs, "flutter.notif_pkgs_instapay")
+            if (sel.isEmpty()) return
+            val all = try { activeNotifications } catch (e: Exception) { null } ?: return
+            for (sbn in all) if (sbn.packageName in sel) handle(sbn, quiet = true)
+        } catch (e: Exception) { }
+    }
+
+    private fun handle(sbn: StatusBarNotification, quiet: Boolean = false) {
         try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val pkg = sbn.packageName ?: return
@@ -52,9 +73,10 @@ class NotifListener : NotificationListenerService() {
             // لما الإشعارات بتكتر، البرنامج بيجمعها في إشعار واحد (سطور / رسايل محادثة) أو في «ملخص».
             // نفصلها رسالة رسالة علشان كل تحويل يتحلل لوحده، ونتجاهل اللي اتبعت قبل كده.
             val summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            curTicker = n.tickerText?.toString()
             val parts = messagesOf(ex, !summary, sbn.postTime)
             if (parts.isEmpty()) {
-                Diag.log(prefs, pkg, if (summary) "summary" else "empty", title)
+                if (!quiet) Diag.log(prefs, pkg, if (summary) "summary" else "empty", title)
                 return
             }
             val fresh = mutableListOf<Triple<String, String, Long>>()   // (عنوان، نص، وقت الرسالة)
@@ -69,7 +91,7 @@ class NotifListener : NotificationListenerService() {
                 }
                 while (recent.size > 500) recent.remove(recent.keys.first())
             }
-            if (fresh.isEmpty()) { Diag.log(prefs, pkg, "dup", title); return }
+            if (fresh.isEmpty()) { if (!quiet) Diag.log(prefs, pkg, "dup", title); return }
             for ((ttl, txt, at) in fresh) forward(prefs, pkg, method, ttl, txt, at)
         } catch (e: Exception) {
             // ما نوقعش الخدمة أبدًا
@@ -99,12 +121,19 @@ class NotifListener : NotificationListenerService() {
             }
         }
         if (out.isEmpty() && allowPlain) {
-            val big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            val txt = big ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+            // أطول نص كامل: النص الكبير / النص / شريط الإشعار — النص العادي بيبقى مقصوص (…) وقت الزحمة
+            val txt = listOfNotNull(
+                ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                ex.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                tickerOf(ex),
+            ).map { it.trim() }.maxByOrNull { it.trimEnd('…', '.').length } ?: ""
             if (txt.isNotBlank()) out.add(Triple("", txt, postTime))
         }
         return out
     }
+
+    private var curTicker: String? = null
+    private fun tickerOf(ex: android.os.Bundle): String? = curTicker
 
     private fun forward(prefs: SharedPreferences, pkg: String, method: String, title: String, text: String, postedAt: Long) {
         try {
