@@ -793,7 +793,12 @@ def pending_count():
             out.update(we=1, we_sig=f"{a['level']}|{a['title']}|{sent}", we_title=a["title"], we_text=a["text"],
                        we_level=a["level"])
         else:
-            out.update(we=0, we_sig="")
+            pa = _we_plan_state()
+            if pa.get("title"):
+                out.update(we=1, we_sig=f"plan|{pa['key']}|{pa.get('sent_at', 0)}", we_title=pa["title"],
+                           we_text=pa["text"], we_level=pa.get("level", "info"))
+            else:
+                out.update(we=0, we_sig="")
     except Exception as e:  # noqa
         log.warning("we alert: %s", e)
     return out
@@ -2669,7 +2674,8 @@ from we_client import WE, WEError, NeedCaptcha
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
-           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb")
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb",
+           "we_plan_remind", "we_plan_days", "we_plan_state")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2683,6 +2689,8 @@ def _we_get():
     d.setdefault("we_warn", "20")
     d.setdefault("we_interval", "15")
     d.setdefault("we_bal_packs", "2")
+    d.setdefault("we_plan_remind", "1")
+    d.setdefault("we_plan_days", "3")
     return d
 
 
@@ -2791,6 +2799,49 @@ def _we_balance_low(cfg, st, bal, price):
     return False
 
 
+def _we_plan_state():
+    try:
+        return _json.loads(_we_get().get("we_plan_state") or "{}")
+    except ValueError:
+        return {}
+
+
+def _we_plan_remind(cfg, plan, bal, addon_price):
+    """تذكير بتجديد الباقة الأساسية — من غير تجديد تلقائي أبدًا.
+    الرصيد المطلوب = تمن الباقة الأساسية + تمن الباقة الإضافية اللي محجوز للشحن التلقائي."""
+    ps = {}
+    if cfg.get("we_plan_remind") == "1" and plan and plan.get("renewal_at") and plan.get("price"):
+        try:
+            days = float(cfg.get("we_plan_days") or 3)
+        except ValueError:
+            days = 3
+        left = (plan["renewal_at"] - now()) / 86400
+        extra = float(addon_price or 0) if cfg.get("we_auto") == "1" else 0
+        need = float(plan["price"]) + extra
+        if left <= days:
+            when = time.strftime("%Y-%m-%d", time.localtime(plan["renewal_at"]))
+            enough = bal >= need
+            title = "تجديد باقة WE الأساسية قرب" if enough else "رصيد WE مش كفاية لتجديد الباقة الأساسية"
+            text = (f"الخط {cfg['we_number']}: «{plan['name']}» بتتجدد يوم {when} (فاضل {max(0, left):.0f} يوم) "
+                    f"وسعرها {plan['price']:g} ج.م.\nالرصيد {bal:g} ج.م"
+                    + (f" — المطلوب {need:g} ج.م (الباقة الأساسية + {extra:g} ج.م محجوزين للباقة الإضافية)" if extra else
+                       f" — المطلوب {need:g} ج.م")
+                    + ("" if enough else f"\nناقص {need - bal:g} ج.م — اشحن الرصيد قبل الميعاد.")
+                    + "\nالبرنامج مش بيجدد الباقة الأساسية تلقائي.")
+            old = _we_plan_state()
+            key = f"{plan['renewal_at']}|{enough}"
+            ps = {"level": "info" if enough else "warn", "title": title, "text": text, "since": old.get("since") or now(),
+                  "key": key, "sent_at": old.get("sent_at", 0) if old.get("key") == key else 0}
+            # مرة في اليوم (ولما الحالة تتغير)
+            if now() - int(ps["sent_at"]) >= 24 * 3600:
+                ps["sent_at"] = now()
+                icon = "📅" if enough else "⚠️"
+                _tg_send(f"{icon} {title}\n{text}")
+                _mail_send(f"{icon} {title}", text)
+                _we_log("info" if enough else "warn", f"{title} — {text}")
+    _we_set(we_plan_state=_json.dumps(ps, ensure_ascii=False))
+
+
 def _we_connect(cfg):
     """جلسة WE: نستخدم المحفوظة لو لسه شغالة، وإلا تسجيل دخول جديد.
     لو WE طلب كابتشا → التنبيه بيوصل للمدير يكتب الكود من برنامج المدير (مفيش حل تلقائي للكابتشا)."""
@@ -2870,7 +2921,15 @@ def we_check(force_renew=False):
         if pct is not None and pct > thr + 5:
             st.pop("renewed_at", None)
         want = force_renew or (low and cfg.get("we_auto") == "1" and not st.get("renewed_at"))
+        try:
+            st["plan_info"] = we.plan()
+        except WEError:
+            pass
         _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+        try:
+            _we_plan_remind(cfg, st.get("plan_info"), bal, st.get("addon_price"))
+        except Exception as e:  # noqa
+            log.warning("we plan remind: %s", e)
 
         if want:
             inst = cfg.get("we_addon_inst")
@@ -2981,7 +3040,11 @@ def we_status():
                      "mail_user": cfg.get("mail_user", ""), "mail_to": cfg.get("mail_to", ""),
                      "has_mail_pass": bool(cfg.get("mail_pass")),
                      "bal_packs": float(cfg.get("we_bal_packs") or 0),
-                     "total_gb": float(cfg.get("we_total_gb") or 0)},
+                     "total_gb": float(cfg.get("we_total_gb") or 0),
+                     "plan_remind": cfg.get("we_plan_remind") == "1",
+                     "plan_days": float(cfg.get("we_plan_days") or 3)},
+        "plan": st.get("plan_info"),
+        "plan_alert": {k: v for k, v in _we_plan_state().items() if k in ("level", "title", "text")} or None,
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
                                          "renewed_at", "alert", "addon_price")},
         "need_captcha": bool(st.get("captcha")),
@@ -3007,6 +3070,8 @@ class WESettingsIn(BaseModel):
     mail_pass: Optional[str] = None    # فاضي = سيب القديم
     mail_to: Optional[str] = None
     bal_packs: Optional[float] = None    # نبّهني لما الرصيد يقل عن تمن كام باقة (0 = مقفول)
+    plan_remind: Optional[bool] = None   # تذكير بتجديد الباقة الأساسية (من غير تجديد تلقائي)
+    plan_days: Optional[float] = None    # قبل الميعاد بكام يوم
     total_gb: Optional[float] = None     # الكمية الكلية بالجيجا اللي النسبة بتتحسب عليها (0 = زي ما WE بيقول)
 
 
@@ -3043,6 +3108,12 @@ def we_settings(body: WESettingsIn):
         kv["mail_port"] = str(body.mail_port)
     if body.mail_pass:
         kv["mail_pass"] = body.mail_pass
+    if body.plan_remind is not None:
+        kv["we_plan_remind"] = "1" if body.plan_remind else "0"
+        if not body.plan_remind:
+            kv["we_plan_state"] = "{}"
+    if body.plan_days is not None:
+        kv["we_plan_days"] = f"{max(0, min(body.plan_days, 30)):g}"
     if body.total_gb is not None:
         kv["we_total_gb"] = f"{max(0, min(body.total_gb, 1000000)):g}"
     if body.bal_packs is not None:
@@ -3143,3 +3214,58 @@ def we_login(body: WELoginIn):
     _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
     _we_log("info", "اتسجل الدخول لحساب WE ✓")
     return {"result": we_check(), **we_status()}
+
+
+# ---------------------------------------------------------------- شحن رصيد WE بكارت مسجل (يدوي)
+# الـ CVV بيتكتب كل مرة من برنامج المدير، بيتبعت لـ WE في نفس الطلب، ومش بيتحفظ ولا بيتسجل في أي حتة.
+@app.get("/api/manager/we/cards", dependencies=[Depends(manager_auth)])
+def we_cards():
+    cfg = _we_get()
+    if not cfg.get("we_number") or not cfg.get("we_password"):
+        raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
+    try:
+        return {"data": _we_connect(cfg).cards()}
+    except WEError as e:
+        raise HTTPException(502, str(e))
+
+
+class WEPayIn(BaseModel):
+    card_id: str
+    amount: float
+    cvv: str
+
+
+@app.post("/api/manager/we/pay", dependencies=[Depends(manager_auth)])
+def we_pay(body: WEPayIn):
+    cvv = (body.cvv or "").strip()
+    if not re.fullmatch(r"\d{3,4}", cvv):
+        raise HTTPException(400, "الـ CVV لازم 3 أو 4 أرقام")
+    if not (1 <= body.amount <= 20000):
+        raise HTTPException(400, "المبلغ لازم يكون بين 1 و 20000 ج.م")
+    cfg = _we_get()
+    try:
+        we = _we_connect(cfg)
+        card = next((c for c in we.cards() if c["id"] == body.card_id), None)
+        if not card:
+            raise HTTPException(400, "الكارت ده مش موجود في حساب WE")
+        before = we.balance()
+        with _we_lock:
+            r = we.pay_card(body.card_id, body.amount, cvv)
+    except WEError as e:
+        _we_log("warn", f"شحن رصيد {body.amount:g} ج.م بالكارت اترفض: {e}")
+        raise HTTPException(400, str(e))
+    finally:
+        cvv = None  # noqa
+    label = f"{card['brand']} ****{card['last4']}"
+    if not r.get("ok"):
+        _we_log("warn", f"شحن {body.amount:g} ج.م بـ {label}: {r.get('error')}")
+        raise HTTPException(400, r.get("error") or "الدفع ما كملش")
+    time.sleep(3)
+    try:
+        after = we.balance()
+    except WEError:
+        after = None
+    _we_log("info", f"اتشحن {body.amount:g} ج.م بـ {label} (عملية {r.get('transaction')})"
+            + (f" — الرصيد {before:g} ← {after:g} ج.م" if after is not None else ""))
+    res = we_check()
+    return {"ok": True, "transaction": r.get("transaction"), "before": before, "after": after, "check": res}

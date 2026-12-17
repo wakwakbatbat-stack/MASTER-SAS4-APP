@@ -175,8 +175,8 @@ class WE:
             j = self._post(P + "/cbs/ar/queryBalance", {"acctId": acct})
             info = ((j.get("body") or {}).get("balanceInfo") or [{}])[0]
             if info.get("totalAmount") is not None:
-                div = 10000 if (self.mobile or str(sub.get("paymentType")) == "0") else 100
-                bal = float(info["totalAmount"]) / div
+                # متأكد من الموقع: 40754424 = «Current Balance 4075.45 EGP»
+                bal = float(info["totalAmount"]) / 10000
         except (WEError, IndexError, TypeError, ValueError):
             pass
         return round(bal, 2)
@@ -197,12 +197,69 @@ class WE:
                 "instId": str(o.get("offeringInstId") or ""),
                 "name": o.get("offerEnName") or o.get("offeringEnName") or o.get("offeringName") or "",
                 "main": o.get("primary") is True or o.get("main") is True or str(o.get("primary")) == "true",
-                # نفس قسمة الـ panel لأسعار الأرضي (FBB)
-                "price": round(float(price) / 60000, 2) if price else None,
+                # متأكد من الموقع: Elite 3TB = 35000000 = 3500 ج، جيجا تانك 2000 = 20000000 = 2000 ج
+                "price": round(float(price) / 10000, 2) if price else None,
                 "renewal": o.get("renewalDate"),
                 "_raw": o,
             })
         return out
+
+    def plan(self):
+        """الباقة الأساسية (main=true في getSubscribedOfferings): الاسم والسعر وميعاد التجديد."""
+        for o in self.offerings():
+            r = o["_raw"]
+            if r.get("main") is True and r.get("addOn") is not True:
+                ren = r.get("renewalDate")
+                return {"name": o["name"], "price": o["price"],
+                        "renewal_at": int(int(ren) / 1000) if ren else None,
+                        "days_left": r.get("remainingDaysForRenewal"),
+                        "renewable": r.get("renewable") is True}
+        return None
+
+    # ------------------------------------------------------------------ الكروت المسجلة والشحن بيها
+    # من صفحة Recharge & Payment في الموقع:
+    #   cz/v1/pay/getCustomerTokens {acctId, isFmc:false}
+    #   cz/v1/pay/paymentWithSavedCard {serviceNumber:<الرقم من غير 0>, customerTokenId, numberServiceType:"FBB",
+    #                                   amount:<جنيه×10000>, cvv, payOrRechargeTo:"currentNumber"}
+    #   → body {transactionId, needValidateFlag}
+    @property
+    def acct_id(self):
+        return (self.body.get("account") or {}).get("acctId") or (self.body.get("subscriber") or {}).get("accountId")
+
+    def cards(self):
+        j = self._post(P + "/cz/v1/pay/getCustomerTokens", {"acctId": self.acct_id, "isFmc": False})
+        if (j.get("header") or {}).get("retCode") != "0":
+            raise WEError((j.get("header") or {}).get("retMsg") or "WE رفض طلب الكروت")
+        out = []
+        for c in (j.get("body") or []):
+            num = str(c.get("number") or "")
+            out.append({"id": str(c.get("customerTokenId") or ""), "last4": num[-4:], "masked": num,
+                        "brand": c.get("brand") or "", "holder": c.get("cardHolderName") or "",
+                        "month": c.get("month") or "", "year": c.get("year") or "",
+                        "expired": str(c.get("isCardExpired")).lower() == "true"})
+        return out
+
+    def pay_card(self, token_id, amount, cvv):
+        """شحن رصيد الخط بكارت مسجل. الـ CVV بيتبعت لـ WE بس — مش بيتحفظ ولا بيتسجل."""
+        if self.mobile:
+            raise WEError("الشحن بالكارت متجرّب على خطوط الأرضي (FBB) بس")
+        n = self.number[1:] if self.number.startswith("0") else self.number
+        if n.startswith("FBB"):
+            n = n[3:]
+        j = self._post(P + "/cz/v1/pay/paymentWithSavedCard",
+                       {"serviceNumber": n, "customerTokenId": str(token_id), "numberServiceType": "FBB",
+                        "amount": str(int(round(float(amount) * 10000))), "cvv": str(cvv),
+                        "payOrRechargeTo": "currentNumber"}, retries=0)
+        h = j.get("header") or {}
+        if h.get("retCode") != "0":
+            msg = h.get("retMsg") or ""
+            raise WEError(f"WE رفض الدفع{(': ' + msg) if msg and not msg.isdigit() else ''} — اتأكد من الـ CVV والكارت"
+                          f" (كود {h.get('errorNo') or h.get('retCode')})")
+        b = j.get("body") or {}
+        if b.get("needValidateFlag"):
+            return {"ok": False, "need_validate": True, "transaction": b.get("transactionId"),
+                    "error": "WE طالب تأكيد إضافي (OTP) — كمّل الشحنة دي من موقع أو برنامج WE"}
+        return {"ok": True, "transaction": b.get("transactionId")}
 
     # ------------------------------------------------------------------ الباقات الإضافية المتاحة للشراء
     # زي صفحة «Add-ons» (#/tomoreaddon) في my.te.eg بالظبط: cz/v1/offering/queryChangeAddonList

@@ -146,6 +146,165 @@ class _WePageState extends State<WePage> {
     );
   }
 
+  Widget _planCard(Map p, Map s, Map st) {
+    final ren = int.tryParse('${p['renewal_at'] ?? ''}');
+    final d = ren == null ? null : DateTime.fromMillisecondsSinceEpoch(ren * 1000);
+    final left = d == null ? null : d.difference(DateTime.now()).inHours / 24;
+    final price = num.tryParse('${p['price'] ?? ''}') ?? 0;
+    final bal = num.tryParse('${st['balance'] ?? ''}');
+    final reserve = s['auto'] == true ? (num.tryParse('${st['addon_price'] ?? ''}') ?? 0) : 0;
+    final need = price + reserve;
+    final ok = bal != null && bal >= need;
+    final pa = _d?['plan_alert'] as Map?;
+    return CardBox(
+      borderColor: pa != null ? (ok ? kAccent : kStYellow).withValues(alpha: 0.7) : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Icon(Icons.event_repeat, color: kAccent),
+          const SizedBox(width: 8),
+          Expanded(child: Text('الباقة الأساسية: ${p['name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold))),
+          Text('${_n(price)} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
+        ]),
+        const SizedBox(height: 8),
+        if (d != null)
+          Text('ميعاد التجديد: ${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}'
+              '  (فاضل ${left!.ceil().clamp(0, 999)} يوم)', style: TextStyle(color: kMuted)),
+        Text(
+          reserve > 0
+              ? 'الرصيد المطلوب: ${_n(need)} ج.م (${_n(price)} الأساسية + ${_n(reserve)} محجوزين للباقة الإضافية)'
+              : 'الرصيد المطلوب: ${_n(need)} ج.م',
+          style: TextStyle(color: kMuted, fontSize: 12),
+        ),
+        if (bal != null)
+          Text(ok ? 'الرصيد كفاية ✓' : 'ناقص ${_n(need - bal)} ج.م',
+              style: TextStyle(fontSize: 12, color: ok ? kStGreen : kStYellow, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        Text('مش بيتجدد تلقائي من البرنامج', style: TextStyle(color: kMuted, fontSize: 11)),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: s['plan_remind'] == true,
+          onChanged: _busy
+              ? null
+              : (v) async {
+                  setState(() => _busy = true);
+                  try {
+                    final r = await Api.req('PUT', '/api/manager/we/settings', {'plan_remind': v}) as Map;
+                    setState(() => _d = {...?_d, ...r});
+                  } on ApiError catch (e) {
+                    if (mounted) snack(context, e.message, error: true);
+                  } finally {
+                    if (mounted) setState(() => _busy = false);
+                  }
+                },
+          title: Text('نبّهني بميعاد التجديد (قبلها بـ ${_n(s['plan_days'] ?? 3)} يوم)', style: const TextStyle(fontSize: 13)),
+        ),
+        OutlinedButton.icon(
+          onPressed: _busy ? null : _payDialog,
+          icon: const Icon(Icons.credit_card, size: 18),
+          label: const Text('اشحن الرصيد بالفيزا'),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _payDialog() async {
+    List<Map> cards;
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('GET', '/api/manager/we/cards') as Map;
+      cards = ((r['data'] as List?) ?? const []).whereType<Map>().where((c) => c['expired'] != true).toList();
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+    if (cards.isEmpty) {
+      snack(context, 'مفيش كروت مسجلة في حساب WE', error: true);
+      return;
+    }
+    String sel = '${cards.first['id']}';
+    final amount = TextEditingController();
+    final cvv = TextEditingController();
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('شحن رصيد WE بالفيزا'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final c in cards)
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: '${c['id']}',
+                  groupValue: sel,
+                  onChanged: (v) => setD(() => sel = v ?? sel),
+                  title: Text('${c['brand']} •••• ${c['last4']}', textDirection: TextDirection.ltr),
+                  subtitle: Text('${c['holder']}  ${c['month']}/${c['year']}'),
+                ),
+              TextField(
+                controller: amount,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(labelText: 'المبلغ (ج.م)', helperText: 'WE بيخصم الضريبة من المبلغ ده'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: cvv,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                maxLength: 4,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(labelText: 'CVV', helperText: 'مش بيتحفظ — بيتبعت لـ WE بس'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ادفع')),
+          ],
+        ),
+      ),
+    );
+    final amt = double.tryParse(amount.text.trim());
+    final code = cvv.text.trim();
+    amount.dispose();
+    cvv.dispose();
+    if (go != true || !mounted) return;
+    if (amt == null || amt <= 0) {
+      snack(context, 'اكتب المبلغ', error: true);
+      return;
+    }
+    final card = cards.firstWhere((c) => '${c['id']}' == sel);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد الدفع'),
+        content: Text('هتدفع ${_n(amt)} ج.م من ${card['brand']} •••• ${card['last4']} لشحن رصيد خط WE. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لأ')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('أيوه ادفع')),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('POST', '/api/manager/we/pay', {'card_id': sel, 'amount': amt, 'cvv': code}) as Map;
+      if (mounted) {
+        snack(context, r['after'] != null ? 'اتشحن ✓ — الرصيد بقى ${_n(r['after'])} ج.م' : 'اتشحن ✓ (عملية ${r['transaction']})');
+      }
+      _load();
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _renew() async {
     final s = (_d?['settings'] as Map?) ?? {};
     final ok = await showDialog<bool>(
@@ -169,6 +328,8 @@ class _WePageState extends State<WePage> {
     String two(int x) => x.toString().padLeft(2, '0');
     return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
   }
+
+  String _n(dynamic v) => _WeSettingsState._n(v);
 
   String _gb(dynamic v) {
     final n = num.tryParse('${v ?? ''}');
@@ -314,6 +475,7 @@ class _WePageState extends State<WePage> {
             ]),
           ]),
         ),
+      if (configured && _d?['plan'] is Map) _planCard(_d!['plan'] as Map, s, st),
       if ((q['buckets'] as List?)?.isNotEmpty == true)
         CardBox(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -379,6 +541,7 @@ class _WeSettingsState extends State<_WeSettings> {
   late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
   late final _balPacks = TextEditingController(text: _n(s['bal_packs'] ?? 2));
   late final _total = TextEditingController(text: _n(s['total_gb'] ?? 0));
+  late final _planDays = TextEditingController(text: _n(s['plan_days'] ?? 3));
   final _tgToken = TextEditingController();
   late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
   late final _mailHost = TextEditingController(text: '${s['mail_host'] ?? ''}'.isEmpty ? 'smtp.gmail.com' : '${s['mail_host']}');
@@ -410,6 +573,7 @@ class _WeSettingsState extends State<_WeSettings> {
         if (int.tryParse(_interval.text.trim()) != null) 'interval': int.parse(_interval.text.trim()),
         if (double.tryParse(_balPacks.text.trim()) != null) 'bal_packs': double.parse(_balPacks.text.trim()),
         'total_gb': double.tryParse(_total.text.trim()) ?? 0,
+        if (double.tryParse(_planDays.text.trim()) != null) 'plan_days': double.parse(_planDays.text.trim()),
         'addon_inst': _addonInst,
         'addon_name': _addonName,
         if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
@@ -507,6 +671,8 @@ class _WeSettingsState extends State<_WeSettings> {
             title: const Text('شحن تلقائي للباقة الإضافية'),
             subtitle: const Text('من رصيد حساب WE — لو الرصيد مش كفاية بيوصلك تنبيه شديد', style: TextStyle(fontSize: 12)),
           ),
+          _field(_planDays, 'نبّهني بتجديد الباقة الأساسية قبلها بـ (يوم)', number: true,
+              hint: 'تذكير بس — البرنامج مش بيجدد الباقة الأساسية تلقائي'),
           _field(_total, 'الكمية الكلية (جيجا)', number: true,
               hint: 'النسبة = المتبقي ÷ الكمية دي. مثلاً 2000 و فاضل 200 = 10% — 0 = زي ما WE بيقول'),
           Row(children: [
