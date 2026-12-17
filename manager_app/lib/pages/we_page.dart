@@ -281,6 +281,7 @@ class _WeSettingsState extends State<_WeSettings> {
   late final _thr = TextEditingController(text: _n(s['threshold'] ?? 10));
   late final _warn = TextEditingController(text: _n(s['warn'] ?? 20));
   late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
+  late final _balPacks = TextEditingController(text: _n(s['bal_packs'] ?? 2));
   final _tgToken = TextEditingController();
   late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
   late final _mailHost = TextEditingController(text: '${s['mail_host'] ?? ''}'.isEmpty ? 'smtp.gmail.com' : '${s['mail_host']}');
@@ -310,6 +311,7 @@ class _WeSettingsState extends State<_WeSettings> {
         if (double.tryParse(_thr.text.trim()) != null) 'threshold': double.parse(_thr.text.trim()),
         if (double.tryParse(_warn.text.trim()) != null) 'warn': double.parse(_warn.text.trim()),
         if (int.tryParse(_interval.text.trim()) != null) 'interval': int.parse(_interval.text.trim()),
+        if (double.tryParse(_balPacks.text.trim()) != null) 'bal_packs': double.parse(_balPacks.text.trim()),
         'addon_inst': _addonInst,
         'addon_name': _addonName,
         if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
@@ -413,6 +415,8 @@ class _WeSettingsState extends State<_WeSettings> {
             Expanded(child: _field(_warn, 'نبّهني عند (%)', number: true)),
           ]),
           _field(_interval, 'افحص كل (دقيقة)', number: true, hint: 'أقل حاجة 5 دقايق'),
+          _field(_balPacks, 'نبّهني لما رصيد WE يقل عن تمن (عدد باقات)',
+              number: true, hint: 'مثلاً 2 = تنبيه بدري لما الرصيد ما يكفيش باقتين — 0 يقفله'),
           const Text('الباقة الإضافية اللي تتشحن', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           Text(_addonName.isEmpty ? 'لسه ما اخترتش' : _addonName, style: TextStyle(color: _addonName.isEmpty ? kStYellow : kMuted)),

@@ -2669,7 +2669,7 @@ from we_client import WE, WEError
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
-           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to")
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2682,6 +2682,7 @@ def _we_get():
     d.setdefault("we_threshold", "10")
     d.setdefault("we_warn", "20")
     d.setdefault("we_interval", "15")
+    d.setdefault("we_bal_packs", "2")
     return d
 
 
@@ -2771,6 +2772,25 @@ def _we_clear_alert():
         _we_set(we_state=_json.dumps(st, ensure_ascii=False))
 
 
+def _we_balance_low(cfg, st, bal, price):
+    """الرصيد أقل من تمن N باقة إضافية → تنبيه بدري (بيتكرر كل 12 ساعة) عشان تشحن قبل ما تحتاج."""
+    try:
+        packs = float(cfg.get("we_bal_packs") or 0)
+    except ValueError:
+        packs = 0
+    price = price or st.get("addon_price")
+    if packs <= 0 or not price:
+        return False
+    need = packs * float(price)
+    if bal < need:
+        _we_alert("warn", "رصيد حساب WE قرب يخلص",
+                  f"الخط {cfg['we_number']}: الرصيد {bal:g} ج.م — أقل من تمن {packs:g} باقة "
+                  f"«{cfg.get('we_addon_name') or ''}» ({need:g} ج.م).\n"
+                  "اشحن رصيد الحساب من برنامج My WE أو الموقع عشان الشحن التلقائي يفضل شغال.", 720)
+        return True
+    return False
+
+
 def we_check(force_renew=False):
     """قراية الكمية والرصيد، وشحن الباقة الإضافية لو الكمية وصلت للحد."""
     cfg = _we_get()
@@ -2789,6 +2809,13 @@ def we_check(force_renew=False):
             _we_log("error", f"فشل القراية: {e}")
             return {"ok": False, "error": str(e)}
         sub = body.get("subscriber") or {}
+        if cfg.get("we_addon_inst"):
+            try:
+                p = next((o["price"] for o in we.offerings() if o["instId"] == cfg["we_addon_inst"]), None)
+                if p:
+                    st["addon_price"] = p
+            except WEError:
+                pass
         st.update(checked_at=now(), last_error="", balance=bal, quota=qt,
                   customer=(body.get("customer") or {}).get("custName"),
                   plan=sub.get("primaryOfferingEnName") or sub.get("primaryOfferingName"))
@@ -2835,6 +2862,10 @@ def we_check(force_renew=False):
                           f"الخط {cfg['we_number']}: «{r.get('name')}»" + (f" بـ {r['price']:g} ج.م" if r.get("price") else "")
                           + f" — الكمية كانت {pct}%")
                 _we_clear_alert()
+                try:
+                    _we_balance_low(cfg, _we_state(), we.balance(), price)
+                except WEError:
+                    pass
                 result.update(renewed=True)
             elif r.get("insufficient"):
                 _we_alert("critical", "رصيد حساب WE مش كفاية للشحن",
@@ -2853,7 +2884,7 @@ def we_check(force_renew=False):
         elif pct is not None and pct <= warn:
             _we_alert("warn", "باقة WE قربت تخلص",
                       f"الخط {cfg['we_number']}: فاضل {pct}% ({qt['remaining_gb']:g} من {qt['total_gb']:g} جيجا)")
-        else:
+        elif not _we_balance_low(cfg, st, bal, None):
             _we_clear_alert()
         return result
 
@@ -2889,9 +2920,10 @@ def we_status():
                      "tg_chat": cfg.get("tg_chat", ""), "has_tg_token": bool(cfg.get("tg_token")),
                      "mail_host": cfg.get("mail_host", ""), "mail_port": int(cfg.get("mail_port") or 587),
                      "mail_user": cfg.get("mail_user", ""), "mail_to": cfg.get("mail_to", ""),
-                     "has_mail_pass": bool(cfg.get("mail_pass"))},
+                     "has_mail_pass": bool(cfg.get("mail_pass")),
+                     "bal_packs": float(cfg.get("we_bal_packs") or 0)},
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
-                                         "renewed_at", "alert")},
+                                         "renewed_at", "alert", "addon_price")},
         "log": [dict(r) for r in q("SELECT at, level, text FROM we_log ORDER BY id DESC LIMIT 40")],
     }
 
@@ -2912,6 +2944,7 @@ class WESettingsIn(BaseModel):
     mail_user: Optional[str] = None
     mail_pass: Optional[str] = None    # فاضي = سيب القديم
     mail_to: Optional[str] = None
+    bal_packs: Optional[float] = None    # نبّهني لما الرصيد يقل عن تمن كام باقة (0 = مقفول)
 
 
 @app.put("/api/manager/we/settings", dependencies=[Depends(manager_auth)])
@@ -2947,6 +2980,8 @@ def we_settings(body: WESettingsIn):
         kv["mail_port"] = str(body.mail_port)
     if body.mail_pass:
         kv["mail_pass"] = body.mail_pass
+    if body.bal_packs is not None:
+        kv["we_bal_packs"] = f"{max(0, min(body.bal_packs, 20)):g}"
     _we_set(**kv)
     return we_status()
 
