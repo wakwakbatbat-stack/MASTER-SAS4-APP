@@ -99,7 +99,9 @@ class WE:
             j = r.json()
         except ValueError:
             j = {}
-        if r.status_code != 200 or not j.get("token") or not j.get("captcha"):
+        if str(j.get("status") or "").lower() == "blocked":
+            raise WEError("WE حاظر تسجيل الدخول مؤقتًا بسبب محاولات كتير — استنى شوية وجرّب تاني")
+        if r.status_code != 200 or not j.get("token"):
             log.warning("WE captcha HTTP %s: %s", r.status_code, r.text[:300])
             raise WEError(f"WE رفض طلب كود الصورة (HTTP {r.status_code}) {str(j.get('message') or j.get('status') or r.text[:120])}")
         return j
@@ -109,7 +111,8 @@ class WE:
         if img_key is None:
             c = self.captcha()
             img_key = c.get("token") or ""
-            if img_code is None:
+            # الموقع: لو requireInteraction=false (captcha=null) بيدخل بالـ token و imgCode فاضي
+            if c.get("requireInteraction") and img_code is None:
                 raise NeedCaptcha(img_key, c.get("captcha") or "")
         j = self._post(P + "/v1/auth/userAuthenticate",
                        {"acctId": self.number if self.mobile else self.msisdn, "password": self.password,
@@ -201,6 +204,36 @@ class WE:
             })
         return out
 
+    # ------------------------------------------------------------------ الباقات الإضافية المتاحة للشراء
+    # زي صفحة «Add-ons» (#/tomoreaddon) في my.te.eg بالظبط: cz/v1/offering/queryChangeAddonList
+    # الأسعار جاية بالمليم×10 (2000 جيجا = 20000000 → 2000 ج)
+    def addons(self):
+        j = self._post(P + "/cz/v1/offering/queryChangeAddonList",
+                       {"accessNumber": self.msisdn, "numberServiceType": "mobile" if self.mobile else "FBB",
+                        "groupId": "", "currentMainId": "", "locale": "en-US", "paidType": "",
+                        "channelId": "WEB_APP", "businessCode": ""})
+        if (j.get("header") or {}).get("retCode") != "0":
+            raise WEError((j.get("header") or {}).get("retMsg") or "WE رفض طلب الباقات الإضافية")
+        out = []
+
+        def take(group_path, offers):
+            for o in offers or []:
+                try:
+                    price = round(float(o.get("price")) / 10000, 2)
+                except (TypeError, ValueError):
+                    price = None
+                out.append({"offerId": str(o.get("offerId") or ""), "name": o.get("offerEnName") or "",
+                            "name_ar": o.get("offerArName") or "", "price": price, "group": group_path,
+                            "subType": o.get("subType"), "renewable": o.get("renewable") is True,
+                            "subscribed": o.get("alreadySubscribed") is True, "_raw": o})
+
+        for g in (j.get("body") or {}).get("availableAddOnOfferingsList") or []:
+            gname = g.get("groupEnName") or ""
+            take(gname, g.get("availableAddOnOfferingList"))
+            for c in g.get("childGroups") or []:
+                take(f"{gname} / {c.get('groupEnName') or ''}", c.get("availableAddOnOfferingList"))
+        return out
+
     # ------------------------------------------------------------------ الكمية
     def quota(self):
         """إجمالي الداتا المتبقية/الكلية بالجيجا + تفاصيل كل باقة."""
@@ -247,36 +280,34 @@ class WE:
                 "percent": round(rem / tot * 100, 1) if tot > 0 else None, "buckets": buckets}
 
     # ------------------------------------------------------------------ شحن / تجديد باقة إضافية
-    def renew(self, inst_id):
-        offs = self.offerings()
-        t = next((o for o in offs if o["instId"] == str(inst_id)), None)
-        if not t:
-            raise WEError("الباقة الإضافية المختارة مش موجودة في الحساب")
-        raw = t["_raw"]
-        if not self.mobile:
-            oid = str(raw.get("offerId") or raw.get("offeringId") or raw.get("mainOfferingId"))
-            payload = {"businessCode": "ChangeOffering", "subscriberId": self.sub_id, "ownerType": "S", "orderInfo": None,
-                       "subsProductBeanList": [
-                           {"subscriberId": self.sub_id, "offeringId": oid, "operType": "1", "effectType": "2",
-                            "quantity": 1, "primaryFlag": "N"},
-                           {"subscriberId": self.sub_id, "offeringId": oid, "offeringInstId": str(raw.get("offeringInstId")),
-                            "operType": "3", "effectType": "2", "quantity": 1, "primaryFlag": "N"}]}
-            j = self._post(P + "/cz/v1/business/orderCommitForSupplementaryOffer", payload)
-        else:
-            j = self._post(P + "/cz/v1/auth/renewOffering",
-                           {"mainMsisdn": self.msisdn, "numberServiceType": "mobile",
-                            "offeringInstId": raw.get("offeringInstId"),
-                            "offeringId": raw.get("mainOfferingId") or raw.get("offeringId")})
+    def renew(self, offer_id):
+        """شراء باقة إضافية — نفس طلب زرار الاشتراك في صفحة Add-ons بالظبط (اتسجل من الموقع):
+        orderCommitForSupplementaryOffer مع offeringId واحد operType 1 (إضافة)، والدفع من رصيد الحساب."""
+        t = None
+        try:
+            t = next((o for o in self.addons() if o["offerId"] == str(offer_id)), None)
+        except WEError:
+            pass
+        name = (t or {}).get("name") or str(offer_id)
+        price = (t or {}).get("price")
+        if self.mobile:
+            return {"ok": False, "name": name, "error": "الشحن التلقائي متجرّب على خطوط الأرضي (FBB) بس"}
+        payload = {"businessCode": "ChangeOffering", "subscriberId": self.sub_id, "ownerType": "S", "orderInfo": None,
+                   "subsProductBeanList": [
+                       {"subscriberId": self.sub_id, "offeringId": str(offer_id), "prodName": "",
+                        "operType": "1", "effectType": "2", "quantity": 1, "primaryFlag": "N"}],
+                   "locale": "en-US"}
+        j = self._post(P + "/cz/v1/business/orderCommitForSupplementaryOffer", payload, retries=0)
         h = j.get("header") or {}
         if h.get("retCode") == "0":
             code = (j.get("body") or {}).get("retCode")
             if code in (None, "0"):
-                return {"ok": True, "name": t["name"], "price": t["price"]}
+                return {"ok": True, "name": name, "price": price}
             if code == INSUFFICIENT:
-                return {"ok": False, "insufficient": True, "name": t["name"], "price": t["price"],
+                return {"ok": False, "insufficient": True, "name": name, "price": price,
                         "error": "رصيد حساب WE مش كفاية"}
-            return {"ok": False, "name": t["name"], "error": (j.get("body") or {}).get("retMsg") or f"خطأ من WE ({code})"}
-        return {"ok": False, "name": t["name"],
+            return {"ok": False, "name": name, "error": (j.get("body") or {}).get("retMsg") or f"خطأ من WE ({code})"}
+        return {"ok": False, "name": name,
                 "error": h.get("errorMsg") or h.get("retMsg") or f"WE رفض الشحن ({h.get('errorNo', '')})"}
 
 

@@ -60,6 +60,12 @@ class _WePageState extends State<WePage> {
     setState(() => _busy = true);
     try {
       final r = await Api.req('GET', '/api/manager/we/captcha') as Map;
+      if (r['logged_in'] == true) {
+        if (mounted) snack(context, 'اتسجل الدخول لحساب WE ✓ (WE ما طلبش كود)');
+        setState(() => _captcha = null);
+        _load();
+        return;
+      }
       setState(() {
         _captcha = '${r['image'] ?? ''}';
         _code.clear();
@@ -434,8 +440,8 @@ class _WeSettingsState extends State<_WeSettings> {
         if (_pass.text.isNotEmpty) 'password': _pass.text,
       });
       final r = await Api.req('GET', '/api/manager/we/offerings') as Map;
-      setState(() => _offers = ((r['data'] as List?) ?? const []).whereType<Map>().where((o) => o['main'] != true).toList());
-      if (_offers.isEmpty && mounted) snack(context, 'مفيش باقات إضافية مشترك فيها على الحساب ده', error: true);
+      setState(() => _offers = ((r['data'] as List?) ?? const []).whereType<Map>().toList());
+      if (_offers.isEmpty && mounted) snack(context, 'WE ما رجعش باقات إضافية للخط ده', error: true);
     } on ApiError catch (e) {
       if (mounted) snack(context, e.message, error: true);
     } finally {
@@ -525,14 +531,17 @@ class _WeSettingsState extends State<_WeSettings> {
           for (final o in _offers)
             RadioListTile<String>(
               contentPadding: EdgeInsets.zero,
-              value: '${o['instId']}',
+              value: '${o['offerId']}',
               groupValue: _addonInst,
               onChanged: (v) => setState(() {
                 _addonInst = v ?? '';
                 _addonName = '${o['name']}${o['price'] != null ? ' — ${_n(o['price'])} ج.م' : ''}';
               }),
               title: Text('${o['name']}'),
-              subtitle: Text(o['price'] != null ? '${_n(o['price'])} ج.م' : ''),
+              subtitle: Text([
+                if (o['price'] != null) '${_n(o['price'])} ج.م',
+                if ('${o['group'] ?? ''}'.isNotEmpty) '${o['group']}',
+              ].join(' • ')),
             ),
           const Divider(height: 28),
           const Text('تنبيهات تيليجرام', style: TextStyle(fontWeight: FontWeight.bold)),

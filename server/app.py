@@ -2841,7 +2841,7 @@ def we_check(force_renew=False):
         sub = body.get("subscriber") or {}
         if cfg.get("we_addon_inst"):
             try:
-                p = next((o["price"] for o in we.offerings() if o["instId"] == cfg["we_addon_inst"]), None)
+                p = next((o["price"] for o in we.addons() if o["offerId"] == cfg["we_addon_inst"]), None)
                 if p:
                     st["addon_price"] = p
             except WEError:
@@ -2880,7 +2880,7 @@ def we_check(force_renew=False):
                 return result
             price = None
             try:
-                price = next((o["price"] for o in we.offerings() if o["instId"] == inst), None)
+                price = next((o["price"] for o in we.addons() if o["offerId"] == inst), None)
             except WEError:
                 pass
             if price and bal < price:
@@ -3068,7 +3068,7 @@ def we_offerings():
         raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
     try:
         we = _we_connect(cfg)
-        offs = we.offerings()
+        offs = we.addons()
     except WEError as e:
         raise HTTPException(502, str(e))
     return {"data": [{k: v for k, v in o.items() if k != "_raw"} for o in offs]}
@@ -3103,7 +3103,20 @@ def we_captcha():
     st = _we_state()
     st["captcha"] = {"key": c.get("token") or "", "image": c.get("captcha") or "", "at": now()}
     _we_set(we_state=_json.dumps(st, ensure_ascii=False))
-    return {"image": st["captcha"]["image"], "required": bool(c.get("requireInteraction", True))}
+    if not c.get("requireInteraction"):
+        # WE مش طالب كود دلوقتي → ندخل على طول
+        we = WE(cfg["we_number"], cfg.get("we_password") or "")
+        try:
+            with _we_lock:
+                we.login(img_key=c.get("token") or "", img_code="")
+        except WEError as e:
+            raise HTTPException(400, str(e))
+        st.pop("captcha", None)
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False), we_session=_json.dumps(we.export(), ensure_ascii=False))
+        _we_log("info", "اتسجل الدخول لحساب WE ✓ (من غير كود)")
+        we_check()
+        return {"image": "", "required": False, "logged_in": True}
+    return {"image": st["captcha"]["image"], "required": True}
 
 
 class WELoginIn(BaseModel):
