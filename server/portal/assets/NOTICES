@@ -2163,6 +2163,7 @@ image_picker_platform_interface
 listen
 path_provider_linux
 path_provider_platform_interface
+path_provider_windows
 shared_preferences
 shared_preferences_android
 shared_preferences_foundation
@@ -21697,7 +21698,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------
 image_picker_linux
 image_picker_windows
-path_provider_windows
 plugin_platform_interface
 shared_preferences_linux
 shared_preferences_web
