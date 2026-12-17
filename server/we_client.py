@@ -239,6 +239,21 @@ class WE:
                         "expired": str(c.get("isCardExpired")).lower() == "true"})
         return out
 
+    def pay_card_no_cvv_test(self, token_id, amount):
+        """تجربة بطلب من المدير: نفس طلب paymentWithSavedCard بالظبط بس cvv فاضي — عشان نعرف WE بيقبل ولا لأ.
+        بيرجّع رد WE زي ما هو (من غير تفسير)."""
+        n = self.number[1:] if self.number.startswith("0") else self.number
+        j = self._post(P + "/cz/v1/pay/paymentWithSavedCard",
+                       {"serviceNumber": n, "customerTokenId": str(token_id), "numberServiceType": "FBB",
+                        "amount": str(int(round(float(amount) * 10000))), "cvv": "",
+                        "payOrRechargeTo": "currentNumber"}, retries=0)
+        h = j.get("header") or {}
+        b = j.get("body") or {}
+        return {"accepted": h.get("retCode") == "0" and not b.get("needValidateFlag"),
+                "retCode": h.get("retCode"), "errorNo": h.get("errorNo"), "retMsg": h.get("retMsg") or h.get("errorMsg"),
+                "transaction": b.get("transactionId") if isinstance(b, dict) else None,
+                "needValidate": b.get("needValidateFlag") if isinstance(b, dict) else None}
+
     def pay_card(self, token_id, amount, cvv):
         """شحن رصيد الخط بكارت مسجل. الـ CVV بيتبعت لـ WE بس — مش بيتحفظ ولا بيتسجل."""
         if self.mobile:

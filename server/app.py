@@ -3269,3 +3269,34 @@ def we_pay(body: WEPayIn):
             + (f" — الرصيد {before:g} ← {after:g} ج.م" if after is not None else ""))
     res = we_check()
     return {"ok": True, "transaction": r.get("transaction"), "before": before, "after": after, "check": res}
+
+
+class WEPayTestIn(BaseModel):
+    card_id: str
+    amount: float = 5
+
+
+@app.post("/api/manager/we/pay-test-no-cvv", dependencies=[Depends(manager_auth)])
+def we_pay_test(body: WEPayTestIn):
+    """تجربة واحدة بطلب المدير: هل WE بيقبل الدفع بالكارت المسجل من غير CVV؟ (مبلغ صغير)"""
+    if not (1 <= body.amount <= 20):
+        raise HTTPException(400, "مبلغ التجربة من 1 لـ 20 ج.م")
+    cfg = _we_get()
+    try:
+        we = _we_connect(cfg)
+        card = next((c for c in we.cards() if c["id"] == body.card_id), None)
+        if not card:
+            raise HTTPException(400, "الكارت ده مش موجود في حساب WE")
+        before = we.balance()
+        with _we_lock:
+            r = we.pay_card_no_cvv_test(body.card_id, body.amount)
+        time.sleep(3)
+        after = we.balance()
+    except WEError as e:
+        raise HTTPException(502, str(e))
+    r.update(before=before, after=after, card=f"{card['brand']} ****{card['last4']}", amount=body.amount)
+    _we_log("warn" if r["accepted"] else "info",
+            f"تجربة دفع من غير CVV ({body.amount:g} ج.م بـ {r['card']}): "
+            + ("WE قبلها ⚠" if r["accepted"] else f"WE رفضها (كود {r.get('errorNo') or r.get('retCode')})")
+            + f" — الرصيد {before:g} ← {after:g}")
+    return r
