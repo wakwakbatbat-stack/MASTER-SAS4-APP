@@ -2665,11 +2665,11 @@ def request_verdict(rid: int, body: VerdictIn):
 # ================================================================ خطوط WE: متابعة الكمية + شحن تلقائي + تنبيهات
 # الحساب بيتقري من my.te.eg (we_client). الباسورد بيتحفظ على السيرفر بس وعمره ما بيرجع للبرنامج.
 import json as _json
-from we_client import WE, WEError
+from we_client import WE, WEError, NeedCaptcha
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
-           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs")
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2791,6 +2791,30 @@ def _we_balance_low(cfg, st, bal, price):
     return False
 
 
+def _we_connect(cfg):
+    """جلسة WE: نستخدم المحفوظة لو لسه شغالة، وإلا تسجيل دخول جديد.
+    لو WE طلب كابتشا → التنبيه بيوصل للمدير يكتب الكود من برنامج المدير (مفيش حل تلقائي للكابتشا)."""
+    we = WE(cfg["we_number"], cfg["we_password"])
+    try:
+        saved = _json.loads(cfg.get("we_session") or "{}")
+    except ValueError:
+        saved = {}
+    if saved and we.restore(saved) and we.alive():
+        return we
+    try:
+        we.login()
+    except NeedCaptcha as c:
+        st = _we_state()
+        st["captcha"] = {"key": c.key, "image": c.image, "at": now()}
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False), we_session="")
+        _we_alert("critical", "WE محتاج تسجيل دخول",
+                  "افتح «خطوط WE» في برنامج المدير واكتب الكود اللي في الصورة — المتابعة والشحن التلقائي واقفين لحد ما تدخل.",
+                  60)
+        raise WEError("محتاج كود الصورة (كابتشا) من برنامج المدير")
+    _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
+    return we
+
+
 def we_check(force_renew=False):
     """قراية الكمية والرصيد، وشحن الباقة الإضافية لو الكمية وصلت للحد."""
     cfg = _we_get()
@@ -2799,15 +2823,21 @@ def we_check(force_renew=False):
     with _we_lock:
         st = _we_state()
         try:
-            we = WE(cfg["we_number"], cfg["we_password"])
-            body = we.login()
+            we = _we_connect(cfg)
+            body = we.body
             qt = we.quota()
             bal = we.balance()
         except WEError as e:
+            st = _we_state()     # _we_connect ممكن يكون حفظ كابتشا وتنبيه
             st.update(last_error=str(e), checked_at=now())
             _we_set(we_state=_json.dumps(st, ensure_ascii=False))
             _we_log("error", f"فشل القراية: {e}")
             return {"ok": False, "error": str(e)}
+        _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
+        if (st.get("alert") or {}).get("title") == "WE محتاج تسجيل دخول":
+            st.pop("alert", None)
+            st.pop("alert_sent", None)
+        st.pop("captcha", None)
         sub = body.get("subscriber") or {}
         if cfg.get("we_addon_inst"):
             try:
@@ -2889,20 +2919,38 @@ def we_check(force_renew=False):
         return result
 
 
+def _we_keepalive():
+    """طلب خفيف كل 4 دقايق عشان جلسة WE ما تنتهيش (ونتجنب الكابتشا)."""
+    cfg = _we_get()
+    if not cfg.get("we_session") or not cfg.get("we_number"):
+        return
+    try:
+        we = WE(cfg["we_number"], cfg.get("we_password") or "")
+        if not (we.restore(_json.loads(cfg["we_session"])) and we.alive()):
+            log.info("WE session expired")
+    except Exception as e:  # noqa
+        log.warning("we keepalive: %s", e)
+
+
 def _we_loop():
     time.sleep(60)
+    last = 0
     while True:
         cfg = _we_get()
-        try:
-            if cfg.get("we_number") and cfg.get("we_password"):
-                we_check()
-        except Exception as e:  # noqa
-            log.warning("we loop: %s", e)
         try:
             mins = max(5, int(cfg.get("we_interval") or 15))
         except ValueError:
             mins = 15
-        time.sleep(mins * 60)
+        try:
+            if cfg.get("we_number") and cfg.get("we_password"):
+                if now() - last >= mins * 60:
+                    last = now()
+                    we_check()
+                else:
+                    _we_keepalive()
+        except Exception as e:  # noqa
+            log.warning("we loop: %s", e)
+        time.sleep(240)
 
 
 threading.Thread(target=_we_loop, daemon=True, name="we-lines").start()
@@ -2924,6 +2972,8 @@ def we_status():
                      "bal_packs": float(cfg.get("we_bal_packs") or 0)},
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
                                          "renewed_at", "alert", "addon_price")},
+        "need_captcha": bool(st.get("captcha")),
+        "session": bool(cfg.get("we_session")),
         "log": [dict(r) for r in q("SELECT at, level, text FROM we_log ORDER BY id DESC LIMIT 40")],
     }
 
@@ -3002,8 +3052,7 @@ def we_offerings():
     if not cfg.get("we_number") or not cfg.get("we_password"):
         raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
     try:
-        we = WE(cfg["we_number"], cfg["we_password"])
-        we.login()
+        we = _we_connect(cfg)
         offs = we.offerings()
     except WEError as e:
         raise HTTPException(502, str(e))
@@ -3024,3 +3073,45 @@ def we_mail_test():
     if not ok:
         raise HTTPException(400, f"ما وصلش: {err}")
     return {"ok": True}
+
+
+@app.get("/api/manager/we/captcha", dependencies=[Depends(manager_auth)])
+def we_captcha():
+    """صورة كابتشا جديدة من WE (المدير يكتب الكود اللي فيها)."""
+    cfg = _we_get()
+    if not cfg.get("we_number"):
+        raise HTTPException(400, "سجّل رقم الخط الأول")
+    try:
+        c = WE(cfg["we_number"], cfg.get("we_password") or "").captcha()
+    except WEError as e:
+        raise HTTPException(502, str(e))
+    st = _we_state()
+    st["captcha"] = {"key": c.get("token") or "", "image": c.get("captcha") or "", "at": now()}
+    _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+    return {"image": st["captcha"]["image"], "required": bool(c.get("requireInteraction", True))}
+
+
+class WELoginIn(BaseModel):
+    code: str = ""
+
+
+@app.post("/api/manager/we/login", dependencies=[Depends(manager_auth)])
+def we_login(body: WELoginIn):
+    cfg = _we_get()
+    if not cfg.get("we_number") or not cfg.get("we_password"):
+        raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
+    cap = _we_state().get("captcha") or {}
+    if not cap.get("key"):
+        raise HTTPException(400, "هات صورة كود جديدة الأول")
+    we = WE(cfg["we_number"], cfg["we_password"])
+    try:
+        with _we_lock:
+            we.login(img_key=cap["key"], img_code=body.code.strip())
+    except WEError as e:
+        st = _we_state()
+        st.pop("captcha", None)        # الكود بيتستخدم مرة واحدة
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+        raise HTTPException(400, f"{e} — هات صورة جديدة وجرّب تاني")
+    _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
+    _we_log("info", "اتسجل الدخول لحساب WE ✓")
+    return {"result": we_check(), **we_status()}

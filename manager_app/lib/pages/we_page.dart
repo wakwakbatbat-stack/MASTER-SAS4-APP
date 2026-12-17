@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -15,6 +17,8 @@ class _WePageState extends State<WePage> {
   bool _loading = true;
   bool _busy = false;
   String? _err;
+  String? _captcha; // صورة كود WE (base64)
+  final _code = TextEditingController();
 
   @override
   void initState() {
@@ -50,6 +54,90 @@ class _WePageState extends State<WePage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _getCaptcha() async {
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('GET', '/api/manager/we/captcha') as Map;
+      setState(() {
+        _captcha = '${r['image'] ?? ''}';
+        _code.clear();
+      });
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _login() async {
+    if (_code.text.trim().isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('POST', '/api/manager/we/login', {'code': _code.text.trim()}) as Map;
+      setState(() {
+        _d = r;
+        _captcha = null;
+      });
+      if (mounted) snack(context, 'اتسجل الدخول لحساب WE ✓');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+      _getCaptcha();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _captchaCard() {
+    Widget img = const SizedBox.shrink();
+    final raw = (_captcha ?? '').split(',').last;
+    if (raw.isNotEmpty) {
+      try {
+        img = Container(
+          color: Colors.white,
+          padding: const EdgeInsets.all(6),
+          child: Image.memory(base64Decode(raw), height: 70, fit: BoxFit.contain, gaplessPlayback: true),
+        );
+      } catch (_) {}
+    }
+    return CardBox(
+      borderColor: kStYellow.withValues(alpha: 0.8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('تسجيل الدخول لحساب WE', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text('WE بيطلب كود الصورة عند الدخول. اكتبه مرة، والسيرفر بيحافظ على الجلسة شغالة بعد كده.',
+            style: TextStyle(color: kMuted, fontSize: 12)),
+        const SizedBox(height: 10),
+        if (_captcha == null)
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _getCaptcha,
+            icon: const Icon(Icons.image_outlined, size: 18),
+            label: const Text('هات صورة الكود'),
+          )
+        else ...[
+          Row(children: [
+            Expanded(child: img),
+            IconButton(tooltip: 'صورة تانية', onPressed: _busy ? null : _getCaptcha, icon: const Icon(Icons.refresh)),
+          ]),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _code,
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 20, letterSpacing: 4),
+            decoration: const InputDecoration(labelText: 'الكود اللي في الصورة'),
+            onSubmitted: (_) => _login(),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: _busy ? null : _login,
+            icon: const Icon(Icons.login, size: 18),
+            label: const Text('دخول'),
+          ),
+        ],
+      ]),
+    );
   }
 
   Future<void> _renew() async {
@@ -114,6 +202,7 @@ class _WePageState extends State<WePage> {
     final alert = st['alert'] as Map?;
     final logs = (_d?['log'] as List?) ?? const [];
     final configured = '${s['number'] ?? ''}'.isNotEmpty && s['has_password'] == true;
+    final needLogin = configured && (_d?['need_captcha'] == true || _d?['session'] != true);
 
     return ListView(padding: const EdgeInsets.all(14), children: [
       if (!configured)
@@ -132,6 +221,7 @@ class _WePageState extends State<WePage> {
             ),
           ]),
         ),
+      if (needLogin) _captchaCard(),
       if (alert != null)
         CardBox(
           borderColor: (alert['level'] == 'critical' ? kStRed : kStYellow).withValues(alpha: 0.8),

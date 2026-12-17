@@ -28,6 +28,14 @@ HEADERS = {
     "Referer": "https://api-my.te.eg/echannel/",
 }
 INSUFFICIENT = "60107472035"   # كود WE لـ «الرصيد مش كفاية»
+CAPTCHA_URL = "https://captcha.te.eg/api/Captcha/GenerateCaptcha"
+
+
+class NeedCaptcha(Exception):
+    """WE طالب كابتشا لتسجيل الدخول — لازم إنسان يكتبها (بتظهر في برنامج المدير)."""
+    def __init__(self, key, image_b64):
+        super().__init__("WE محتاج كود الصورة عشان تسجيل الدخول")
+        self.key, self.image = key, image_b64
 
 
 class WEError(Exception):
@@ -72,24 +80,62 @@ class WE:
             return n
         return "FBB" + (n[1:] if n.startswith("0") else n)
 
-    def login(self):
+    # ------------------------------------------------------------------ تسجيل الدخول (زي موقع my.te.eg بالظبط)
+    # الموقع: GenerateCaptcha {merchantName:"E-Care", serviceName:"Login", identifier:<الرقم>}
+    #   → {status, token, requireInteraction, captcha:<صورة base64>}
+    # وبعدين userAuthenticate {acctId, password, appLocale, isSelfcare:"Y", isMobile:"N",
+    #                          imgCacheKey:<token>, imgCode:<الكود اللي في الصورة>, isConvergent:"0"}
+    def captcha(self):
+        try:
+            r = self.s.post(CAPTCHA_URL, json={"merchantName": "E-Care", "serviceName": "Login",
+                                               "identifier": self.number}, timeout=30)
+            return r.json()
+        except Exception as e:  # noqa
+            raise WEError(f"مش قادر أجيب كود الصورة من WE: {e}")
+
+    def login(self, img_key=None, img_code=None):
         self._post(P + "/v1/common/querySysParams", {}, token=False)
-        cands = [self.number, self.number[1:]] if self.mobile else [self.msisdn]
-        eps = [P + "/v1/auth/userAuthenticate", P + "/cz/v1/auth/userAuthenticate"]
-        if self.mobile:
-            eps.reverse()
-        for c in cands:
-            for ep in eps:
-                try:
-                    j = self._post(ep, {"acctId": c, "appLocale": "en-US", "password": self.password,
-                                        "isSelfcare": "Y", "isMobile": "N"}, token=False)
-                except WEError:
-                    continue
-                if (j.get("header") or {}).get("retCode") == "0":
-                    self.body = j.get("body") or {}
-                    self.token = self.body.get("token")
-                    return self.body
-        raise WEError("بيانات الدخول لحساب WE غلط")
+        if img_key is None:
+            c = self.captcha()
+            img_key = c.get("token") or ""
+            if c.get("requireInteraction") or (c.get("captcha") and img_code is None):
+                raise NeedCaptcha(img_key, c.get("captcha") or "")
+        j = self._post(P + "/v1/auth/userAuthenticate",
+                       {"acctId": self.number if self.mobile else self.msisdn, "password": self.password,
+                        "appLocale": "en-US", "isSelfcare": "Y", "isMobile": "N",
+                        "imgCacheKey": img_key, "imgCode": img_code or "", "isConvergent": "0"}, token=False)
+        h = j.get("header") or {}
+        if h.get("retCode") == "0":
+            self.body = j.get("body") or {}
+            self.token = self.body.get("token")
+            return self.body
+        raise WEError(h.get("retMsg") or h.get("errorMsg") or "تسجيل الدخول لحساب WE اترفض (الرقم أو الباسورد أو كود الصورة)")
+
+    # ------------------------------------------------------------------ حفظ الجلسة (عشان ما نطلبش كابتشا كل مرة)
+    def export(self):
+        return {"cookies": self.s.cookies.get_dict(), "token": self.token, "body": self.body}
+
+    def restore(self, saved):
+        for k, v in (saved.get("cookies") or {}).items():
+            self.s.cookies.set(k, v)
+        self.token = saved.get("token")
+        self.body = saved.get("body") or {}
+        return bool(self.token)
+
+    def alive(self):
+        """طلب خفيف بيتأكد إن الجلسة لسه شغالة (وبيطوّل عمرها)."""
+        if not self.token:
+            return False
+        try:
+            j = self._post(P + "/v1/common/querySysParams", {"paramsList": ["pay.recharge.other.landline.enable"]}, retries=1)
+        except WEError:
+            return False
+        acct = (self.body.get("account") or {}).get("acctId") or (self.body.get("subscriber") or {}).get("accountId")
+        try:
+            j = self._post(P + "/cbs/ar/queryBalance", {"acctId": acct}, retries=1)
+        except WEError:
+            return False
+        return (j.get("header") or {}).get("retCode") == "0"
 
     @property
     def sub_id(self):
