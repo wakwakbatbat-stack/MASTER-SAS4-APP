@@ -24,8 +24,8 @@ HEADERS = {
     "isMobile": "false",
     "isSelfcare": "true",
     "languageCode": "en-US",
-    "Origin": "https://api-my.te.eg",
-    "Referer": "https://api-my.te.eg/echannel/",
+    "Origin": "https://my.te.eg",
+    "Referer": "https://my.te.eg/",
 }
 INSUFFICIENT = "60107472035"   # كود WE لـ «الرصيد مش كفاية»
 CAPTCHA_URL = "https://captcha.te.eg/api/Captcha/GenerateCaptcha"
@@ -86,19 +86,30 @@ class WE:
     # وبعدين userAuthenticate {acctId, password, appLocale, isSelfcare:"Y", isMobile:"N",
     #                          imgCacheKey:<token>, imgCode:<الكود اللي في الصورة>, isConvergent:"0"}
     def captcha(self):
+        # نفس الهيدرز اللي المتصفح بيبعتها من صفحة my.te.eg (من غير هيدرز api-my الخاصة)
+        hdr = {"Accept": "application/json, text/plain, */*", "Content-Type": "application/json",
+               "User-Agent": HEADERS["User-Agent"], "Origin": "https://my.te.eg",
+               "Referer": "https://my.te.eg/"}
         try:
-            r = self.s.post(CAPTCHA_URL, json={"merchantName": "E-Care", "serviceName": "Login",
-                                               "identifier": self.number}, timeout=30)
-            return r.json()
+            r = requests.post(CAPTCHA_URL, json={"merchantName": "E-Care", "serviceName": "Login",
+                                                 "identifier": self.number}, headers=hdr, timeout=30, verify=False)
         except Exception as e:  # noqa
-            raise WEError(f"مش قادر أجيب كود الصورة من WE: {e}")
+            raise WEError(f"مش قادر أوصل لسيرفر كود الصورة بتاع WE: {e}")
+        try:
+            j = r.json()
+        except ValueError:
+            j = {}
+        if r.status_code != 200 or not j.get("token") or not j.get("captcha"):
+            log.warning("WE captcha HTTP %s: %s", r.status_code, r.text[:300])
+            raise WEError(f"WE رفض طلب كود الصورة (HTTP {r.status_code}) {str(j.get('message') or j.get('status') or r.text[:120])}")
+        return j
 
     def login(self, img_key=None, img_code=None):
         self._post(P + "/v1/common/querySysParams", {}, token=False)
         if img_key is None:
             c = self.captcha()
             img_key = c.get("token") or ""
-            if c.get("requireInteraction") or (c.get("captcha") and img_code is None):
+            if img_code is None:
                 raise NeedCaptcha(img_key, c.get("captcha") or "")
         j = self._post(P + "/v1/auth/userAuthenticate",
                        {"acctId": self.number if self.mobile else self.msisdn, "password": self.password,
