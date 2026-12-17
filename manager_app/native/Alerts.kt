@@ -22,6 +22,7 @@ object Alerts {
     private const val NOTIF_ID = 4401
     private const val TICKET_ID = 4402
     private const val SUSPECT_ID = 4404
+    private const val WE_ID = 4406
 
     @Synchronized
     fun check(context: Context) {
@@ -30,6 +31,7 @@ object Alerts {
         val j = try { JSONObject(body) } catch (e: Exception) { return }
         checkTickets(context, j)
         checkSuspect(context, j)
+        checkWe(context, j)
         val count = j.optInt("count", 0)
         val lastId = j.optLong("last_id", 0)
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
@@ -87,6 +89,15 @@ object Alerts {
         side(context, j.optInt("suspect", 0), j.optLong("suspect_last_id", 0).toString(), "suspect_last", SUSPECT_ID,
             { n -> if (n == 1) "تحويل محتاج مراجعتك" else "$n تحويلات محتاجة مراجعتك" },
             "آخر واحد: " + j.optString("suspect_last", "") + " — افتح «الإشعارات»")
+    }
+
+    /** خطوط WE: قرب الخلوص / الرصيد مش كفاية (الشديد بيتكرر بصوت لحد ما يتحل) */
+    private fun checkWe(context: Context, j: JSONObject) {
+        if (!j.has("we")) return
+        val title = j.optString("we_title", "تنبيه خطوط WE")
+        side(context, j.optInt("we", 0), j.optString("we_sig", ""), "we_sig", WE_ID,
+            { _ -> (if (j.optString("we_level") == "critical") "🚨 " else "⚠️ ") + title },
+            j.optString("we_text", "") + "\nافتح «خطوط WE» في برنامج المدير")
     }
 
     private fun side(context: Context, count: Int, key: String, stateKey: String, id: Int,

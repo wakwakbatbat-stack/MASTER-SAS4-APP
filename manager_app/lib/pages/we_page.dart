@@ -1,0 +1,428 @@
+import 'package:flutter/material.dart';
+
+import '../api.dart';
+import '../main.dart';
+
+/// خطوط WE: الكمية والرصيد، الشحن التلقائي لباقة إضافية، والتنبيهات (برنامج المدير + تيليجرام)
+class WePage extends StatefulWidget {
+  const WePage({super.key});
+  @override
+  State<WePage> createState() => _WePageState();
+}
+
+class _WePageState extends State<WePage> {
+  Map? _d;
+  bool _loading = true;
+  bool _busy = false;
+  String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await Api.req('GET', '/api/manager/we') as Map;
+      if (mounted) setState(() { _d = r; _err = null; _loading = false; });
+    } on ApiError catch (e) {
+      if (mounted) setState(() { _err = e.message; _loading = false; });
+    }
+  }
+
+  Future<void> _post(String path, String done) async {
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('POST', path) as Map;
+      final res = r['result'] as Map?;
+      setState(() => _d = r);
+      if (!mounted) return;
+      if (res != null && res['ok'] == false) {
+        snack(context, '${res['error']}', error: true);
+      } else if (res?['insufficient'] == true) {
+        snack(context, 'رصيد حساب WE مش كفاية — اشحن بالفيزا من موقع WE', error: true);
+      } else {
+        snack(context, res?['renewed'] == true ? 'اتشحنت الباقة الإضافية ✓' : done);
+      }
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _renew() async {
+    final s = (_d?['settings'] as Map?) ?? {};
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('شحن الباقة الإضافية'),
+        content: Text('هيتشحن «${s['addon_name'] ?? ''}» دلوقتي من رصيد حساب WE. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('اشحن')),
+        ],
+      ),
+    );
+    if (ok == true) _post('/api/manager/we/renew', 'تم');
+  }
+
+  String _time(dynamic ts) {
+    final n = int.tryParse('${ts ?? ''}');
+    if (n == null || n == 0) return '—';
+    final d = DateTime.fromMillisecondsSinceEpoch(n * 1000);
+    String two(int x) => x.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  String _gb(dynamic v) {
+    final n = num.tryParse('${v ?? ''}');
+    if (n == null) return '—';
+    return n >= 100 ? n.toStringAsFixed(0) : n.toStringAsFixed(1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('خطوط WE'), actions: [
+        IconButton(
+          tooltip: 'الإعدادات',
+          icon: const Icon(Icons.tune),
+          onPressed: () async {
+            await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _WeSettings(data: _d ?? {})));
+            _load();
+          },
+        ),
+      ]),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _err != null
+              ? Center(child: Text(_err!, style: const TextStyle(color: kStRed)))
+              : RefreshIndicator(onRefresh: _load, child: _body()),
+    );
+  }
+
+  Widget _body() {
+    final s = (_d?['settings'] as Map?) ?? {};
+    final st = (_d?['state'] as Map?) ?? {};
+    final q = (st['quota'] as Map?) ?? {};
+    final pct = num.tryParse('${q['percent'] ?? ''}');
+    final thr = num.tryParse('${s['threshold'] ?? 10}') ?? 10;
+    final warn = num.tryParse('${s['warn'] ?? 20}') ?? 20;
+    final color = pct == null ? kMuted : (pct <= thr ? kStRed : (pct <= warn ? kStYellow : kStGreen));
+    final alert = st['alert'] as Map?;
+    final logs = (_d?['log'] as List?) ?? const [];
+    final configured = '${s['number'] ?? ''}'.isNotEmpty && s['has_password'] == true;
+
+    return ListView(padding: const EdgeInsets.all(14), children: [
+      if (!configured)
+        CardBox(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('سجّل بيانات خط WE الأول', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text('رقم الخط وباسورد حساب my.te.eg — بيتحفظوا على السيرفر بس.', style: TextStyle(color: kMuted)),
+            const SizedBox(height: 10),
+            FilledButton(
+              onPressed: () async {
+                await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _WeSettings(data: _d ?? {})));
+                _load();
+              },
+              child: const Text('الإعدادات'),
+            ),
+          ]),
+        ),
+      if (alert != null)
+        CardBox(
+          borderColor: (alert['level'] == 'critical' ? kStRed : kStYellow).withValues(alpha: 0.8),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(alert['level'] == 'critical' ? Icons.warning_amber_rounded : Icons.info_outline,
+                color: alert['level'] == 'critical' ? kStRed : kStYellow),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${alert['title']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text('${alert['text']}', style: const TextStyle(fontSize: 13)),
+              ]),
+            ),
+          ]),
+        ),
+      if (configured)
+        CardBox(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              const Icon(Icons.router, color: kAccent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${s['number']}', textDirection: TextDirection.ltr, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  if ((st['plan'] ?? '').toString().isNotEmpty)
+                    Text('${st['plan']}', style: TextStyle(color: kMuted, fontSize: 12)),
+                ]),
+              ),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Text('الرصيد', style: TextStyle(color: kMuted, fontSize: 11)),
+                Text('${st['balance'] ?? '—'} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
+              ]),
+            ]),
+            const SizedBox(height: 14),
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(pct == null ? '—' : '${pct.toStringAsFixed(pct < 10 ? 1 : 0)}%',
+                  style: TextStyle(fontSize: 34, fontWeight: FontWeight.bold, color: color)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('فاضل ${_gb(q['remaining_gb'])} من ${_gb(q['total_gb'])} جيجا', style: TextStyle(color: kMuted)),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: pct == null ? 0 : (pct / 100).clamp(0, 1).toDouble(),
+                minHeight: 10,
+                color: color,
+                backgroundColor: Colors.white12,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              s['auto'] == true
+                  ? 'شحن تلقائي عند ${_gb(thr)}%: ${(s['addon_name'] ?? '').toString().isEmpty ? '⚠ مفيش باقة مختارة' : s['addon_name']}'
+                  : 'الشحن التلقائي مقفول',
+              style: TextStyle(fontSize: 12, color: s['auto'] == true ? kMuted : kStYellow),
+            ),
+            Text('آخر قراية: ${_time(st['checked_at'])}', style: TextStyle(fontSize: 12, color: kMuted)),
+            if ((st['last_error'] ?? '').toString().isNotEmpty)
+              Text('آخر خطأ: ${st['last_error']}', style: const TextStyle(fontSize: 12, color: kStRed)),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _post('/api/manager/we/check', 'اتحدّثت البيانات'),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('تحديث'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _busy || (s['addon_inst'] ?? '').toString().isEmpty ? null : _renew,
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('اشحن دلوقتي'),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      if ((q['buckets'] as List?)?.isNotEmpty == true)
+        CardBox(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('الباقات', style: TextStyle(fontWeight: FontWeight.bold)),
+            for (final b in (q['buckets'] as List).whereType<Map>())
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  Expanded(child: Text('${b['title']}', style: const TextStyle(fontSize: 13))),
+                  Text('${_gb(b['remaining_gb'])} / ${_gb(b['total_gb'])} جيجا', style: TextStyle(color: kMuted, fontSize: 12)),
+                ]),
+              ),
+          ]),
+        ),
+      if (logs.isNotEmpty)
+        CardBox(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('السجل', style: TextStyle(fontWeight: FontWeight.bold)),
+            for (final l in logs.whereType<Map>().take(20))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(
+                    switch (l['level']) {
+                      'critical' => Icons.error,
+                      'warn' => Icons.warning_amber,
+                      'error' => Icons.cloud_off,
+                      _ => Icons.check_circle,
+                    },
+                    size: 16,
+                    color: switch (l['level']) {
+                      'critical' || 'error' => kStRed,
+                      'warn' => kStYellow,
+                      _ => kStGreen,
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('${l['text']}', style: const TextStyle(fontSize: 12))),
+                  const SizedBox(width: 6),
+                  Text(_time(l['at']), style: TextStyle(color: kMuted, fontSize: 11)),
+                ]),
+              ),
+          ]),
+        ),
+    ]);
+  }
+}
+
+/// إعدادات خط WE والشحن التلقائي وتيليجرام
+class _WeSettings extends StatefulWidget {
+  final Map data;
+  const _WeSettings({required this.data});
+  @override
+  State<_WeSettings> createState() => _WeSettingsState();
+}
+
+class _WeSettingsState extends State<_WeSettings> {
+  late final Map s = (widget.data['settings'] as Map?) ?? {};
+  late final _number = TextEditingController(text: '${s['number'] ?? ''}');
+  final _pass = TextEditingController();
+  late final _thr = TextEditingController(text: _n(s['threshold'] ?? 10));
+  late final _warn = TextEditingController(text: _n(s['warn'] ?? 20));
+  late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
+  final _tgToken = TextEditingController();
+  late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
+  late bool _auto = s['auto'] != false;
+  late String _addonInst = '${s['addon_inst'] ?? ''}';
+  late String _addonName = '${s['addon_name'] ?? ''}';
+  List<Map> _offers = [];
+  bool _loadingOffers = false;
+  bool _saving = false;
+
+  static String _n(dynamic v) {
+    final n = num.tryParse('$v');
+    return n == null ? '' : (n == n.roundToDouble() ? n.toInt().toString() : '$n');
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      await Api.req('PUT', '/api/manager/we/settings', {
+        'number': _number.text.trim(),
+        if (_pass.text.isNotEmpty) 'password': _pass.text,
+        'auto': _auto,
+        if (double.tryParse(_thr.text.trim()) != null) 'threshold': double.parse(_thr.text.trim()),
+        if (double.tryParse(_warn.text.trim()) != null) 'warn': double.parse(_warn.text.trim()),
+        if (int.tryParse(_interval.text.trim()) != null) 'interval': int.parse(_interval.text.trim()),
+        'addon_inst': _addonInst,
+        'addon_name': _addonName,
+        if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
+        'tg_chat': _tgChat.text.trim(),
+      });
+      if (mounted) {
+        snack(context, 'اتحفظ ✓');
+        Navigator.of(context).pop();
+      }
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _loadOffers() async {
+    setState(() => _loadingOffers = true);
+    try {
+      // نحفظ الرقم والباسورد الأول عشان السيرفر يقدر يدخل الحساب
+      await Api.req('PUT', '/api/manager/we/settings', {
+        'number': _number.text.trim(),
+        if (_pass.text.isNotEmpty) 'password': _pass.text,
+      });
+      final r = await Api.req('GET', '/api/manager/we/offerings') as Map;
+      setState(() => _offers = ((r['data'] as List?) ?? const []).whereType<Map>().where((o) => o['main'] != true).toList());
+      if (_offers.isEmpty && mounted) snack(context, 'مفيش باقات إضافية مشترك فيها على الحساب ده', error: true);
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _loadingOffers = false);
+    }
+  }
+
+  Future<void> _tgTest() async {
+    try {
+      await Api.req('PUT', '/api/manager/we/settings', {
+        if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
+        'tg_chat': _tgChat.text.trim(),
+      });
+      await Api.req('POST', '/api/manager/we/telegram-test');
+      if (mounted) snack(context, 'وصلت رسالة تجربة على تيليجرام ✓');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+  }
+
+  Widget _field(TextEditingController c, String label, {String? hint, bool ltr = true, bool number = false, bool pass = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: TextField(
+          controller: c,
+          obscureText: pass,
+          keyboardType: number ? TextInputType.number : TextInputType.text,
+          textDirection: ltr ? TextDirection.ltr : null,
+          decoration: InputDecoration(labelText: label, helperText: hint),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('إعدادات خط WE')),
+        body: ListView(padding: const EdgeInsets.all(14), children: [
+          const Text('حساب my.te.eg', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          _field(_number, 'رقم الخط', hint: 'رقم الأرضي (مثلاً 0224xxxxxx) أو الموبايل'),
+          _field(_pass, 'باسورد الحساب',
+              pass: true, hint: s['has_password'] == true ? 'محفوظ — سيبه فاضي عشان يفضل زي ما هو' : 'بيتحفظ على السيرفر بس'),
+          const Divider(height: 28),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _auto,
+            onChanged: (v) => setState(() => _auto = v),
+            title: const Text('شحن تلقائي للباقة الإضافية'),
+            subtitle: const Text('من رصيد حساب WE — لو الرصيد مش كفاية بيوصلك تنبيه شديد', style: TextStyle(fontSize: 12)),
+          ),
+          Row(children: [
+            Expanded(child: _field(_thr, 'اشحن عند (%)', number: true)),
+            const SizedBox(width: 10),
+            Expanded(child: _field(_warn, 'نبّهني عند (%)', number: true)),
+          ]),
+          _field(_interval, 'افحص كل (دقيقة)', number: true, hint: 'أقل حاجة 5 دقايق'),
+          const Text('الباقة الإضافية اللي تتشحن', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Text(_addonName.isEmpty ? 'لسه ما اخترتش' : _addonName, style: TextStyle(color: _addonName.isEmpty ? kStYellow : kMuted)),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: _loadingOffers ? null : _loadOffers,
+            icon: _loadingOffers
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.list_alt, size: 18),
+            label: const Text('هات الباقات الإضافية من حساب WE'),
+          ),
+          for (final o in _offers)
+            RadioListTile<String>(
+              contentPadding: EdgeInsets.zero,
+              value: '${o['instId']}',
+              groupValue: _addonInst,
+              onChanged: (v) => setState(() {
+                _addonInst = v ?? '';
+                _addonName = '${o['name']}${o['price'] != null ? ' — ${_n(o['price'])} ج.م' : ''}';
+              }),
+              title: Text('${o['name']}'),
+              subtitle: Text(o['price'] != null ? '${_n(o['price'])} ج.م' : ''),
+            ),
+          const Divider(height: 28),
+          const Text('تنبيهات تيليجرام', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          _field(_tgToken, 'توكن البوت', hint: s['has_tg_token'] == true ? 'محفوظ — سيبه فاضي عشان يفضل زي ما هو' : 'من @BotFather'),
+          _field(_tgChat, 'Chat ID', hint: 'رقمك أو رقم الجروب اللي التنبيهات تروحله'),
+          OutlinedButton.icon(onPressed: _tgTest, icon: const Icon(Icons.send, size: 18), label: const Text('ابعت رسالة تجربة')),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: _saving ? null : _save,
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+            icon: const Icon(Icons.save),
+            label: const Text('حفظ'),
+          ),
+        ]),
+      );
+}

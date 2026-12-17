@@ -12,6 +12,7 @@ import 'pages/cards_page.dart';
 import 'pages/journal_page.dart';
 import 'pages/tickets_page.dart';
 import 'pages/users_page.dart';
+import 'pages/we_page.dart';
 
 const kPrimary = Color(0xFF171B24);
 const kAccent = Color(0xFF10B981);
@@ -143,6 +144,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     const titles = ['المشتركين', 'البروفيلات', 'طلبات الشحن', 'رسائل التحويل', 'الإعدادات'];
     return Scaffold(
       appBar: AppBar(title: Text(titles[_index]), actions: [
+        IconButton(
+          tooltip: 'خطوط WE',
+          icon: const Icon(Icons.router_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WePage())),
+        ),
         IconButton(
           tooltip: 'الكروت',
           icon: const Icon(Icons.style_outlined),

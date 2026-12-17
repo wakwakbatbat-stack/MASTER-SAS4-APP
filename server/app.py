@@ -786,6 +786,16 @@ def pending_count():
             "AND created_at > ? ORDER BY id DESC", (now() - 24 * 3600,))
     out.update(suspect=len(sus), suspect_last_id=sus[0]["id"] if sus else 0,
                suspect_last=f"{sus[0]['amount'] or 0:g} {CURRENCY} — {sus[0]['sender'] or ''}" if sus else "")
+    try:   # تنبيه خطوط WE (قرب الخلوص / الرصيد مش كفاية)
+        a = _we_state().get("alert")
+        if a:
+            sent = (_we_state().get("alert_sent") or {}).get("at", 0)
+            out.update(we=1, we_sig=f"{a['level']}|{a['title']}|{sent}", we_title=a["title"], we_text=a["text"],
+                       we_level=a["level"])
+        else:
+            out.update(we=0, we_sig="")
+    except Exception as e:  # noqa
+        log.warning("we alert: %s", e)
     return out
 
 
@@ -2650,3 +2660,278 @@ def request_verdict(rid: int, body: VerdictIn):
     q("UPDATE requests SET verdict=?, verdict_at=?, note=? WHERE id=?",
       (body.verdict, now(), note if body.verdict == "suspect" else r.get("note"), rid), commit=True)
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
+
+
+# ================================================================ خطوط WE: متابعة الكمية + شحن تلقائي + تنبيهات
+# الحساب بيتقري من my.te.eg (we_client). الباسورد بيتحفظ على السيرفر بس وعمره ما بيرجع للبرنامج.
+import json as _json
+from we_client import WE, WEError
+
+WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
+           "we_interval", "tg_token", "tg_chat", "we_state")
+q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
+  commit=True)
+_we_lock = threading.Lock()
+
+
+def _we_get():
+    d = {r["key"][0:]: r["value"] for r in q("SELECT key, value FROM settings WHERE key IN (%s)" %
+                                              ",".join("?" * len(WE_KEYS)), WE_KEYS)}
+    d.setdefault("we_auto", "1")
+    d.setdefault("we_threshold", "10")
+    d.setdefault("we_warn", "20")
+    d.setdefault("we_interval", "15")
+    return d
+
+
+def _we_set(**kv):
+    for k, v in kv.items():
+        q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES(?, ?, ?)", (k, "" if v is None else str(v), now()),
+          commit=True)
+
+
+def _we_state():
+    try:
+        return _json.loads(_we_get().get("we_state") or "{}")
+    except ValueError:
+        return {}
+
+
+def _we_log(level, text):
+    q("INSERT INTO we_log(at, level, text) VALUES(?, ?, ?)", (now(), level, text), commit=True)
+    q("DELETE FROM we_log WHERE id < (SELECT MAX(id) - 500 FROM we_log)", commit=True)
+    log.info("WE [%s] %s", level, text)
+
+
+def _tg_send(text, cfg=None):
+    cfg = cfg or _we_get()
+    tok, chat = (cfg.get("tg_token") or "").strip(), (cfg.get("tg_chat") or "").strip()
+    if not tok or not chat:
+        return False, "تيليجرام مش متظبط"
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                          json={"chat_id": chat, "text": text}, timeout=15)
+        ok = r.ok and (r.json() or {}).get("ok")
+        return bool(ok), "" if ok else (r.json() or {}).get("description", f"HTTP {r.status_code}")
+    except Exception as e:  # noqa
+        return False, str(e)
+
+
+def _we_alert(level, title, text, repeat_minutes=0):
+    """تنبيه لبرنامج المدير (pending-count) + تيليجرام. critical بيتكرر كل repeat_minutes لحد ما يتحل."""
+    st = _we_state()
+    key = f"{level}|{title}"
+    last = st.get("alert_sent", {})
+    due = key != last.get("key") or (repeat_minutes and now() - int(last.get("at", 0)) >= repeat_minutes * 60)
+    st["alert"] = {"level": level, "title": title, "text": text, "since": st.get("alert", {}).get("since")
+                   if st.get("alert", {}).get("title") == title else now()}
+    if due:
+        st["alert_sent"] = {"key": key, "at": now()}
+        icon = "🚨" if level == "critical" else ("⚠️" if level == "warn" else "✅")
+        _tg_send(f"{icon} {title}\n{text}")
+        _we_log(level, f"{title} — {text}")
+    _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+
+
+def _we_clear_alert():
+    st = _we_state()
+    if st.get("alert"):
+        st.pop("alert", None)
+        st.pop("alert_sent", None)
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+
+
+def we_check(force_renew=False):
+    """قراية الكمية والرصيد، وشحن الباقة الإضافية لو الكمية وصلت للحد."""
+    cfg = _we_get()
+    if not cfg.get("we_number") or not cfg.get("we_password"):
+        return {"ok": False, "error": "رقم الخط أو الباسورد مش متسجلين"}
+    with _we_lock:
+        st = _we_state()
+        try:
+            we = WE(cfg["we_number"], cfg["we_password"])
+            body = we.login()
+            qt = we.quota()
+            bal = we.balance()
+        except WEError as e:
+            st.update(last_error=str(e), checked_at=now())
+            _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+            _we_log("error", f"فشل القراية: {e}")
+            return {"ok": False, "error": str(e)}
+        sub = body.get("subscriber") or {}
+        st.update(checked_at=now(), last_error="", balance=bal, quota=qt,
+                  customer=(body.get("customer") or {}).get("custName"),
+                  plan=sub.get("primaryOfferingEnName") or sub.get("primaryOfferingName"))
+        pct = qt.get("percent")
+        thr = float(cfg.get("we_threshold") or 10)
+        warn = float(cfg.get("we_warn") or 20)
+        result = {"ok": True, "percent": pct, "balance": bal}
+
+        low = pct is not None and pct <= thr
+        # مرة واحدة لكل نزول تحت الحد: بعد الشحن ما نشحنش تاني إلا لما النسبة تطلع فوق الحد بـ 5% وترجع تنزل
+        if pct is not None and pct > thr + 5:
+            st.pop("renewed_at", None)
+        want = force_renew or (low and cfg.get("we_auto") == "1" and not st.get("renewed_at"))
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+
+        if want:
+            inst = cfg.get("we_addon_inst")
+            if not inst:
+                _we_alert("critical", "مفيش باقة إضافية مختارة للشحن",
+                          f"الكمية {pct}% — اختار الباقة الإضافية من صفحة خطوط WE في برنامج المدير", 30)
+                return result
+            price = None
+            try:
+                price = next((o["price"] for o in we.offerings() if o["instId"] == inst), None)
+            except WEError:
+                pass
+            if price and bal < price:
+                _we_alert("critical", "رصيد حساب WE مش كفاية للشحن",
+                          f"الخط {cfg['we_number']}: الكمية {pct}% والرصيد {bal:g} ج.م، والباقة "
+                          f"«{cfg.get('we_addon_name') or ''}» بـ {price:g} ج.م.\n"
+                          "اشحن رصيد الحساب بالفيزا من موقع أو برنامج WE — البرنامج هيكمّل الشحن لوحده بعدها.", 10)
+                result.update(renewed=False, insufficient=True)
+                return result
+            try:
+                r = we.renew(inst)
+            except WEError as e:
+                r = {"ok": False, "error": str(e)}
+            st = _we_state()
+            if r.get("ok"):
+                st["renewed_at"] = now()
+                _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+                _we_clear_alert()
+                _we_alert("info", "اتشحنت باقة WE الإضافية ✓",
+                          f"الخط {cfg['we_number']}: «{r.get('name')}»" + (f" بـ {r['price']:g} ج.م" if r.get("price") else "")
+                          + f" — الكمية كانت {pct}%")
+                _we_clear_alert()
+                result.update(renewed=True)
+            elif r.get("insufficient"):
+                _we_alert("critical", "رصيد حساب WE مش كفاية للشحن",
+                          f"الخط {cfg['we_number']}: الكمية {pct}% — WE رفض الشحن لأن الرصيد ({bal:g} ج.م) مش كفاية.\n"
+                          "اشحن رصيد الحساب بالفيزا من موقع أو برنامج WE — البرنامج هيكمّل الشحن لوحده بعدها.", 10)
+                result.update(renewed=False, insufficient=True)
+            else:
+                _we_alert("critical", "فشل شحن باقة WE", f"الخط {cfg['we_number']}: {r.get('error')}", 30)
+                result.update(renewed=False, error=r.get("error"))
+            return result
+
+        if low:
+            if cfg.get("we_auto") != "1":
+                _we_alert("critical", "باقة WE قربت تخلص", f"الخط {cfg['we_number']}: فاضل {pct}% "
+                          f"({qt['remaining_gb']:g} من {qt['total_gb']:g} جيجا) — الشحن التلقائي مقفول", 30)
+        elif pct is not None and pct <= warn:
+            _we_alert("warn", "باقة WE قربت تخلص",
+                      f"الخط {cfg['we_number']}: فاضل {pct}% ({qt['remaining_gb']:g} من {qt['total_gb']:g} جيجا)")
+        else:
+            _we_clear_alert()
+        return result
+
+
+def _we_loop():
+    time.sleep(60)
+    while True:
+        cfg = _we_get()
+        try:
+            if cfg.get("we_number") and cfg.get("we_password"):
+                we_check()
+        except Exception as e:  # noqa
+            log.warning("we loop: %s", e)
+        try:
+            mins = max(5, int(cfg.get("we_interval") or 15))
+        except ValueError:
+            mins = 15
+        time.sleep(mins * 60)
+
+
+threading.Thread(target=_we_loop, daemon=True, name="we-lines").start()
+
+
+@app.get("/api/manager/we", dependencies=[Depends(manager_auth)])
+def we_status():
+    cfg = _we_get()
+    st = _we_state()
+    return {
+        "settings": {"number": cfg.get("we_number", ""), "has_password": bool(cfg.get("we_password")),
+                     "auto": cfg.get("we_auto") == "1", "threshold": float(cfg.get("we_threshold") or 10),
+                     "warn": float(cfg.get("we_warn") or 20), "addon_inst": cfg.get("we_addon_inst", ""),
+                     "addon_name": cfg.get("we_addon_name", ""), "interval": int(cfg.get("we_interval") or 15),
+                     "tg_chat": cfg.get("tg_chat", ""), "has_tg_token": bool(cfg.get("tg_token"))},
+        "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
+                                         "renewed_at", "alert")},
+        "log": [dict(r) for r in q("SELECT at, level, text FROM we_log ORDER BY id DESC LIMIT 40")],
+    }
+
+
+class WESettingsIn(BaseModel):
+    number: Optional[str] = None
+    password: Optional[str] = None     # فاضي = سيب القديم
+    auto: Optional[bool] = None
+    threshold: Optional[float] = None
+    warn: Optional[float] = None
+    addon_inst: Optional[str] = None
+    addon_name: Optional[str] = None
+    interval: Optional[int] = None
+    tg_token: Optional[str] = None     # فاضي = سيب القديم
+    tg_chat: Optional[str] = None
+
+
+@app.put("/api/manager/we/settings", dependencies=[Depends(manager_auth)])
+def we_settings(body: WESettingsIn):
+    kv = {}
+    if body.number is not None:
+        kv["we_number"] = body.number.strip()
+    if body.password:
+        kv["we_password"] = body.password
+    if body.auto is not None:
+        kv["we_auto"] = "1" if body.auto else "0"
+    if body.threshold is not None:
+        if not 1 <= body.threshold <= 90:
+            raise HTTPException(400, "حد الشحن لازم يكون من 1% لـ 90%")
+        kv["we_threshold"] = f"{body.threshold:g}"
+    if body.warn is not None:
+        kv["we_warn"] = f"{body.warn:g}"
+    if body.addon_inst is not None:
+        kv["we_addon_inst"] = body.addon_inst
+    if body.addon_name is not None:
+        kv["we_addon_name"] = body.addon_name
+    if body.interval is not None:
+        kv["we_interval"] = str(max(5, min(int(body.interval), 240)))
+    if body.tg_token:
+        kv["tg_token"] = body.tg_token.strip()
+    if body.tg_chat is not None:
+        kv["tg_chat"] = body.tg_chat.strip()
+    _we_set(**kv)
+    return we_status()
+
+
+@app.post("/api/manager/we/check", dependencies=[Depends(manager_auth)])
+def we_check_now():
+    return {"result": we_check(), **we_status()}
+
+
+@app.post("/api/manager/we/renew", dependencies=[Depends(manager_auth)])
+def we_renew_now():
+    return {"result": we_check(force_renew=True), **we_status()}
+
+
+@app.get("/api/manager/we/offerings", dependencies=[Depends(manager_auth)])
+def we_offerings():
+    cfg = _we_get()
+    if not cfg.get("we_number") or not cfg.get("we_password"):
+        raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
+    try:
+        we = WE(cfg["we_number"], cfg["we_password"])
+        we.login()
+        offs = we.offerings()
+    except WEError as e:
+        raise HTTPException(502, str(e))
+    return {"data": [{k: v for k, v in o.items() if k != "_raw"} for o in offs]}
+
+
+@app.post("/api/manager/we/telegram-test", dependencies=[Depends(manager_auth)])
+def we_tg_test():
+    ok, err = _tg_send("✅ تجربة تنبيهات خطوط WE من سيرفر Master")
+    if not ok:
+        raise HTTPException(400, f"ما وصلتش: {err}")
+    return {"ok": True}
