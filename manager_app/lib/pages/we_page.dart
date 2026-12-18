@@ -413,11 +413,22 @@ class _WePageState extends State<WePage> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Text('جيجا متبقية (كل الباقات) من ${_gb(q['total_gb'])}${pct == null ? '' : ' — ${pct.toStringAsFixed(0)}%'}',
-                      style: TextStyle(color: kMuted)),
+                  child: Text('جيجا متبقية للتحميل\n(كل الباقات اللي لسه فيها رصيد)', style: TextStyle(color: kMuted)),
                 ),
               ),
             ]),
+            Builder(builder: (_) {
+              final bl = ((q['buckets'] as List?) ?? const []).whereType<Map>().toList();
+              final active = bl.where((b) => (num.tryParse('${b['remaining_gb']}') ?? 0) > 0).length;
+              return Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 4),
+                child: Text(
+                  'إجمالي الباقات المضافة للحساب (الأساسية + الإضافية): ${_gb(q['total_gb'])} جيجا'
+                  '\n${bl.length} باقة — منهم $active لسه فيها رصيد${pct == null ? '' : ' • المتبقي ${pct.toStringAsFixed(0)}%'}',
+                  style: TextStyle(color: kMuted, fontSize: 12),
+                ),
+              );
+            }),
             const SizedBox(height: 6),
             ClipRRect(
               borderRadius: BorderRadius.circular(6),

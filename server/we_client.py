@@ -305,6 +305,7 @@ class WE:
             title = b.get("freeUnitTypeName") or b.get("offeringName") or b.get("offerName") or b.get("originType") or ""
             buckets.append({"title": str(title), "remaining_gb": round(rem * k, 2), "total_gb": round(tot * k, 2),
                             "expire": b.get("expireTime")})
+        buckets.sort(key=lambda x: (-x["remaining_gb"], str(x.get("expire") or "")))
         rem = sum(x["remaining_gb"] for x in buckets)
         tot = sum(x["total_gb"] for x in buckets)
         return {"remaining_gb": round(rem, 2), "total_gb": round(tot, 2),
@@ -325,8 +326,8 @@ def _collect(obj, out, seen):
         title = str(obj.get("freeUnitTypeName") or obj.get("originType") or obj.get("offerName") or "").lower()
         if any(w in title for w in ("edu", "gov", "education")):
             return
-        key = (obj.get("total") or obj.get("initialAmount"), obj.get("measureUnit"), obj.get("expireTime"),
-               obj.get("offeringInstId"))
+        # نفس الباقة بس لو كل بياناتها متطابقة — باقات إضافية كتير ممكن يبقى ليها نفس الحجم وتاريخ الانتهاء
+        key = tuple(sorted((k, str(v)) for k, v in obj.items() if not isinstance(v, (dict, list))))
         if key not in seen:
             seen.add(key)
             out.append(obj)
