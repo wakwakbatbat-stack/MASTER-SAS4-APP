@@ -801,6 +801,10 @@ def pending_count():
                 out.update(we=0, we_sig="")
     except Exception as e:  # noqa
         log.warning("we alert: %s", e)
+    try:   # تنبيه إشارة أجهزة Ubiquiti
+        out.update(_sig_pending())
+    except Exception as e:  # noqa
+        log.warning("signal alert: %s", e)
     return out
 
 
@@ -3523,3 +3527,471 @@ def bk_delete(name: str):
         os.remove(path)
     return _bk_view()
 
+
+# ================================================================ مراقبة إشارة أجهزة Ubiquiti (وصلات PtP)
+# السيرفر بيدخل على جهاز واحد من كل وصلة (الأفضل الـ Station) ويسحب status.cgi كل دقيقة:
+# بيانات الجهاز + الطرف التاني (remote) في رد واحد. التنبيه على تيليجرام (نفس إعدادات WE) + برنامج المدير.
+# قسمين: إرسال (AP) واستقبال (Station) — النوع من wireless.mode أو يحدده المدير بإيده.
+# سرعة كارت الشبكة: بتظهر دايمًا، والتنبيه بس لو المدير حدد السرعة المفروضة للجهاز (lan_expect).
+# أرقام الأجهزة (IP/يوزر/باسورد) بتتخزن هنا بس ومابترجعش للتطبيق أبدًا.
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+import ubnt_client as _ub  # noqa: E402
+
+q("""CREATE TABLE IF NOT EXISTS sig_devices(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, host TEXT UNIQUE NOT NULL,
+  username TEXT NOT NULL, password TEXT NOT NULL, enabled INTEGER DEFAULT 1, created_at INTEGER,
+  level TEXT DEFAULT 'unknown', pend_level TEXT, pend_n INTEGER DEFAULT 0, fails INTEGER DEFAULT 0,
+  checked_at INTEGER, ok_at INTEGER, error TEXT, last_json TEXT, reasons TEXT, alert_at INTEGER DEFAULT 0)""",
+  commit=True)
+q("""CREATE TABLE IF NOT EXISTS sig_history(
+  device_id INTEGER NOT NULL, at INTEGER NOT NULL, signal REAL, rsignal REAL, snr REAL, rsnr REAL,
+  dl_score REAL, ul_score REAL, dl_mbps REAL, ul_mbps REAL)""", commit=True)
+q("CREATE INDEX IF NOT EXISTS sig_history_dev_at ON sig_history(device_id, at)", commit=True)
+for _col in ("role TEXT", "lan_expect INTEGER DEFAULT 0"):     # أعمدة جديدة (لو الجدول اتعمل قبل كده من غيرها)
+    try:
+        q("ALTER TABLE sig_devices ADD COLUMN " + _col, commit=True)
+    except Exception:  # noqa — العمود موجود
+        pass
+
+SIG_MAX_DEVICES = 40
+SIG_REPEAT_MIN = 180          # لو لسه وحشة: تذكير كل 3 ساعات
+SIG_CONFIRM_POLLS = 2         # القراءة الجديدة لازم تتكرر مرتين ورا بعض قبل ما الحالة تتغيّر (يمنع الرجّة)
+_SIG_DEFAULTS = {"sig_interval": "60", "sig_limit_dbm": "-65", "sig_limit_score": "50", "sig_limit_snr": "25",
+                 "sig_offline_after": "3", "sig_alerts": "1", "sig_keep_days": "7"}
+_sig_clients = {}
+_sig_clients_lock = threading.Lock()
+_sig_busy = {}                # قفل لكل جهاز: فحصين لنفس الجهاز مايشتغلوش مع بعض
+_sig_busy_lock = threading.Lock()
+SIG_LAN_SPEEDS = (0, 10, 100, 1000)   # 0 = من غير تنبيه
+
+
+def _sig_dev_lock(did):
+    with _sig_busy_lock:
+        lk = _sig_busy.get(did)
+        if lk is None:
+            lk = _sig_busy[did] = threading.Lock()
+        return lk
+
+
+def _sig_log_raw():
+    r = q("SELECT value FROM settings WHERE key='sig_log'", one=True)
+    return (r["value"] if r else "") or "[]"
+
+
+def _sig_log(level, text):
+    """سجل الإشارة لوحده (آخر 100) — منفصل عن سجل WE."""
+    try:
+        lg = _json.loads(_sig_log_raw())
+    except ValueError:
+        lg = []
+    lg.insert(0, {"at": now(), "level": level, "text": text})
+    _we_set(sig_log=_json.dumps(lg[:100], ensure_ascii=False))
+
+
+def _sig_cfg():
+    d = dict(_SIG_DEFAULTS)
+    keys = tuple(_SIG_DEFAULTS)
+    for r in q("SELECT key, value FROM settings WHERE key IN (%s)" % ",".join("?" * len(keys)), keys):
+        if r["value"] not in (None, ""):
+            d[r["key"]] = r["value"]
+    return d
+
+
+def _sig_limits(cfg):
+    return {"signal": float(cfg["sig_limit_dbm"]), "score": float(cfg["sig_limit_score"]),
+            "snr": float(cfg["sig_limit_snr"])}
+
+
+def _sig_client(d):
+    key = (d["host"], d["username"], d["password"])
+    with _sig_clients_lock:
+        c = _sig_clients.get(d["id"])
+        if not c or c[0] != key:
+            c = (key, _ub.Ubnt(d["host"], d["username"], d["password"]))
+            _sig_clients[d["id"]] = c
+        return c[1]
+
+
+def _sig_label(d):
+    return "%s (%s)" % (d["name"] or d["host"], d["host"])
+
+
+def _sig_line(sm):
+    if not sm:
+        return ""
+    lo, re_, lk = sm["local"], sm.get("remote") or {}, sm["link"]
+
+    def v(x, u=""):
+        return "—" if x is None else ("%g%s" % (x, u))
+    return ("إشارة %s / %s — SNR %s / %s — جودة %s↓ %s↑" %
+            (v(lo["signal"], " dBm"), v(re_.get("signal"), " dBm"), v(lo["snr"]), v(re_.get("snr")),
+             v(lk["dl_score"]), v(lk["ul_score"])))
+
+
+def _sig_notify(d, old, new, reasons, sm, err, cfg, repeat=False):
+    if cfg.get("sig_alerts") != "1":
+        return False
+    lab = _sig_label(d)
+    if new == "ok":
+        if old not in ("warn", "crit", "offline"):
+            return False
+        title, text = "✅ %s رجعت طبيعية" % lab, _sig_line(sm)
+    elif new == "offline":
+        title = "📡 %s مابيردش" % lab
+        text = "فشل %s فحوصات ورا بعض. %s" % (d.get("fails") or cfg["sig_offline_after"], err or "")
+    else:
+        icon = "🚨" if new == "crit" else "⚠️"
+        title = "%s%s جودة وصلة %s" % ("(تذكير) " if repeat else "", icon, lab)
+        text = "\n".join(["- " + r for r in reasons] + [_sig_line(sm)])
+    msg = "%s\n%s" % (title, text)
+    try:
+        _tg_send(msg)
+    except Exception as e:  # noqa
+        log.warning("signal telegram: %s", e)
+    _sig_log("critical" if new in ("crit", "offline") else ("warn" if new == "warn" else "info"), title)
+    return True
+
+
+def _sig_apply(d, sm, err, cfg):
+    t = now()
+    cur = d["level"] or "unknown"
+    new, reasons, fails, pend_level, pend_n = cur, [], d["fails"] or 0, d["pend_level"], d["pend_n"] or 0
+    if sm:
+        raw, reasons = _ub.evaluate(sm, _sig_limits(cfg), d.get("lan_expect") or None)
+        fails = 0
+        if cur in ("unknown", "offline"):
+            new, pend_level, pend_n = raw, None, 0
+        elif raw == cur:
+            pend_level, pend_n = None, 0
+        else:
+            pend_n = pend_n + 1 if pend_level == raw else 1
+            pend_level = raw
+            if pend_n >= SIG_CONFIRM_POLLS:
+                new, pend_level, pend_n = raw, None, 0
+        q("INSERT INTO sig_history(device_id, at, signal, rsignal, snr, rsnr, dl_score, ul_score, dl_mbps, ul_mbps) "
+          "VALUES(?,?,?,?,?,?,?,?,?,?)",
+          (d["id"], t, sm["local"]["signal"], (sm.get("remote") or {}).get("signal"), sm["local"]["snr"],
+           (sm.get("remote") or {}).get("snr"), sm["link"]["dl_score"], sm["link"]["ul_score"],
+           sm["link"]["dl_mbps"], sm["link"]["ul_mbps"]), commit=True)
+    else:
+        fails += 1
+        if fails >= int(cfg["sig_offline_after"]):
+            new = "offline"
+    alert_at = d["alert_at"] or 0
+    d2 = dict(d, fails=fails)
+    if new != cur:
+        if _sig_notify(d2, cur, new, reasons, sm, err, cfg):
+            alert_at = t
+        elif new in ("warn", "crit", "offline"):
+            alert_at = t
+    elif new in ("warn", "crit", "offline") and t - alert_at >= SIG_REPEAT_MIN * 60:
+        if _sig_notify(d2, cur, new, reasons or _sig_json(d.get("reasons"), []), sm or _sig_json(d.get("last_json"), None),
+                       err or d.get("error"), cfg, repeat=True):
+            alert_at = t
+    q("UPDATE sig_devices SET level=?, pend_level=?, pend_n=?, fails=?, checked_at=?, alert_at=?, error=?"
+      + (", ok_at=?, last_json=?, reasons=?" if sm else "") + " WHERE id=?",
+      (new, pend_level, pend_n, fails, t, alert_at, None if sm else err)
+      + ((t, _json.dumps(sm, ensure_ascii=False), _json.dumps(reasons, ensure_ascii=False)) if sm else ())
+      + (d["id"],), commit=True)
+
+
+def _sig_json(s, default):
+    try:
+        return _json.loads(s) if s else default
+    except ValueError:
+        return default
+
+
+def _sig_poll(d, cfg=None, fresh=False):
+    lk = _sig_dev_lock(d["id"])
+    if not lk.acquire(timeout=30 if fresh else 0):
+        return            # فيه فحص شغال لنفس الجهاز
+    try:
+        d = q("SELECT * FROM sig_devices WHERE id=?", (d["id"],), one=True) or d   # أحدث حالة بعد القفل
+        _sig_poll_locked(d, cfg, fresh)
+    finally:
+        lk.release()
+
+
+def _sig_poll_locked(d, cfg=None, fresh=False):
+    cfg = cfg or _sig_cfg()
+    sm = err = None
+    try:
+        cl = _ub.Ubnt(d["host"], d["username"], d["password"]) if fresh else _sig_client(d)
+        sm = _ub.summarize(cl.status())
+    except _ub.UbntError as e:
+        err = str(e)
+    except Exception as e:  # noqa
+        log.warning("signal poll %s: %s", d.get("host"), e.__class__.__name__)
+        err = "خطأ غير متوقع"
+    _sig_apply(d, sm, err, cfg)
+
+
+def _sig_safe(d, cfg):
+    try:
+        _sig_poll(d, cfg)
+    except Exception as e:  # noqa
+        log.warning("signal device %s: %s", d.get("host"), e)
+
+
+def _sig_loop():
+    time.sleep(45)
+    last_purge = 0
+    while True:
+        started = time.time()
+        cfg = _sig_cfg()
+        try:
+            devs = q("SELECT * FROM sig_devices WHERE enabled=1")
+            if devs:
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    list(ex.map(lambda x: _sig_safe(x, cfg), devs))
+            if now() - last_purge > 3600:
+                last_purge = now()
+                days = max(1, min(int(float(cfg["sig_keep_days"])), 60))
+                q("DELETE FROM sig_history WHERE at < ?", (now() - days * 86400,), commit=True)
+        except Exception as e:  # noqa
+            log.warning("signal loop: %s", e)
+        try:
+            interval = max(30, min(int(float(cfg["sig_interval"])), 600))
+        except ValueError:
+            interval = 60
+        time.sleep(max(5, interval - (time.time() - started)))
+
+
+threading.Thread(target=_sig_loop, daemon=True, name="signal").start()
+
+
+def _sig_view(r):
+    sm = _sig_json(r.get("last_json"), None)
+    return {"id": r["id"], "name": r["name"], "host": r["host"], "username": r["username"],
+            "has_password": bool(r["password"]), "enabled": bool(r["enabled"]),
+            "level": r["level"] or "unknown", "reasons": _sig_json(r.get("reasons"), []),
+            "checked_at": r["checked_at"], "ok_at": r["ok_at"], "error": r["error"], "fails": r["fails"] or 0,
+            "role_set": r.get("role") or "", "role": r.get("role") or (sm or {}).get("role") or "sta",
+            "lan_expect": r.get("lan_expect") or 0, "data": sm}
+
+
+def _sig_settings_view(cfg):
+    return {"interval": int(float(cfg["sig_interval"])), "limit_dbm": float(cfg["sig_limit_dbm"]),
+            "limit_score": float(cfg["sig_limit_score"]), "limit_snr": float(cfg["sig_limit_snr"]),
+            "offline_after": int(float(cfg["sig_offline_after"])), "alerts": cfg["sig_alerts"] == "1",
+            "keep_days": int(float(cfg["sig_keep_days"]))}
+
+
+@app.get("/api/manager/signal", dependencies=[Depends(manager_auth)])
+def sig_status():
+    rows = q("SELECT * FROM sig_devices ORDER BY name COLLATE NOCASE, id")
+    devs = [_sig_view(r) for r in rows]
+    counts = {"ok": 0, "warn": 0, "crit": 0, "offline": 0, "unknown": 0}
+    for d in devs:
+        if d["enabled"]:
+            counts[d["level"] if d["level"] in counts else "unknown"] += 1
+    try:
+        lg = _json.loads(_sig_log_raw())[:30]
+    except ValueError:
+        lg = []
+    return {"devices": devs, "counts": counts, "settings": _sig_settings_view(_sig_cfg()), "server_time": now(),
+            "log": lg}
+
+
+class SigDeviceIn(BaseModel):
+    name: Optional[str] = None
+    host: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None      # فاضي = سيب القديم
+    enabled: Optional[bool] = None
+    role: Optional[str] = None          # "" = تلقائي، ap = إرسال، sta = استقبال
+    lan_expect: Optional[int] = None    # 0 = من غير تنبيه، 10 / 100 / 1000
+
+
+def _sig_check_extra(body):
+    if body.role is not None and body.role not in ("", "ap", "sta"):
+        raise HTTPException(400, "نوع الجهاز غير صحيح")
+    if body.lan_expect is not None and body.lan_expect not in SIG_LAN_SPEEDS:
+        raise HTTPException(400, "سرعة الكارت لازم تكون 10 أو 100 أو 1000 أو من غير تنبيه")
+
+
+def _sig_clean_host(h):
+    h = (h or "").strip()
+    if not _ub.valid_host(h):
+        raise HTTPException(400, "عنوان الجهاز غير صحيح (IP أو اسم بس، من غير http://)")
+    return h
+
+
+def _sig_get(did):
+    r = q("SELECT * FROM sig_devices WHERE id=?", (did,), one=True)
+    if not r:
+        raise HTTPException(404, "الجهاز مش موجود")
+    return r
+
+
+def _sig_kick(did):
+    def run():
+        r = q("SELECT * FROM sig_devices WHERE id=? AND enabled=1", (did,), one=True)
+        if r:
+            _sig_safe(r, _sig_cfg())
+    threading.Thread(target=run, daemon=True).start()
+
+
+@app.post("/api/manager/signal/devices", dependencies=[Depends(manager_auth)])
+def sig_add(body: SigDeviceIn):
+    host = _sig_clean_host(body.host)
+    user, pw = (body.username or "").strip(), body.password or ""
+    if not user or not pw:
+        raise HTTPException(400, "اليوزر والباسورد مطلوبين")
+    _sig_check_extra(body)
+    if q("SELECT COUNT(*) AS n FROM sig_devices", one=True)["n"] >= SIG_MAX_DEVICES:
+        raise HTTPException(400, "وصلت للحد الأقصى للأجهزة")
+    if q("SELECT 1 FROM sig_devices WHERE host=?", (host,), one=True):
+        raise HTTPException(409, "الجهاز ده مضاف قبل كده")
+    did = q("INSERT INTO sig_devices(name, host, username, password, enabled, created_at, role, lan_expect) "
+            "VALUES(?,?,?,?,1,?,?,?)",
+            ((body.name or "").strip() or host, host, user, pw, now(), body.role or None, body.lan_expect or 0),
+            commit=True)
+    _sig_kick(did)
+    return sig_status()
+
+
+@app.put("/api/manager/signal/devices/{did}", dependencies=[Depends(manager_auth)])
+def sig_edit(did: int, body: SigDeviceIn):
+    r = _sig_get(did)
+    _sig_check_extra(body)
+    kv, reset = {}, False
+    if body.role is not None:
+        kv["role"] = body.role or None
+    if body.lan_expect is not None:
+        kv["lan_expect"] = body.lan_expect
+    if body.name is not None:
+        kv["name"] = body.name.strip() or r["host"]
+    if body.host is not None and body.host.strip() != r["host"]:
+        host = _sig_clean_host(body.host)
+        if q("SELECT 1 FROM sig_devices WHERE host=? AND id<>?", (host, did), one=True):
+            raise HTTPException(409, "الجهاز ده مضاف قبل كده")
+        kv["host"], reset = host, True
+    if body.username is not None and body.username.strip() and body.username.strip() != r["username"]:
+        kv["username"], reset = body.username.strip(), True
+    if body.password:
+        kv["password"], reset = body.password, True
+    if body.enabled is not None:
+        kv["enabled"] = 1 if body.enabled else 0
+    if reset:
+        kv.update(level="unknown", pend_level=None, pend_n=0, fails=0, error=None)
+        with _sig_clients_lock:
+            _sig_clients.pop(did, None)
+    if kv:
+        q("UPDATE sig_devices SET %s WHERE id=?" % ", ".join("%s=?" % k for k in kv), tuple(kv.values()) + (did,),
+          commit=True)
+        _sig_kick(did)
+    return sig_status()
+
+
+@app.delete("/api/manager/signal/devices/{did}", dependencies=[Depends(manager_auth)])
+def sig_delete(did: int):
+    _sig_get(did)
+    q("DELETE FROM sig_devices WHERE id=?", (did,), commit=True)
+    q("DELETE FROM sig_history WHERE device_id=?", (did,), commit=True)
+    with _sig_clients_lock:
+        _sig_clients.pop(did, None)
+    return sig_status()
+
+
+class SigTestIn(BaseModel):
+    id: Optional[int] = None            # لو موجود والباسورد فاضي بيستخدم المحفوظ
+    host: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+
+
+@app.post("/api/manager/signal/devices/test", dependencies=[Depends(manager_auth)])
+def sig_test(body: SigTestIn):
+    host, user, pw = (body.host or "").strip(), (body.username or "").strip(), body.password or ""
+    if body.id:
+        r = _sig_get(body.id)
+        # الباسورد المحفوظ بيتبعت بس لنفس عنوان الجهاز المحفوظ — لو العنوان اتغيّر لازم تكتب الباسورد
+        if not pw and host and host != r["host"]:
+            raise HTTPException(400, "غيّرت عنوان الجهاز: اكتب الباسورد تاني للتجربة")
+        host, user, pw = host or r["host"], user or r["username"], pw or r["password"]
+    host = _sig_clean_host(host)
+    if not user or not pw:
+        raise HTTPException(400, "اليوزر والباسورد مطلوبين")
+    try:
+        sm = _ub.summarize(_ub.Ubnt(host, user, pw).status())
+    except _ub.UbntError as e:
+        return {"ok": False, "error": str(e)}
+    level, reasons = _ub.evaluate(sm, _sig_limits(_sig_cfg()))
+    return {"ok": True, "summary": sm, "level": level, "reasons": reasons}
+
+
+@app.post("/api/manager/signal/devices/{did}/check", dependencies=[Depends(manager_auth)])
+def sig_check(did: int):
+    r = _sig_get(did)
+    _sig_poll(r, fresh=True)
+    return _sig_view(_sig_get(did))
+
+
+@app.get("/api/manager/signal/devices/{did}/history", dependencies=[Depends(manager_auth)])
+def sig_history(did: int, hours: int = 24):
+    _sig_get(did)
+    hours = max(1, min(hours, 24 * 7))
+    rows = q("SELECT at, signal, rsignal, snr, rsnr, dl_score, ul_score, dl_mbps, ul_mbps FROM sig_history "
+             "WHERE device_id=? AND at>=? ORDER BY at", (did, now() - hours * 3600))
+    step = max(1, -(-len(rows) // 300))     # أقصى 300 نقطة للرسم
+    return {"hours": hours, "points": rows[::step]}
+
+
+class SigSettingsIn(BaseModel):
+    interval: Optional[int] = None
+    limit_dbm: Optional[float] = None
+    limit_score: Optional[float] = None
+    limit_snr: Optional[float] = None
+    offline_after: Optional[int] = None
+    alerts: Optional[bool] = None
+    keep_days: Optional[int] = None
+
+
+@app.put("/api/manager/signal/settings", dependencies=[Depends(manager_auth)])
+def sig_settings(body: SigSettingsIn):
+    kv = {}
+    if body.interval is not None:
+        kv["sig_interval"] = str(max(30, min(body.interval, 600)))
+    if body.limit_dbm is not None:
+        if not -95 <= body.limit_dbm <= -30:
+            raise HTTPException(400, "حد الإشارة لازم يكون بين -95 و -30 dBm")
+        kv["sig_limit_dbm"] = "%g" % body.limit_dbm
+    if body.limit_score is not None:
+        if not 5 <= body.limit_score <= 95:
+            raise HTTPException(400, "حد جودة الوصلة لازم يكون بين 5 و 95")
+        kv["sig_limit_score"] = "%g" % body.limit_score
+    if body.limit_snr is not None:
+        if not 5 <= body.limit_snr <= 45:
+            raise HTTPException(400, "حد SNR لازم يكون بين 5 و 45")
+        kv["sig_limit_snr"] = "%g" % body.limit_snr
+    if body.offline_after is not None:
+        kv["sig_offline_after"] = str(max(1, min(body.offline_after, 10)))
+    if body.alerts is not None:
+        kv["sig_alerts"] = "1" if body.alerts else "0"
+    if body.keep_days is not None:
+        kv["sig_keep_days"] = str(max(1, min(body.keep_days, 60)))
+    if kv:
+        _we_set(**kv)
+    return sig_status()
+
+
+def _sig_pending():
+    """تنبيه الإشارة لبرنامج المدير (pending-count): الأجهزة اللي حالتها وحشة دلوقتي."""
+    rows = q("SELECT id, name, host, level, alert_at, reasons, error FROM sig_devices "
+             "WHERE enabled=1 AND level IN ('warn','crit','offline') ORDER BY id")
+    if not rows or _sig_cfg().get("sig_alerts") != "1":
+        return {"sig": 0, "sig_sig": ""}
+    names = {"warn": "ضعيفة", "crit": "وحشة جدًا", "offline": "مابيردش"}
+    lines = []
+    for r in rows[:6]:
+        why = _sig_json(r["reasons"], [])
+        lines.append("%s: %s%s" % (r["name"] or r["host"], names.get(r["level"], r["level"]),
+                                   (" — " + why[0]) if why and r["level"] != "offline" else ""))
+    if len(rows) > 6:
+        lines.append("+ %d جهاز تاني" % (len(rows) - 6))
+    crit = any(r["level"] in ("crit", "offline") for r in rows)
+    sig = ";".join("%s:%s:%s" % (r["id"], r["level"], r["alert_at"] or 0) for r in rows)
+    return {"sig": len(rows), "sig_sig": sig, "sig_level": "critical" if crit else "warn",
+            "sig_title": "تنبيه إشارة الوصلات (%d)" % len(rows), "sig_text": "\n".join(lines)}

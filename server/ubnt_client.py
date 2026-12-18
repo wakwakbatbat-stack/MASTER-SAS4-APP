@@ -1,0 +1,259 @@
+# -*- coding: utf-8 -*-
+"""عميل أجهزة Ubiquiti airMAX AC (AirOS 8.x) — LiteBeam 5AC Gen2 / NanoStation Loco5AC.
+
+الطريقة اللي اتجربت على الأجهزة الحقيقية (AirOS v8.7.25):
+  1) POST https://<ip>/api/auth   جسم JSON {"username":..., "password":...}  → كوكيز جلسة
+  2) GET  https://<ip>/status.cgi → JSON فيه كل حاجة (login.cgi و sta.cgi مش شغالين على الإصدار ده)
+
+الحقول اللي بنقراها (كلها اتشافت في رد حقيقي):
+  host.hostname / devmodel / fwversion / uptime / cpuload
+  wireless.mode / frequency / chanbw / noisef / throughput.{tx,rx}
+  wireless.sta[0].{signal, noisefloor, dl_linkscore, ul_linkscore, dl_capacity, ul_capacity,
+                   dl_capacity_expect, ul_capacity_expect, lastip}
+  wireless.sta[0].remote.{hostname, platform, signal, noisefloor, cpuload, uptime, mode, ipaddr[]}
+
+ملاحظات:
+  * وحدة السعة (capacity) والـ throughput مفترضة kbps (692000 ≈ 692 ميجا) — قارنها بصفحة الجهاز.
+  * على الـ Station: sta[0] هو الـ AP (والإشارة هي اللي الـ Station بيستقبلها)، و remote هو الـ AP نفسه.
+    على الـ AP (ap-ptp) المفروض sta[0] يكون الـ Station بنفس الحقول — ده لسه ماتجربش على جهاز AP.
+  * مفيش أي حاجة بتتحدد من تخمين: لو حقل ناقص بيرجع None وماعندناش افتراض.
+"""
+import re
+
+import requests
+
+try:  # تحذير شهادة الجهاز الذاتية (self-signed) مش مفيد
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+except Exception:  # noqa
+    pass
+
+
+class UbntError(Exception):
+    pass
+
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,253})?(:\d{1,5})?$")
+
+
+def valid_host(h):
+    return bool(h) and bool(_HOST_RE.match(h)) and "/" not in h
+
+
+class Ubnt:
+    def __init__(self, host, username, password, timeout=12, scheme="https"):
+        if not valid_host(host):
+            raise UbntError("عنوان الجهاز غير صحيح")
+        self.host, self.username, self.password = host, username, password
+        self.timeout, self.scheme = timeout, scheme
+        self.s = requests.Session()
+        self.s.verify = False
+        self.logged_in = False
+
+    def _url(self, path):
+        return "%s://%s%s" % (self.scheme, self.host, path)
+
+    def login(self):
+        self.s.cookies.clear()
+        try:
+            r = self.s.post(self._url("/api/auth"), json={"username": self.username, "password": self.password},
+                            timeout=self.timeout, allow_redirects=False)
+        except requests.exceptions.Timeout:
+            raise UbntError("الجهاز مابيردش (انتهت المهلة)")
+        except requests.exceptions.ConnectionError:
+            raise UbntError("مفيش اتصال بالجهاز")
+        except requests.exceptions.RequestException as e:
+            raise UbntError("خطأ اتصال: %s" % e.__class__.__name__)
+        if r.status_code != 200 or not self.s.cookies:
+            raise UbntError("الجهاز رفض الدخول (HTTP %s) — راجع اليوزر والباسورد" % r.status_code)
+        self.logged_in = True
+
+    def status(self):
+        """بيرجّع JSON خام من status.cgi. لو الجلسة اتقفلت بيدخل تاني مرة واحدة."""
+        for attempt in (1, 2):
+            if not self.logged_in:
+                self.login()
+            try:
+                r = self.s.get(self._url("/status.cgi"), timeout=self.timeout, allow_redirects=False)
+            except requests.exceptions.Timeout:
+                raise UbntError("الجهاز مابيردش (انتهت المهلة)")
+            except requests.exceptions.RequestException as e:
+                raise UbntError("خطأ اتصال: %s" % e.__class__.__name__)
+            if r.status_code in (401, 403) and attempt == 1:
+                self.logged_in = False
+                continue
+            if r.status_code != 200:
+                raise UbntError("status.cgi رجّع HTTP %s" % r.status_code)
+            try:
+                return r.json()
+            except ValueError:
+                raise UbntError("رد الجهاز مش JSON")
+        raise UbntError("فشل الدخول")
+
+
+# ---------------------------------------------------------------- تلخيص الرد
+def _num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _mbps(v):
+    v = _num(v)
+    return None if v is None else round(v / 1000.0, 1)
+
+
+def _snr(signal, noise):
+    return None if signal is None or noise is None else int(round(signal - noise))
+
+
+def role_of(mode):
+    """ap-ptp / ap-ptmp / ap… = إرسال، sta-ptp / sta… = استقبال، غير كده = None"""
+    m = str(mode or "").lower()
+    if m.startswith("ap"):
+        return "ap"
+    if m.startswith("sta"):
+        return "sta"
+    return None
+
+
+def _lan(st):
+    """حالة كارت الشبكة eth0 من status.cgi: interfaces[].status.{plugged, speed, duplex}.
+    أسماء الحقول دي لسه لازم تتأكد على رد جهاز حقيقي — لو مش موجودة بترجع None."""
+    for itf in st.get("interfaces") or []:
+        if not isinstance(itf, dict) or str(itf.get("ifname", "")).lower() not in ("eth0", "lan0"):
+            continue
+        s_ = itf.get("status") or {}
+        speed = _num(s_.get("speed"))
+        dup = s_.get("duplex")
+        if isinstance(dup, str):
+            full = dup.lower() in ("full", "1", "true")
+        elif isinstance(dup, bool) or isinstance(dup, (int, float)):
+            full = bool(dup)
+        else:
+            full = None
+        plugged = s_.get("plugged")
+        return {"speed": int(speed) if speed is not None else None, "full": full,
+                "plugged": bool(plugged) if plugged is not None else None}
+    return None
+
+
+def _peer_summary(p, noisef=None):
+    """ملخص طرف متوصل (مستقبل على جهاز الإرسال)."""
+    rem = p.get("remote") or {}
+    sig, noise = _num(p.get("signal")), _num(p.get("noisefloor", noisef))
+    rsig, rnoise = _num(rem.get("signal")), _num(rem.get("noisefloor"))
+    rip = rem.get("ipaddr")
+    return {"hostname": rem.get("hostname"), "model": rem.get("platform"),
+            "ip": (rip[0] if isinstance(rip, list) and rip else p.get("lastip")),
+            "signal": sig, "snr": _snr(sig, noise), "rsignal": rsig, "rsnr": _snr(rsig, rnoise),
+            "dl_score": _num(p.get("dl_linkscore")), "ul_score": _num(p.get("ul_linkscore")),
+            "dl_mbps": _mbps(p.get("dl_capacity")), "ul_mbps": _mbps(p.get("ul_capacity"))}
+
+
+def summarize(st):
+    """بيحوّل status.cgi لقاموس صغير ثابت الشكل. أي حقل ناقص = None."""
+    if not isinstance(st, dict):
+        raise UbntError("رد غير متوقع من الجهاز")
+    host, wl = st.get("host") or {}, st.get("wireless") or {}
+    sta = wl.get("sta") or []
+    peer = sta[0] if sta and isinstance(sta[0], dict) else {}
+    rem = peer.get("remote") or {}
+    thr = wl.get("throughput") or {}
+
+    sig, noise = _num(peer.get("signal")), _num(peer.get("noisefloor", wl.get("noisef")))
+    rsig, rnoise = _num(rem.get("signal")), _num(rem.get("noisefloor"))
+    rip = rem.get("ipaddr")
+    out = {
+        "role": role_of(wl.get("mode")),
+        "lan": _lan(st),
+        "stations": [_peer_summary(x, wl.get("noisef")) for x in sta if isinstance(x, dict)],
+        "device": {
+            "hostname": host.get("hostname"), "model": host.get("devmodel"), "fw": host.get("fwversion"),
+            "uptime": _num(host.get("uptime")), "cpu": _num(host.get("cpuload")),
+            "mode": wl.get("mode"), "freq": _num(wl.get("frequency")), "chanbw": _num(wl.get("chanbw")),
+            "distance": _num(wl.get("distance")),
+        },
+        "peers": len(sta),
+        "local": {"signal": sig, "noise": noise, "snr": _snr(sig, noise)},
+        "remote": {
+            "hostname": rem.get("hostname"), "model": rem.get("platform"), "mode": rem.get("mode"),
+            "ip": (rip[0] if isinstance(rip, list) and rip else peer.get("lastip")),
+            "signal": rsig, "noise": rnoise, "snr": _snr(rsig, rnoise),
+            "cpu": _num(rem.get("cpuload")), "uptime": _num(rem.get("uptime")),
+        } if rem else None,
+        "link": {
+            "dl_score": _num(peer.get("dl_linkscore")), "ul_score": _num(peer.get("ul_linkscore")),
+            "dl_mbps": _mbps(peer.get("dl_capacity")), "ul_mbps": _mbps(peer.get("ul_capacity")),
+            "dl_expect_mbps": _mbps(peer.get("dl_capacity_expect")),
+            "ul_expect_mbps": _mbps(peer.get("ul_capacity_expect")),
+            "tx_mbps": _mbps(thr.get("tx")), "rx_mbps": _mbps(thr.get("rx")),
+        },
+    }
+    return out
+
+
+# ---------------------------------------------------------------- تقييم الجودة
+DEFAULT_LIMITS = {"signal": -65, "score": 50, "snr": 25}
+LEVELS = ("ok", "warn", "crit")
+
+
+def evaluate(sm, limits=None, lan_expect=None):
+    """بيرجّع (level, reasons). الحدود:
+       warn لما القيمة تعدّي حد التنبيه، و crit لما تبعد عنه بهامش:
+         الإشارة: 8 dB أسوأ — الـ link score: نص الحد — الـ SNR: 8 dB أقل.
+       لو مفيش peer (الوصلة واقعة) = crit."""
+    lim = dict(DEFAULT_LIMITS)
+    lim.update(limits or {})
+    reasons, level = [], 0
+
+    def bump(lv, msg):
+        nonlocal level
+        reasons.append(msg)
+        level = max(level, lv)
+
+    if not sm.get("peers"):
+        return "crit", ["مفيش طرف تاني متوصل (الوصلة واقعة)"]
+
+    def check(name, val, warn_at, crit_at, label, unit, lower_is_worse=True):
+        if val is None:
+            return
+        bad = val < warn_at if lower_is_worse else val > warn_at
+        if not bad:
+            return
+        very = val <= crit_at if lower_is_worse else val >= crit_at
+        bump(2 if very else 1, "%s %g%s (الحد %g)" % (label, val, unit, warn_at))
+
+    stations = sm.get("stations") or []
+    if sm.get("role") == "ap" and len(stations) > 1:
+        # جهاز إرسال عليه أكتر من مستقبل: كل مستقبل بيتراجع لوحده
+        for p in stations:
+            who = " (%s)" % (p.get("hostname") or p.get("ip") or "مستقبل")
+            check("sig", p.get("signal"), lim["signal"], lim["signal"] - 8, "إشارة" + who, " dBm")
+            check("rsig", p.get("rsignal"), lim["signal"], lim["signal"] - 8, "إشارة الطرف التاني" + who, " dBm")
+            check("snr", p.get("snr"), lim["snr"], lim["snr"] - 8, "SNR" + who, " dB")
+            check("dl", p.get("dl_score"), lim["score"], lim["score"] / 2.0, "جودة التحميل" + who, "")
+            check("ul", p.get("ul_score"), lim["score"], lim["score"] / 2.0, "جودة الرفع" + who, "")
+    else:
+        loc, rem, lk = sm["local"], sm.get("remote") or {}, sm["link"]
+        check("sig", loc["signal"], lim["signal"], lim["signal"] - 8, "إشارة محلية", " dBm")
+        check("rsig", rem.get("signal"), lim["signal"], lim["signal"] - 8, "إشارة الطرف التاني", " dBm")
+        check("snr", loc["snr"], lim["snr"], lim["snr"] - 8, "SNR محلي", " dB")
+        check("rsnr", rem.get("snr"), lim["snr"], lim["snr"] - 8, "SNR الطرف التاني", " dB")
+        check("dl", lk["dl_score"], lim["score"], lim["score"] / 2.0, "جودة التحميل", "")
+        check("ul", lk["ul_score"], lim["score"], lim["score"] / 2.0, "جودة الرفع", "")
+    # سرعة كارت الشبكة: التنبيه بس لو المدير محدد السرعة المفروضة للجهاز ده
+    lan = sm.get("lan") or {}
+    if lan_expect:
+        if lan.get("plugged") is False:
+            bump(2, "كابل الشبكة مفصول")
+        elif lan.get("speed") is not None and lan["speed"] < lan_expect:
+            bump(1, "كارت الشبكة شغال %s والمفروض %s" % (lan["speed"], lan_expect))
+        if lan.get("full") is False:
+            bump(1, "كارت الشبكة Half duplex")
+    return LEVELS[level], reasons

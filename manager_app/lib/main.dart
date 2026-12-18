@@ -13,6 +13,7 @@ import 'pages/journal_page.dart';
 import 'pages/tickets_page.dart';
 import 'pages/users_page.dart';
 import 'pages/we_page.dart';
+import 'pages/signal_page.dart';
 
 const kPrimary = Color(0xFF171B24);
 const kAccent = Color(0xFF10B981);
@@ -148,6 +149,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           tooltip: 'خطوط WE',
           icon: const Icon(Icons.router_outlined),
           onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WePage())),
+        ),
+        IconButton(
+          tooltip: 'إشارة الوصلات',
+          icon: const Icon(Icons.cell_tower),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SignalPage())),
         ),
         IconButton(
           tooltip: 'الكروت',

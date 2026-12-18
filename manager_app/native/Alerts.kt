@@ -23,6 +23,7 @@ object Alerts {
     private const val TICKET_ID = 4402
     private const val SUSPECT_ID = 4404
     private const val WE_ID = 4406
+    private const val SIG_ID = 4407
 
     @Synchronized
     fun check(context: Context) {
@@ -32,6 +33,7 @@ object Alerts {
         checkTickets(context, j)
         checkSuspect(context, j)
         checkWe(context, j)
+        checkSig(context, j)
         val count = j.optInt("count", 0)
         val lastId = j.optLong("last_id", 0)
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
@@ -98,6 +100,14 @@ object Alerts {
         side(context, j.optInt("we", 0), j.optString("we_sig", ""), "we_sig", WE_ID,
             { _ -> (if (j.optString("we_level") == "critical") "🚨 " else "⚠️ ") + title },
             j.optString("we_text", "") + "\nافتح «خطوط WE» في برنامج المدير")
+    }
+
+    private fun checkSig(context: Context, j: JSONObject) {
+        if (!j.has("sig")) return
+        val title = j.optString("sig_title", "تنبيه إشارة الوصلات")
+        side(context, j.optInt("sig", 0), j.optString("sig_sig", ""), "sig_sig", SIG_ID,
+            { _ -> (if (j.optString("sig_level") == "critical") "🚨 " else "⚠️ ") + title },
+            j.optString("sig_text", "") + "\nافتح «إشارة الوصلات» في برنامج المدير")
     }
 
     private fun side(context: Context, count: Int, key: String, stateKey: String, id: Int,
