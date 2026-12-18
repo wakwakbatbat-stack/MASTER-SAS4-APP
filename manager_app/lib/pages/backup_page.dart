@@ -199,7 +199,7 @@ class _BackupPageState extends State<BackupPage> {
   Future<void> _restoreFile() async {
     Map? pick;
     try {
-      pick = await Settings.pickFile();
+      pick = await Native.pickFile();
     } catch (e) {
       if (mounted) snack(context, 'مقدرتش أفتح الملف: $e', error: true);
       return;
