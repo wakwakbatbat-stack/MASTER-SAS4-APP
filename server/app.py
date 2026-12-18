@@ -2727,6 +2727,132 @@ def _tg_send(text, cfg=None):
         return False, str(e)
 
 
+def _tg_send_photo(image_data_url, caption, cfg=None):
+    """صورة (data:image/...;base64,...) على تيليجرام — بيرجّع (ok, message_id أو الخطأ)."""
+    import base64
+    cfg = cfg or _we_get()
+    tok, chat = (cfg.get("tg_token") or "").strip(), (cfg.get("tg_chat") or "").strip()
+    if not tok or not chat:
+        return False, "تيليجرام مش متظبط"
+    try:
+        raw = base64.b64decode((image_data_url or "").split(",")[-1])
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto", data={"chat_id": chat, "caption": caption},
+                          files={"photo": ("captcha.jpg", raw, "image/jpeg")}, timeout=30)
+        j = r.json() if r.content else {}
+        if j.get("ok"):
+            return True, (j.get("result") or {}).get("message_id")
+        return False, j.get("description", f"HTTP {r.status_code}")
+    except Exception as e:  # noqa
+        return False, str(e)
+
+
+# ---------------------------------------------------------------- كود صورة WE عن طريق تيليجرام
+# لما WE يطلب الكود: الصورة بتتبعت على تيليجرام، والمدير يرد بالكود (رسالة نصية في نفس الشات) والسيرفر يكمّل الدخول.
+# الكود بيكتبه إنسان — مفيش أي قراية آلية للصورة.
+_TG_CODE_RE = re.compile(r"^[A-Za-z0-9]{3,8}$")
+
+
+def _we_tg_captcha(image, force=False):
+    st = _we_state()
+    cap = st.get("captcha") or {}
+    if not image:
+        return
+    if not force and now() - int(cap.get("tg_at") or 0) < 30 * 60:
+        return   # مبعوتة من شوية — مش هنزحم الشات
+    ok, mid = _tg_send_photo(image, "🔐 WE طالب كود الصورة لتسجيل الدخول\nابعت الكود اللي في الصورة هنا في رسالة (5 حروف/أرقام).\n"
+                                    "عايز صورة تانية؟ ابعت /captcha")
+    if ok:
+        cap.update(tg_at=now(), tg_msg=mid)
+        st["captcha"] = cap
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+
+
+def _we_new_captcha_to_tg():
+    """صورة جديدة من WE وتتبعت على تيليجرام."""
+    cfg = _we_get()
+    c = WE(cfg["we_number"], cfg.get("we_password") or "").captcha()
+    if not c.get("requireInteraction"):
+        return _we_login_code(c.get("token") or "", "")
+    st = _we_state()
+    st["captcha"] = {"key": c.get("token") or "", "image": c.get("captcha") or "", "at": now()}
+    _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+    _we_tg_captcha(st["captcha"]["image"], force=True)
+    return False, "اتبعتت صورة جديدة"
+
+
+def _we_login_code(key, code):
+    """دخول WE بالكود — (ok, رسالة)."""
+    cfg = _we_get()
+    we = WE(cfg["we_number"], cfg["we_password"])
+    try:
+        with _we_lock:
+            we.login(img_key=key, img_code=code)
+    except WEError as e:
+        st = _we_state()
+        st.pop("captcha", None)
+        _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+        return False, str(e)
+    st = _we_state()
+    st.pop("captcha", None)
+    _we_set(we_state=_json.dumps(st, ensure_ascii=False), we_session=_json.dumps(we.export(), ensure_ascii=False))
+    _we_log("info", "اتسجل الدخول لحساب WE ✓")
+    return True, "اتسجل الدخول ✓"
+
+
+def _tg_loop():
+    """بيستقبل ردود تيليجرام (getUpdates) — من الشات المتظبط بس."""
+    time.sleep(30)
+    while True:
+        cfg = _we_get()
+        tok, chat = (cfg.get("tg_token") or "").strip(), (cfg.get("tg_chat") or "").strip()
+        if not tok or not chat:
+            time.sleep(60)
+            continue
+        try:
+            off = int(_we_state().get("tg_offset") or 0)
+            r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates",
+                             params={"offset": off, "timeout": 25, "allowed_updates": '["message"]'}, timeout=40)
+            j = r.json() if r.content else {}
+            if not j.get("ok"):
+                time.sleep(60)
+                continue
+            for u in j.get("result") or []:
+                st = _we_state()
+                st["tg_offset"] = int(u.get("update_id", 0)) + 1
+                _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+                m = u.get("message") or {}
+                if str((m.get("chat") or {}).get("id")) != chat:
+                    continue          # أي شات تاني بيتجاهل
+                text = (m.get("text") or "").strip()
+                if text.lower() in ("/captcha", "captcha", "كود"):
+                    try:
+                        ok, msg = _we_new_captcha_to_tg()
+                        if ok:
+                            _tg_send("✅ WE دخل من غير كود")
+                            threading.Thread(target=we_check, daemon=True).start()
+                    except Exception as e:  # noqa
+                        _tg_send(f"⚠️ مقدرتش أجيب صورة: {e}")
+                    continue
+                cap = st.get("captcha") or {}
+                if cap.get("key") and _TG_CODE_RE.match(text):
+                    ok, msg = _we_login_code(cap["key"], text)
+                    if ok:
+                        _tg_send("✅ اتسجل الدخول لحساب WE — المتابعة والشحن رجعوا يشتغلوا")
+                        threading.Thread(target=we_check, daemon=True).start()
+                    else:
+                        _tg_send(f"❌ الكود ما نفعش ({msg}) — هبعتلك صورة جديدة")
+                        try:
+                            _we_new_captcha_to_tg()
+                        except Exception as e:  # noqa
+                            _tg_send(f"⚠️ مقدرتش أجيب صورة جديدة: {e}")
+        except Exception as e:  # noqa
+            log.warning("tg loop: %s", e)
+            time.sleep(30)
+
+
+threading.Thread(target=_tg_loop, daemon=True, name="tg").start()
+
+
 def _mail_send(subject, text, cfg=None):
     """إيميل عن طريق SMTP (Gmail: smtp.gmail.com:587 وباسورد تطبيق App Password)."""
     import smtplib
@@ -2859,9 +2985,10 @@ def _we_connect(cfg):
         st["captcha"] = {"key": c.key, "image": c.image, "at": now()}
         _we_set(we_state=_json.dumps(st, ensure_ascii=False), we_session="")
         _we_alert("critical", "WE محتاج تسجيل دخول",
-                  "افتح «خطوط WE» في برنامج المدير واكتب الكود اللي في الصورة — المتابعة والشحن التلقائي واقفين لحد ما تدخل.",
-                  60)
-        raise WEError("محتاج كود الصورة (كابتشا) من برنامج المدير")
+                  "اكتب الكود اللي في الصورة (اتبعتت على تيليجرام — رد عليها بالكود) أو من «خطوط WE» في برنامج المدير — "
+                  "المتابعة والشحن التلقائي واقفين لحد ما تدخل.", 60)
+        _we_tg_captcha(c.image)
+        raise WEError("محتاج كود الصورة (كابتشا) — اتبعتت على تيليجرام")
     _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
     return we
 
@@ -2973,7 +3100,9 @@ def we_check(force_renew=False):
                           "اشحن رصيد الحساب بالفيزا من موقع أو برنامج WE — البرنامج هيكمّل الشحن لوحده بعدها.", 10)
                 result.update(renewed=False, insufficient=True)
             else:
-                _we_alert("critical", "فشل شحن باقة WE", f"الخط {cfg['we_number']}: {r.get('error')}", 30)
+                _we_alert("critical", "فشل شحن باقة WE",
+                          f"الخط {cfg['we_number']}: {r.get('error')}\n"
+                          "اشحن الباقة بإيدك من هنا: https://my.te.eg/echannel/#/tomoreaddon", 30)
                 result.update(renewed=False, error=r.get("error"))
             return result
 
