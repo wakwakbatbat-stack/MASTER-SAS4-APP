@@ -2675,7 +2675,7 @@ from we_client import WE, WEError, NeedCaptcha
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
            "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb",
-           "we_plan_remind", "we_plan_days", "we_plan_state")
+           "we_plan_remind", "we_plan_days", "we_plan_state", "we_browser", "we_login_type")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2799,6 +2799,67 @@ def _we_login_code(key, code):
     return True, "اتسجل الدخول ✓"
 
 
+# ---------------------------------------------------------------- الشراء عن طريق المتصفح (we_browser.py)
+BROWSERS_PATH = os.getenv("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pw-browsers"))
+_browser_wait = {"event": None, "code": None}
+
+
+def _we_browser_ready():
+    import importlib.util
+    return (_we_get().get("we_browser", "1") == "1" and importlib.util.find_spec("playwright") is not None
+            and os.path.isdir(BROWSERS_PATH))
+
+
+def _we_browser_buy(cfg, dry=False):
+    """بيشغّل we_browser.py ويرجّع {"ok":..}. لو طلب كود صورة: الصورة لتيليجرام ونستنى رد المدير (5 دقايق)."""
+    import subprocess
+    import sys as _sys
+    name = (cfg.get("we_addon_name") or "").split(" — ")[0].strip()
+    if not name:
+        return {"ok": False, "error": "مفيش باقة مختارة"}
+    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=BROWSERS_PATH)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "we_browser.py")
+    p = subprocess.Popen([_sys.executable, script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
+    res = {"ok": False, "error": "المتصفح ما ردش"}
+    deadline = time.time() + 600
+    try:
+        p.stdin.write(json.dumps({"number": cfg["we_number"], "password": cfg["we_password"], "offer_name": name,
+                                  "login_type": cfg.get("we_login_type") or "Internet", "dry_run": dry},
+                                 ensure_ascii=False) + "\n")
+        p.stdin.flush()
+        for line in p.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if "log" in m:
+                log.info("WE browser: %s", m["log"])
+            elif "captcha" in m:
+                ev = threading.Event()
+                _browser_wait.update(event=ev, code=None)
+                _tg_send_photo(m["captcha"], "🔐 المتصفح بيشحن باقة WE ومحتاج كود الصورة\nابعت الكود هنا (عندك 5 دقايق)")
+                ev.wait(300)
+                code = _browser_wait.get("code") or ""
+                _browser_wait.update(event=None, code=None)
+                p.stdin.write(code + "\n")
+                p.stdin.flush()
+            elif "result" in m:
+                res = m["result"]
+                break
+            if time.time() > deadline:
+                break
+    except Exception as e:  # noqa
+        res = {"ok": False, "error": f"المتصفح: {e}"}
+    finally:
+        try:
+            p.kill()
+        except Exception:  # noqa
+            pass
+    _we_log("info" if res.get("ok") else "warn", "المتصفح: " + json.dumps(res, ensure_ascii=False)[:300])
+    return res
+
+
 def _tg_loop():
     """بيستقبل ردود تيليجرام (getUpdates) — من الشات المتظبط بس."""
     time.sleep(30)
@@ -2832,6 +2893,11 @@ def _tg_loop():
                             threading.Thread(target=we_check, daemon=True).start()
                     except Exception as e:  # noqa
                         _tg_send(f"⚠️ مقدرتش أجيب صورة: {e}")
+                    continue
+                if _browser_wait.get("event") is not None and _TG_CODE_RE.match(text):
+                    _browser_wait["code"] = text
+                    _browser_wait["event"].set()
+                    _tg_send("👍 تمام — المتصفح بيكمّل")
                     continue
                 cap = st.get("captcha") or {}
                 if cap.get("key") and _TG_CODE_RE.match(text):
@@ -3080,6 +3146,17 @@ def we_check(force_renew=False):
                 r = we.renew(inst)
             except WEError as e:
                 r = {"ok": False, "error": str(e)}
+            if not r.get("ok") and not r.get("insufficient") and _we_browser_ready():
+                # WE بيرفض الشراء من غير توقيعات المتصفح → نشتري من الموقع نفسه بمتصفح حقيقي
+                _we_log("info", f"الشراء المباشر اترفض ({r.get('error')}) — بجرّب من المتصفح")
+                rb = _we_browser_buy(cfg)
+                if rb.get("ok"):
+                    r = {"ok": True, "name": cfg.get("we_addon_name") or r.get("name"), "price": r.get("price"),
+                         "order": rb.get("order")}
+                elif rb.get("insufficient"):
+                    r = {"ok": False, "insufficient": True}
+                else:
+                    r = {"ok": False, "error": f"{r.get('error')} — والمتصفح: {rb.get('error')}"}
             st = _we_state()
             if r.get("ok"):
                 st["renewed_at"] = now()
@@ -3640,3 +3717,12 @@ def bk_delete(name: str):
     if os.path.isfile(path):
         os.remove(path)
     return _bk_view()
+
+
+@app.post("/api/manager/we/browser-test", dependencies=[Depends(manager_auth)])
+def we_browser_test():
+    """تجربة المتصفح: يدخل ويوصل لرسالة تأكيد الشراء ويدوس Cancel (مفيش شراء)."""
+    if not _we_browser_ready():
+        raise HTTPException(400, "المتصفح مش متسطب على السيرفر (playwright + chromium)")
+    cfg = _we_get()
+    return _we_browser_buy(cfg, dry=True)
