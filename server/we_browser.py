@@ -54,29 +54,64 @@ def main():
                 pass
             page.fill("#login_password_input_01", password)
 
+            # كل الطلبات اللي بتفشل (عشان نعرف لو فيه عنوان مقفول) + رد الكابتشا والدخول
+            failed, seen = [], {}
+            page.on("requestfailed", lambda r: failed.append(r.url.split("?")[0][:90]))
+
+            def on_resp(r):
+                u = r.url
+                if "GenerateCaptcha" in u or "userAuthenticate" in u:
+                    try:
+                        seen["auth" if "userAuthenticate" in u else "cap"] = r.json()
+                    except Exception:  # noqa
+                        seen["auth" if "userAuthenticate" in u else "cap"] = {"http": r.status}
+            page.on("response", on_resp)
+
+            def captcha_img():
+                for loc in (page.locator(".ant-modal img[src^='data:image']"), page.locator("img[src^='data:image']")):
+                    try:
+                        if loc.count() and loc.first.is_visible():
+                            return loc.first
+                    except Exception:  # noqa
+                        pass
+                return None
+
             for attempt in range(3):
-                # كود الصورة: صورة data: ظاهرة + خانة كتابة جنبها
-                img = page.locator("img[src^='data:image']").first
-                if img.count() and img.is_visible():
-                    src = img.get_attribute("src")
-                    out(captcha=src)
-                    code = sys.stdin.readline().strip()
-                    if not code:
-                        out(result={"ok": False, "error": "ماتكتبش كود الصورة في الوقت"})
-                        return
-                    box = page.locator("input[type='text']:visible").filter(has_not=page.locator("#login_loginid_input_01")).last
-                    box.fill(code)
-                with page.expect_response(lambda r: "userAuthenticate" in r.url, timeout=45000) as resp:
-                    page.click("#login-withecare")
-                j = resp.value.json()
+                seen.clear()
+                page.click("#login-withecare")
+                t0 = time.time()
+                while time.time() - t0 < 60 and "auth" not in seen:
+                    img = captcha_img()
+                    if img is not None:
+                        out(captcha=img.get_attribute("src"))
+                        code = sys.stdin.readline().strip()
+                        if not code:
+                            out(result={"ok": False, "error": "ماتكتبش كود الصورة في الوقت"})
+                            return
+                        scope = page.locator(".ant-modal:visible") if page.locator(".ant-modal:visible").count() else page
+                        box = scope.locator("input[type='text']:visible").last
+                        box.fill(code)
+                        btn = scope.locator("button:visible", has_text="Login")
+                        if not btn.count():
+                            btn = scope.locator("button.ant-btn-primary:visible")
+                        btn.last.click()
+                        t0 = time.time()
+                    page.wait_for_timeout(700)
+                if "auth" not in seen:
+                    cap = seen.get("cap")
+                    out(result={"ok": False, "error": "زرار الدخول ما بعتش طلب — كابتشا: "
+                                + (json.dumps(cap, ensure_ascii=False)[:120] if cap else "مفيش رد")
+                                + (" — طلبات فشلت: " + ", ".join(sorted(set(failed))[:6]) if failed else "")})
+                    return
+                j = seen["auth"]
                 if (j.get("header") or {}).get("retCode") == "0":
                     break
-                msg = (j.get("header") or {}).get("retMsg") or "رفض الدخول"
+                msg = (j.get("header") or {}).get("retMsg") or json.dumps(j, ensure_ascii=False)[:120]
                 out(log=f"الدخول اترفض: {msg}")
                 if attempt == 2:
                     out(result={"ok": False, "error": f"WE رفض الدخول: {msg}"})
                     return
-                time.sleep(2)
+                page.wait_for_timeout(2000)
             page.wait_for_url("**/accountoverview**", timeout=60000)
             out(log="اتسجل الدخول ✓")
 
