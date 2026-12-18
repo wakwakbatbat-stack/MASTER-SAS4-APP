@@ -74,6 +74,8 @@ class NotifListener : NotificationListenerService() {
             // نفصلها رسالة رسالة علشان كل تحويل يتحلل لوحده، ونتجاهل اللي اتبعت قبل كده.
             val summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
             curTicker = n.tickerText?.toString()
+            curViews = null
+            curNotif = n
             val parts = messagesOf(ex, !summary, sbn.postTime)
             if (parts.isEmpty()) {
                 if (!quiet) Diag.log(prefs, pkg, if (summary) "summary" else "empty", title)
@@ -122,17 +124,64 @@ class NotifListener : NotificationListenerService() {
         }
         if (out.isEmpty() && allowPlain) {
             // أطول نص كامل: النص الكبير / النص / شريط الإشعار — النص العادي بيبقى مقصوص (…) وقت الزحمة
-            val txt = listOfNotNull(
+            var txt = listOfNotNull(
                 ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
                 ex.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
                 tickerOf(ex),
             ).map { it.trim() }.maxByOrNull { it.trimEnd('…', '.').length } ?: ""
+            // بعض برامج المحافظ بتحط النص الكامل في «الشكل المفرود» بتاع الإشعار بس (Custom view)
+            // والنص العادي مقصوص — نقرا النص من الشكل المفرود نفسه زي ما بيظهر لما تفرده
+            if (looksCut(txt)) {
+                val v = viewText()
+                if (v.length > txt.trimEnd('…', '.').length) txt = v
+            }
             if (txt.isNotBlank()) out.add(Triple("", txt, postTime))
         }
         return out
     }
 
     private var curTicker: String? = null
+    private var curNotif: Notification? = null
+    private var curViews: String? = null
+
+    /** النص مقصوص أو ناقص (من غير مبلغ) */
+    private fun looksCut(t: String): Boolean {
+        val s = t.trim()
+        return s.isEmpty() || s.endsWith("…") || s.endsWith("...") || !Regex("[0-9٠-٩]").containsMatchIn(s)
+    }
+
+    /** كل النصوص اللي في شكل الإشعار المفرود/العادي/المنبثق (RemoteViews) — زي ما المستخدم بيشوفها */
+    @Suppress("DEPRECATION")
+    private fun viewText(): String {
+        curViews?.let { return it }
+        val n = curNotif ?: return ""
+        val texts = LinkedHashSet<String>()
+        val views = mutableListOf<android.widget.RemoteViews?>(n.bigContentView, n.headsUpContentView, n.contentView)
+        try {
+            val b = Notification.Builder.recoverBuilder(this, n)
+            views.add(b.createBigContentView()); views.add(b.createContentView())
+        } catch (e: Exception) { }
+        for (rv in views) {
+            if (rv == null) continue
+            try {
+                val root = android.widget.FrameLayout(this)
+                val v = rv.apply(this, root)
+                collectTexts(v, texts)
+            } catch (e: Exception) { }
+        }
+        val out = texts.filter { it.isNotBlank() }.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        curViews = out
+        return out
+    }
+
+    private fun collectTexts(v: android.view.View, out: MutableSet<String>) {
+        if (v is android.widget.TextView) {
+            val t = v.text?.toString()?.trim()
+            if (!t.isNullOrEmpty()) out.add(t)
+        }
+        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) collectTexts(v.getChildAt(i), out)
+    }
     private fun tickerOf(ex: android.os.Bundle): String? = curTicker
 
     private fun forward(prefs: SharedPreferences, pkg: String, method: String, title: String, text: String, postedAt: Long) {
