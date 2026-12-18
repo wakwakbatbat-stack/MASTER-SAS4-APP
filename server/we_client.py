@@ -4,6 +4,7 @@
 من غير تخمين: نفس المسارات والهيدرز والـ payloads.
 """
 import logging
+import json
 import time
 
 import requests
@@ -364,8 +365,11 @@ class WE:
                 return {"ok": False, "insufficient": True, "name": name, "price": price,
                         "error": "رصيد حساب WE مش كفاية"}
             return {"ok": False, "name": name, "error": (j.get("body") or {}).get("retMsg") or f"خطأ من WE ({code})"}
+        raw = json.dumps(j, ensure_ascii=False)[:500]
+        log.warning("WE renew rejected: sub=%s offer=%s resp=%s", self.sub_id, offer_id, raw)
         return {"ok": False, "name": name,
-                "error": h.get("errorMsg") or h.get("retMsg") or f"WE رفض الشحن ({h.get('errorNo', '')})"}
+                "error": h.get("errorMsg") or h.get("retMsg") or (j.get("body") or {}).get("retMsg")
+                or f"WE رفض الشحن — رد WE: {raw[:200]}"}
 
 
 def _collect(obj, out, seen):
