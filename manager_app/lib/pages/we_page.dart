@@ -204,77 +204,8 @@ class _WePageState extends State<WePage> {
           icon: const Icon(Icons.credit_card, size: 18),
           label: const Text('اشحن الرصيد بالفيزا'),
         ),
-        TextButton.icon(
-          onPressed: _busy ? null : _noCvvTest,
-          icon: const Icon(Icons.science_outlined, size: 18),
-          label: const Text('تجربة: دفع 5 ج من غير CVV'),
-        ),
       ]),
     );
-  }
-
-  Future<void> _noCvvTest() async {
-    List<Map> cards;
-    setState(() => _busy = true);
-    try {
-      final r = await Api.req('GET', '/api/manager/we/cards') as Map;
-      cards = ((r['data'] as List?) ?? const []).whereType<Map>().where((c) => c['expired'] != true).toList();
-    } on ApiError catch (e) {
-      if (mounted) snack(context, e.message, error: true);
-      return;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-    if (!mounted || cards.isEmpty) return;
-    String sel = '${cards.first['id']}';
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          title: const Text('تجربة دفع من غير CVV'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('هيتبعت لـ WE طلب دفع 5 ج من الكارت ده بـ CVV فاضي. لو WE قبله هيتخصم 5 ج فعلًا.',
-                style: TextStyle(fontSize: 13)),
-            for (final c in cards)
-              RadioListTile<String>(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: '${c['id']}',
-                groupValue: sel,
-                onChanged: (v) => setD(() => sel = v ?? sel),
-                title: Text('${c['brand']} •••• ${c['last4']}', textDirection: TextDirection.ltr),
-              ),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('جرّب')),
-          ],
-        ),
-      ),
-    );
-    if (go != true || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      final r = await Api.req('POST', '/api/manager/we/pay-test-no-cvv', {'card_id': sel, 'amount': 5}) as Map;
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(r['accepted'] == true ? '⚠ WE قبل الدفع من غير CVV' : 'WE رفض الدفع من غير CVV'),
-          content: Text('الكارت: ${r['card']}\n'
-              'الرد: retCode ${r['retCode'] ?? '-'}  errorNo ${r['errorNo'] ?? '-'}\n'
-              '${(r['retMsg'] ?? '').toString().isEmpty ? '' : 'الرسالة: ${r['retMsg']}\n'}'
-              'needValidate: ${r['needValidate'] ?? '-'}\n'
-              'الرصيد: ${r['before']} ← ${r['after']} ج.م'),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('تمام'))],
-        ),
-      );
-      _load();
-    } on ApiError catch (e) {
-      if (mounted) snack(context, e.message, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   Future<void> _payDialog() async {

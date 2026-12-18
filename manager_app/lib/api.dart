@@ -166,6 +166,33 @@ class Api {
     return j;
   }
 
+  /// رفع ملف (multipart) بمفتاح المدير
+  static Future<dynamic> upload(String path, String field, String filename, List<int> data, Map<String, String> fields) async {
+    final p = await Settings.prefs();
+    final base = Resolver.current ?? await Resolver.resolve();
+    final r = http.MultipartRequest('POST', Uri.parse('$base$path'))
+      ..headers['X-Manager-Key'] = p.getString(Settings.kKey) ?? ''
+      ..headers['Accept'] = 'application/json'
+      ..fields.addAll(fields)
+      ..files.add(http.MultipartFile.fromBytes(field, data, filename: filename));
+    http.Response res;
+    try {
+      res = await http.Response.fromStream(await r.send().timeout(const Duration(minutes: 3)));
+    } catch (_) {
+      throw ApiError('تعذّر رفع الملف للسيرفر');
+    }
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      throw ApiError('رد غير متوقع من السيرفر (${res.statusCode})');
+    }
+    if (res.statusCode >= 400) {
+      throw ApiError((j is Map ? j['detail']?.toString() : null) ?? 'خطأ (${res.statusCode})');
+    }
+    return j;
+  }
+
   /// تحميل ملف (زي صورة التحويل) بمفتاح المدير
   static Future<Uint8List> bytes(String path) async {
     final p = await Settings.prefs();

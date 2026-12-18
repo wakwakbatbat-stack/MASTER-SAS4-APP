@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'backup_page.dart';
 import 'sstp_page.dart';
 import 'updates_page.dart';
 
@@ -190,6 +191,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           subtitle: const Text('اتصل بالميكروتيك من أي مكان وادخل على أجهزة الشبكة'),
           trailing: const Icon(Icons.chevron_left),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SstpPage())),
+        ),
+      ),
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.backup_outlined, color: kAccent),
+          title: const Text('الباك أب'),
+          subtitle: const Text('نسخ تلقائي للسيرفر كل كام ساعة + إرسال على تيليجرام + استرجاع'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BackupPage())),
         ),
       ),
       CardBox(

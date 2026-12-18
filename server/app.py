@@ -3271,32 +3271,229 @@ def we_pay(body: WEPayIn):
     return {"ok": True, "transaction": r.get("transaction"), "before": before, "after": after, "check": res}
 
 
-class WEPayTestIn(BaseModel):
-    card_id: str
-    amount: float = 5
+# ================================================================ الباك أب التلقائي
+# بيشتغل جوه السيرفر نفسه (thread) — برنامج المدير بيظبط الإعدادات بس، مش لازم يكون مفتوح.
+import backup as _bk  # noqa: E402
+
+BACKUP_DIR = os.getenv("BACKUP_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups"))
+ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+BK_KEYS = ("bk_hours", "bk_keep", "bk_tg", "bk_proofs", "bk_pass", "bk_last", "bk_status")
+_bk_lock = threading.Lock()
 
 
-@app.post("/api/manager/we/pay-test-no-cvv", dependencies=[Depends(manager_auth)])
-def we_pay_test(body: WEPayTestIn):
-    """تجربة واحدة بطلب المدير: هل WE بيقبل الدفع بالكارت المسجل من غير CVV؟ (مبلغ صغير)"""
-    if not (1 <= body.amount <= 20):
-        raise HTTPException(400, "مبلغ التجربة من 1 لـ 20 ج.م")
-    cfg = _we_get()
+def _bk_get():
+    d = {r["key"]: r["value"] for r in q("SELECT key, value FROM settings WHERE key IN (%s)" %
+                                          ",".join("?" * len(BK_KEYS)), BK_KEYS)}
+    d.setdefault("bk_hours", "24")
+    d.setdefault("bk_keep", "10")
+    d.setdefault("bk_tg", "1")
+    d.setdefault("bk_proofs", "0")
+    return d
+
+
+def _bk_set(**kv):
+    _we_set(**kv)
+
+
+def _bk_files():
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    out = []
+    for f in os.listdir(BACKUP_DIR):
+        if f.endswith((".mbk", ".zip")):
+            p = os.path.join(BACKUP_DIR, f)
+            out.append({"name": f, "size": os.path.getsize(p), "created_at": int(os.path.getmtime(p))})
+    return sorted(out, key=lambda x: x["created_at"], reverse=True)
+
+
+def backup_now(reason="تلقائي", send_tg=None):
+    cfg = _bk_get()
+    with _bk_lock:
+        os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+        with _db_lock:
+            data, info = _bk.make(_db, ENV_PATH, PROOF_DIR, cfg.get("bk_proofs") == "1", cfg.get("bk_pass") or "")
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        name = f"master-backup-{stamp}.{'mbk' if info['encrypted'] else 'zip'}"
+        path = os.path.join(BACKUP_DIR, name)
+        n = 1
+        while os.path.exists(path):
+            n += 1
+            base, ext = name.rsplit(".", 1)
+            path = os.path.join(BACKUP_DIR, f"{base}-{n}.{ext}")
+        name = os.path.basename(path)
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o600)
+        # نسيب آخر N نسخة بس
+        try:
+            keep = max(1, int(float(cfg.get("bk_keep") or 10)))
+        except ValueError:
+            keep = 10
+        for old in _bk_files()[keep:]:
+            try:
+                os.remove(os.path.join(BACKUP_DIR, old["name"]))
+            except OSError:
+                pass
+        tg_ok, tg_err = None, ""
+        if send_tg if send_tg is not None else cfg.get("bk_tg") == "1":
+            wc = _we_get()
+            tok, chat = (wc.get("tg_token") or "").strip(), (wc.get("tg_chat") or "").strip()
+            if tok and chat:
+                cap = (f"💾 باك أب Master ({reason})\n{time.strftime('%Y-%m-%d %H:%M')} — "
+                       f"{info['size'] / 1048576:.2f} ميجا"
+                       + ("\n🔒 مشفّر بباسورد الباك أب" if info["encrypted"] else "\n⚠️ مش مشفّر — حط باسورد للباك أب")
+                       + "\nللاسترجاع: برنامج المدير ← الباك أب ← استرجاع من ملف")
+                tg_ok, tg_err = _bk.tg_send_file(tok, chat, name, data, cap)
+            else:
+                tg_ok, tg_err = False, "تيليجرام مش متظبط (من إعدادات خطوط WE)"
+        status = {"at": now(), "name": name, "size": info["size"], "encrypted": info["encrypted"],
+                  "proofs": info["proofs"], "reason": reason, "tg": tg_ok, "tg_err": tg_err}
+        _bk_set(bk_last=now(), bk_status=_json.dumps(status, ensure_ascii=False))
+        log.info("backup %s (%s bytes) tg=%s %s", name, info["size"], tg_ok, tg_err)
+        return status
+
+
+def _bk_loop():
+    time.sleep(90)
+    while True:
+        try:
+            cfg = _bk_get()
+            hours = float(cfg.get("bk_hours") or 0)
+            if hours > 0 and now() - int(cfg.get("bk_last") or 0) >= hours * 3600:
+                backup_now("تلقائي")
+        except Exception as e:  # noqa
+            log.warning("backup loop: %s", e)
+            try:
+                _bk_set(bk_last=now(), bk_status=_json.dumps({"at": now(), "error": str(e)}, ensure_ascii=False))
+                _tg_send(f"⚠️ الباك أب التلقائي فشل: {e}")
+            except Exception:  # noqa
+                pass
+        time.sleep(60)
+
+
+threading.Thread(target=_bk_loop, daemon=True, name="backup").start()
+
+
+def _bk_view():
+    cfg = _bk_get()
     try:
-        we = _we_connect(cfg)
-        card = next((c for c in we.cards() if c["id"] == body.card_id), None)
-        if not card:
-            raise HTTPException(400, "الكارت ده مش موجود في حساب WE")
-        before = we.balance()
-        with _we_lock:
-            r = we.pay_card_no_cvv_test(body.card_id, body.amount)
-        time.sleep(3)
-        after = we.balance()
-    except WEError as e:
-        raise HTTPException(502, str(e))
-    r.update(before=before, after=after, card=f"{card['brand']} ****{card['last4']}", amount=body.amount)
-    _we_log("warn" if r["accepted"] else "info",
-            f"تجربة دفع من غير CVV ({body.amount:g} ج.م بـ {r['card']}): "
-            + ("WE قبلها ⚠" if r["accepted"] else f"WE رفضها (كود {r.get('errorNo') or r.get('retCode')})")
-            + f" — الرصيد {before:g} ← {after:g}")
-    return r
+        st = _json.loads(cfg.get("bk_status") or "{}")
+    except ValueError:
+        st = {}
+    wc = _we_get()
+    return {"settings": {"hours": float(cfg.get("bk_hours") or 0), "keep": int(float(cfg.get("bk_keep") or 10)),
+                         "tg": cfg.get("bk_tg") == "1", "proofs": cfg.get("bk_proofs") == "1",
+                         "has_pass": bool(cfg.get("bk_pass"))},
+            "tg_ready": bool((wc.get("tg_token") or "").strip() and (wc.get("tg_chat") or "").strip()),
+            "last": st, "next_at": (int(cfg.get("bk_last") or 0) + int(float(cfg.get("bk_hours") or 0) * 3600))
+            if float(cfg.get("bk_hours") or 0) > 0 else None,
+            "files": _bk_files()}
+
+
+@app.get("/api/manager/backup", dependencies=[Depends(manager_auth)])
+def bk_status():
+    return _bk_view()
+
+
+class BackupSettingsIn(BaseModel):
+    hours: Optional[float] = None       # كل كام ساعة (0 = مقفول)
+    keep: Optional[int] = None          # يحتفظ بكام نسخة على السيرفر
+    tg: Optional[bool] = None           # يبعت على تيليجرام
+    proofs: Optional[bool] = None       # يضم صور التحويل
+    password: Optional[str] = None      # باسورد التشفير ("" = شيل الباسورد)
+
+
+@app.put("/api/manager/backup/settings", dependencies=[Depends(manager_auth)])
+def bk_settings(body: BackupSettingsIn):
+    kv = {}
+    if body.hours is not None:
+        kv["bk_hours"] = f"{max(0, min(body.hours, 24 * 30)):g}"
+    if body.keep is not None:
+        kv["bk_keep"] = str(max(1, min(body.keep, 200)))
+    if body.tg is not None:
+        kv["bk_tg"] = "1" if body.tg else "0"
+    if body.proofs is not None:
+        kv["bk_proofs"] = "1" if body.proofs else "0"
+    if body.password is not None:
+        if body.password and len(body.password) < 6:
+            raise HTTPException(400, "باسورد الباك أب لازم 6 حروف على الأقل")
+        kv["bk_pass"] = body.password
+    _bk_set(**kv)
+    return _bk_view()
+
+
+@app.post("/api/manager/backup/now", dependencies=[Depends(manager_auth)])
+def bk_now():
+    try:
+        st = backup_now("يدوي")
+    except Exception as e:  # noqa
+        raise HTTPException(500, f"الباك أب فشل: {e}")
+    return {"result": st, **_bk_view()}
+
+
+def _bk_restart_soon():
+    """بعد الاسترجاع: نقفل العملية وsystemd (Restart=always) يشغّلها تاني بالبيانات الجديدة."""
+    def _bye():
+        time.sleep(2)
+        os._exit(0)
+    threading.Thread(target=_bye, daemon=True).start()
+
+
+def _bk_do_restore(blob, password, env, proofs):
+    cfg = _bk_get()
+    pw = password if password else (cfg.get("bk_pass") or "")
+    try:
+        _bk.read(blob, pw)          # نتأكد إن الملف سليم والباسورد صح قبل ما نلمس أي حاجة
+    except _bk.BackupError as e:
+        raise HTTPException(400, str(e))
+    try:
+        backup_now("قبل الاسترجاع", send_tg=False)   # نسخة أمان من الوضع الحالي
+    except Exception as e:  # noqa
+        raise HTTPException(500, f"مقدرتش أعمل نسخة أمان قبل الاسترجاع: {e}")
+    try:
+        with _db_lock:
+            r = _bk.restore(blob, pw, _db, ENV_PATH, PROOF_DIR, env, proofs)
+    except _bk.BackupError as e:
+        raise HTTPException(400, str(e))
+    log.warning("backup restored: %s", r)
+    try:
+        _tg_send("♻️ اتعمل استرجاع باك أب على سيرفر Master: " + "، ".join(r["restored"]))
+    except Exception:  # noqa
+        pass
+    _bk_restart_soon()
+    return {"ok": True, **r, "note": "السيرفر هيعيد تشغيل نفسه خلال ثواني"}
+
+
+class BackupRestoreIn(BaseModel):
+    name: str
+    password: Optional[str] = None
+    env: bool = False
+    proofs: bool = True
+
+
+@app.post("/api/manager/backup/restore", dependencies=[Depends(manager_auth)])
+def bk_restore(body: BackupRestoreIn):
+    name = os.path.basename(body.name)
+    path = os.path.join(BACKUP_DIR, name)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "النسخة دي مش موجودة")
+    with open(path, "rb") as f:
+        blob = f.read()
+    return _bk_do_restore(blob, body.password, body.env, body.proofs)
+
+
+@app.post("/api/manager/backup/restore-upload", dependencies=[Depends(manager_auth)])
+async def bk_restore_upload(file: UploadFile = File(...), password: Optional[str] = Form(None),
+                            env: bool = Form(False), proofs: bool = Form(True)):
+    blob = await file.read()
+    if len(blob) > 500 * 1024 * 1024:
+        raise HTTPException(400, "الملف كبير أوي")
+    return _bk_do_restore(blob, password, env, proofs)
+
+
+@app.delete("/api/manager/backup/{name}", dependencies=[Depends(manager_auth)])
+def bk_delete(name: str):
+    path = os.path.join(BACKUP_DIR, os.path.basename(name))
+    if os.path.isfile(path):
+        os.remove(path)
+    return _bk_view()
