@@ -12,10 +12,32 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val VPN_REQ = 7071
     private var pendingVpn: MethodChannel.Result? = null
+    private val PICK_REQ = 7072
+    private var pendingPick: MethodChannel.Result? = null
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK_REQ) {
+            val r = pendingPick
+            pendingPick = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) { r?.success(null); return }
+            Thread {
+                try {
+                    var name = "backup"
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
+                    }
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    runOnUiThread { r?.success(if (bytes == null) null else mapOf("name" to name, "bytes" to bytes)) }
+                } catch (e: Exception) {
+                    runOnUiThread { r?.error("pick", e.message, null) }
+                }
+            }.start()
+            return
+        }
         if (requestCode == VPN_REQ) {
             val ok = resultCode == RESULT_OK
             if (ok) Sstp.connect(applicationContext)
@@ -40,6 +62,16 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "sstpGet" -> result.success(Sstp.get(applicationContext))
+                "pickFile" -> {
+                    // اختيار ملف (باك أب نازل من تيليجرام مثلاً) من غير أي مكتبة
+                    pendingPick?.success(null)
+                    pendingPick = result
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    try { startActivityForResult(i, PICK_REQ) } catch (e: Exception) {
+                        pendingPick = null
+                        result.error("pick", e.message, null)
+                    }
+                }
                 "sstpConnect" -> {
                     val prep = android.net.VpnService.prepare(this)
                     if (prep == null) {

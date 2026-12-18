@@ -65,6 +65,8 @@ class Native {
   static Future<void> sstpSave(Map<String, dynamic> s) => _ch.invokeMethod('sstpSave', s);
   static Future<bool> sstpConnect() async => (await _ch.invokeMethod<bool>('sstpConnect')) ?? false;
   static Future<void> sstpDisconnect() => _ch.invokeMethod('sstpDisconnect');
+  /// اختيار ملف من الموبايل: {name, bytes} أو null لو اتلغى
+  static Future<Map?> pickFile() => _ch.invokeMethod<Map>('pickFile');
   static Future<void> rebindListener() => _ch.invokeMethod('rebindListener').catchError((_) => null);
   static Future<List<Map>> listApps() async =>
       ((await _ch.invokeMethod<List>('listApps')) ?? const []).whereType<Map>().toList();

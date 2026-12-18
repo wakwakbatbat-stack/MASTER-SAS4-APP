@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -198,14 +197,21 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _restoreFile() async {
-    final pick = await FilePicker.platform.pickFiles(withData: true);
-    final f = pick?.files.single;
-    if (f == null || f.bytes == null || !mounted) return;
-    final o = await _restoreOptions('${f.name} (${_size(f.size)})', askPass: true);
+    Map? pick;
+    try {
+      pick = await Settings.pickFile();
+    } catch (e) {
+      if (mounted) snack(context, 'مقدرتش أفتح الملف: $e', error: true);
+      return;
+    }
+    final bytes = pick?['bytes'] as List<int>?;
+    final name = '${pick?['name'] ?? 'backup'}';
+    if (bytes == null || !mounted) return;
+    final o = await _restoreOptions('$name (${_size(bytes.length)})', askPass: true);
     if (o == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final r = await Api.upload('/api/manager/backup/restore-upload', 'file', f.name, f.bytes!, {
+      final r = await Api.upload('/api/manager/backup/restore-upload', 'file', name, bytes, {
         if ((o['password'] as String).isNotEmpty) 'password': o['password'] as String,
         'env': '${o['env']}',
         'proofs': '${o['proofs']}',
