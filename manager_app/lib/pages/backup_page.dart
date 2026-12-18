@@ -18,7 +18,7 @@ class _BackupPageState extends State<BackupPage> {
   final _hours = TextEditingController();
   final _keep = TextEditingController();
   final _pass = TextEditingController();
-  bool _tg = true, _proofs = false;
+  bool _tg = true, _proofs = false, _sas = true, _sasAcct = false;
 
   @override
   void initState() {
@@ -33,6 +33,8 @@ class _BackupPageState extends State<BackupPage> {
     _keep.text = _n(s['keep']);
     _tg = s['tg'] == true;
     _proofs = s['proofs'] == true;
+    _sas = s['sas'] == true;
+    _sasAcct = s['sas_acct'] == true;
   }
 
   Future<void> _load() async {
@@ -76,6 +78,8 @@ class _BackupPageState extends State<BackupPage> {
         'keep': int.tryParse(_keep.text.trim()) ?? 10,
         'tg': _tg,
         'proofs': _proofs,
+        'sas': _sas,
+        'sas_acct': _sasAcct,
         if (clearPass) 'password': '' else if (_pass.text.isNotEmpty) 'password': _pass.text,
       };
       final r = await Api.req('PUT', '/api/manager/backup/settings', body) as Map;
@@ -286,7 +290,7 @@ class _BackupPageState extends State<BackupPage> {
                     if (last['error'] != null)
                       Text('فشل: ${last['error']}', style: const TextStyle(color: kStRed, fontSize: 12))
                     else if (last['name'] != null) ...[
-                      Text('${last['name']} — ${_size(last['size'])}${last['encrypted'] == true ? ' 🔒' : ''}',
+                      Text('${last['name']} — ${_size(last['size'])}${last['encrypted'] == true ? ' 🔒' : ''}${last['sas'] == true ? ' + SAS' : ''}',
                           textDirection: TextDirection.ltr, style: TextStyle(color: kMuted, fontSize: 12)),
                       Text(
                         last['tg'] == true
@@ -328,6 +332,23 @@ class _BackupPageState extends State<BackupPage> {
                       title: const Text('ابعته على تيليجرام'),
                       subtitle: const Text('نفس البوت والشات بتوع تنبيهات WE', style: TextStyle(fontSize: 11)),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _sas,
+                      onChanged: (v) => setState(() => _sas = v),
+                      title: const Text('ضم قاعدة بيانات SAS4'),
+                      subtitle: const Text('المشتركين والباقات والأرصدة والمتبقي والكروت — الاسترجاع بتاعها يدوي من السيرفر',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                    if (_sas)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _sasAcct,
+                        onChanged: (v) => setState(() => _sasAcct = v),
+                        title: const Text('ضم سجلات الاستهلاك (radacct)'),
+                        subtitle: const Text('كبيرة جدًا — ممكن الملف يعدّي حد تيليجرام (50 ميجا) ويتحفظ على السيرفر بس',
+                            style: TextStyle(fontSize: 11)),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _proofs,

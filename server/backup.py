@@ -44,7 +44,59 @@ def decrypt(blob, password):
         raise BackupError("باسورد الباك أب غلط أو الملف بايظ")
 
 
-def make(live_db, env_path, proof_dir, with_proofs, password, version=""):
+# ---------------------------------------------------------------- قاعدة بيانات SAS4 (MySQL على نفس الجهاز)
+SAS_ENV_GLOB = "/opt/sas4/site/*/backend/.env"
+# جداول السجلات الكبيرة: لو «سجلات الاستهلاك» مقفولة بناخد شكل الجدول بس من غير بياناته
+SAS_BIG_TABLES = ("radacct",)
+
+
+def _sas_db_conf():
+    import glob
+    for path in sorted(glob.glob(SAS_ENV_GLOB)):
+        conf = {}
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    conf[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            continue
+        if conf.get("DB_PASSWORD") is not None:
+            return {"host": conf.get("DB_HOST") or "127.0.0.1", "port": conf.get("DB_PORT") or "3306",
+                    "db": conf.get("DB_DATABASE") or "sas4", "user": conf.get("DB_USERNAME") or "sas",
+                    "password": conf.get("DB_PASSWORD") or ""}
+    raise BackupError("مش لاقي بيانات قاعدة SAS (" + SAS_ENV_GLOB + ")")
+
+
+def sas_dump(out_path, with_acct):
+    """mysqldump لقاعدة SAS4 في ملف. الباسورد بيتبعت في متغير بيئة (مش ظاهر في قايمة العمليات)."""
+    import shutil
+    import subprocess
+    exe = shutil.which("mysqldump")
+    if not exe:
+        raise BackupError("mysqldump مش متسطب على الجهاز")
+    c = _sas_db_conf()
+    env = dict(os.environ, MYSQL_PWD=c["password"])
+    base = [exe, "-h", c["host"], "-P", str(c["port"]), "-u", c["user"], "--single-transaction", "--quick",
+            "--routines", "--triggers", "--default-character-set=utf8mb4", "--no-tablespaces"]
+    with open(out_path, "wb") as f:
+        args = base + ([] if with_acct else [f"--ignore-table={c['db']}.{t}" for t in SAS_BIG_TABLES]) + [c["db"]]
+        p = subprocess.run(args, stdout=f, stderr=subprocess.PIPE, env=env, timeout=3600)
+        if p.returncode != 0:
+            raise BackupError("mysqldump فشل: " + p.stderr.decode("utf-8", "replace")[-300:])
+        if not with_acct:
+            # شكل جداول السجلات بس عشان الاسترجاع يرجّع قاعدة كاملة الشكل
+            p = subprocess.run(base + ["--no-data", c["db"]] + list(SAS_BIG_TABLES), stdout=f,
+                               stderr=subprocess.PIPE, env=env, timeout=600)
+            if p.returncode != 0:
+                raise BackupError("mysqldump (شكل الجداول) فشل: " + p.stderr.decode("utf-8", "replace")[-300:])
+    return c["db"]
+
+
+def make(live_db, env_path, proof_dir, with_proofs, password, version="", with_sas=False, sas_acct=False):
     """بيرجّع (bytes, info). live_db = اتصال sqlite الشغال (بيتعمل منه snapshot متسق)."""
     buf = io.BytesIO()
     snap = sqlite3.connect(":memory:")
@@ -69,7 +121,17 @@ def make(live_db, env_path, proof_dir, with_proofs, password, version=""):
                         p = os.path.join(root, f)
                         z.write(p, os.path.join("proofs", os.path.relpath(p, proof_dir)))
                         nproofs += 1
+            sas_db = None
+            if with_sas:
+                fd2, sq = tempfile.mkstemp(suffix=".sql")
+                os.close(fd2)
+                try:
+                    sas_db = sas_dump(sq, sas_acct)
+                    z.write(sq, "sas4.sql")
+                finally:
+                    os.remove(sq)
             info = {"created_at": int(time.time()), "version": version, "proofs": nproofs,
+                    "sas": bool(sas_db), "sas_acct": bool(sas_db and sas_acct),
                     "env": bool(env_path and os.path.isfile(env_path)), "encrypted": bool(password)}
             z.writestr("manifest.json", json.dumps(info, ensure_ascii=False, indent=1))
     finally:
@@ -152,3 +214,23 @@ def tg_send_file(token, chat, filename, data, caption):
         return bool(r.ok and j.get("ok")), "" if j.get("ok") else j.get("description", f"HTTP {r.status_code}")
     except Exception as e:  # noqa
         return False, str(e)
+
+
+if __name__ == "__main__":
+    # فك ملف باك أب على السيرفر: python backup.py extract <الملف> <فولدر>
+    import getpass
+    import sys
+    if len(sys.argv) != 4 or sys.argv[1] != "extract":
+        print("الاستخدام: python backup.py extract <ملف الباك أب> <فولدر تفك فيه>")
+        sys.exit(1)
+    with open(sys.argv[2], "rb") as fh:
+        blob = fh.read()
+    pw = getpass.getpass("باسورد الباك أب (Enter لو مش مشفّر): ") if blob.startswith(MAGIC) else ""
+    try:
+        zf, man = read(blob, pw)
+    except BackupError as e:
+        print(e)
+        sys.exit(1)
+    os.makedirs(sys.argv[3], exist_ok=True)
+    zf.extractall(sys.argv[3])
+    print("اتفك في", sys.argv[3], "—", ", ".join(zf.namelist()[:6]))

@@ -3277,7 +3277,7 @@ import backup as _bk  # noqa: E402
 
 BACKUP_DIR = os.getenv("BACKUP_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups"))
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-BK_KEYS = ("bk_hours", "bk_keep", "bk_tg", "bk_proofs", "bk_pass", "bk_last", "bk_status")
+BK_KEYS = ("bk_hours", "bk_keep", "bk_tg", "bk_proofs", "bk_pass", "bk_last", "bk_status", "bk_sas", "bk_sas_acct")
 _bk_lock = threading.Lock()
 
 
@@ -3288,6 +3288,8 @@ def _bk_get():
     d.setdefault("bk_keep", "10")
     d.setdefault("bk_tg", "1")
     d.setdefault("bk_proofs", "0")
+    d.setdefault("bk_sas", "1")
+    d.setdefault("bk_sas_acct", "0")
     return d
 
 
@@ -3311,7 +3313,8 @@ def backup_now(reason="تلقائي", send_tg=None):
     with _bk_lock:
         os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
         with _db_lock:
-            data, info = _bk.make(_db, ENV_PATH, PROOF_DIR, cfg.get("bk_proofs") == "1", cfg.get("bk_pass") or "")
+            data, info = _bk.make(_db, ENV_PATH, PROOF_DIR, cfg.get("bk_proofs") == "1", cfg.get("bk_pass") or "",
+                                  with_sas=cfg.get("bk_sas") == "1", sas_acct=cfg.get("bk_sas_acct") == "1")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
         name = f"master-backup-{stamp}.{'mbk' if info['encrypted'] else 'zip'}"
         path = os.path.join(BACKUP_DIR, name)
@@ -3341,13 +3344,17 @@ def backup_now(reason="تلقائي", send_tg=None):
             if tok and chat:
                 cap = (f"💾 باك أب Master ({reason})\n{time.strftime('%Y-%m-%d %H:%M')} — "
                        f"{info['size'] / 1048576:.2f} ميجا"
+                       + ("\n🗄 فيه قاعدة SAS4 (المشتركين والباقات والأرصدة"
+                          + (" + سجلات الاستهلاك)" if info.get("sas_acct") else ")") if info.get("sas") else "")
                        + ("\n🔒 مشفّر بباسورد الباك أب" if info["encrypted"] else "\n⚠️ مش مشفّر — حط باسورد للباك أب")
-                       + "\nللاسترجاع: برنامج المدير ← الباك أب ← استرجاع من ملف")
+                       + "\nللاسترجاع: برنامج المدير ← الباك أب ← استرجاع من ملف"
+                       + ("\n(قاعدة SAS بتترجع يدوي من السيرفر)" if info.get("sas") else ""))
                 tg_ok, tg_err = _bk.tg_send_file(tok, chat, name, data, cap)
             else:
                 tg_ok, tg_err = False, "تيليجرام مش متظبط (من إعدادات خطوط WE)"
         status = {"at": now(), "name": name, "size": info["size"], "encrypted": info["encrypted"],
-                  "proofs": info["proofs"], "reason": reason, "tg": tg_ok, "tg_err": tg_err}
+                  "proofs": info["proofs"], "sas": info.get("sas"), "sas_acct": info.get("sas_acct"),
+                  "reason": reason, "tg": tg_ok, "tg_err": tg_err}
         _bk_set(bk_last=now(), bk_status=_json.dumps(status, ensure_ascii=False))
         log.info("backup %s (%s bytes) tg=%s %s", name, info["size"], tg_ok, tg_err)
         return status
@@ -3383,6 +3390,7 @@ def _bk_view():
     wc = _we_get()
     return {"settings": {"hours": float(cfg.get("bk_hours") or 0), "keep": int(float(cfg.get("bk_keep") or 10)),
                          "tg": cfg.get("bk_tg") == "1", "proofs": cfg.get("bk_proofs") == "1",
+                         "sas": cfg.get("bk_sas") == "1", "sas_acct": cfg.get("bk_sas_acct") == "1",
                          "has_pass": bool(cfg.get("bk_pass"))},
             "tg_ready": bool((wc.get("tg_token") or "").strip() and (wc.get("tg_chat") or "").strip()),
             "last": st, "next_at": (int(cfg.get("bk_last") or 0) + int(float(cfg.get("bk_hours") or 0) * 3600))
@@ -3401,6 +3409,8 @@ class BackupSettingsIn(BaseModel):
     tg: Optional[bool] = None           # يبعت على تيليجرام
     proofs: Optional[bool] = None       # يضم صور التحويل
     password: Optional[str] = None      # باسورد التشفير ("" = شيل الباسورد)
+    sas: Optional[bool] = None          # يضم قاعدة SAS4 (المشتركين والباقات والأرصدة)
+    sas_acct: Optional[bool] = None     # يضم سجلات الاستهلاك (radacct) — كبيرة
 
 
 @app.put("/api/manager/backup/settings", dependencies=[Depends(manager_auth)])
@@ -3414,6 +3424,10 @@ def bk_settings(body: BackupSettingsIn):
         kv["bk_tg"] = "1" if body.tg else "0"
     if body.proofs is not None:
         kv["bk_proofs"] = "1" if body.proofs else "0"
+    if body.sas is not None:
+        kv["bk_sas"] = "1" if body.sas else "0"
+    if body.sas_acct is not None:
+        kv["bk_sas_acct"] = "1" if body.sas_acct else "0"
     if body.password is not None:
         if body.password and len(body.password) < 6:
             raise HTTPException(400, "باسورد الباك أب لازم 6 حروف على الأقل")
