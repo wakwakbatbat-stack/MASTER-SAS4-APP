@@ -310,4 +310,31 @@ class WE:
         return {"remaining_gb": round(rem, 2), "total_gb": round(tot, 2),
                 "percent": round(rem / tot * 100, 1) if tot > 0 else None, "buckets": buckets}
 
-    # ------------------------------------------------------------------ شحن / تجديد باقة إضافية
+
+def _collect(obj, out, seen):
+    if isinstance(obj, list):
+        for v in obj:
+            _collect(v, out, seen)
+        return
+    if not isinstance(obj, dict):
+        return
+    is_b = lambda b: isinstance(b, dict) and ("remain" in b or "currentAmount" in b)   # noqa
+    subs = obj.get("freeUnitBeanDetailList")
+    has_sub = isinstance(subs, list) and any(is_b(d) for d in subs)
+    if is_b(obj) and not has_sub:
+        title = str(obj.get("freeUnitTypeName") or obj.get("originType") or obj.get("offerName") or "").lower()
+        if any(w in title for w in ("edu", "gov", "education")):
+            return
+        key = (obj.get("total") or obj.get("initialAmount"), obj.get("measureUnit"), obj.get("expireTime"),
+               obj.get("offeringInstId"))
+        if key not in seen:
+            seen.add(key)
+            out.append(obj)
+        return
+    if isinstance(subs, list):
+        for d in subs:
+            _collect(d, out, seen)
+    else:
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _collect(v, out, seen)
