@@ -156,7 +156,6 @@ jobs:
           cp server/*.html $D/server/ 2>/dev/null || true
           cp -r server/portal $D/server/portal
           cp server/install-offline.sh $D/
-          cp server/install-we-browser.sh $D/ 2>/dev/null || true
           cp dl/master/*.apk $D/apk/Master.apk
           cp dl/manager/*.apk $D/apk/Manager.apk
           echo "${GITHUB_SHA::7} $(date -u +%F_%H:%M)" > $D/VERSION.txt

@@ -152,8 +152,7 @@ class _WePageState extends State<WePage> {
     final left = d == null ? null : d.difference(DateTime.now()).inHours / 24;
     final price = num.tryParse('${p['price'] ?? ''}') ?? 0;
     final bal = num.tryParse('${st['balance'] ?? ''}');
-    final reserve = s['auto'] == true ? (num.tryParse('${st['addon_price'] ?? ''}') ?? 0) : 0;
-    final need = price + reserve;
+    final need = price;
     final ok = bal != null && bal >= need;
     final pa = _d?['plan_alert'] as Map?;
     return CardBox(
@@ -170,9 +169,7 @@ class _WePageState extends State<WePage> {
           Text('ميعاد التجديد: ${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}'
               '  (فاضل ${left!.ceil().clamp(0, 999)} يوم)', style: TextStyle(color: kMuted)),
         Text(
-          reserve > 0
-              ? 'الرصيد المطلوب: ${_n(need)} ج.م (${_n(price)} الأساسية + ${_n(reserve)} محجوزين للباقة الإضافية)'
-              : 'الرصيد المطلوب: ${_n(need)} ج.م',
+          'الرصيد المطلوب: ${_n(need)} ج.م',
           style: TextStyle(color: kMuted, fontSize: 12),
         ),
         if (bal != null)
@@ -305,22 +302,6 @@ class _WePageState extends State<WePage> {
     }
   }
 
-  Future<void> _renew() async {
-    final s = (_d?['settings'] as Map?) ?? {};
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('شحن الباقة الإضافية'),
-        content: Text('هيتشحن «${s['addon_name'] ?? ''}» دلوقتي من رصيد حساب WE. متأكد؟'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('اشحن')),
-        ],
-      ),
-    );
-    if (ok == true) _post('/api/manager/we/renew', 'تم');
-  }
-
   String _time(dynamic ts) {
     final n = int.tryParse('${ts ?? ''}');
     if (n == null || n == 0) return '—';
@@ -363,9 +344,10 @@ class _WePageState extends State<WePage> {
     final st = (_d?['state'] as Map?) ?? {};
     final q = (st['quota'] as Map?) ?? {};
     final pct = num.tryParse('${q['percent'] ?? ''}');
-    final thr = num.tryParse('${s['threshold'] ?? 10}') ?? 10;
-    final warn = num.tryParse('${s['warn'] ?? 20}') ?? 20;
-    final color = pct == null ? kMuted : (pct <= thr ? kStRed : (pct <= warn ? kStYellow : kStGreen));
+    final rem = num.tryParse('${q['remaining_gb'] ?? ''}');
+    final critGb = num.tryParse('${s['crit_gb'] ?? 50}') ?? 50;
+    final warnGb = num.tryParse('${s['warn_gb'] ?? 200}') ?? 200;
+    final color = rem == null ? kMuted : (rem <= critGb ? kStRed : (rem <= warnGb ? kStYellow : kStGreen));
     final alert = st['alert'] as Map?;
     final logs = (_d?['log'] as List?) ?? const [];
     final configured = '${s['number'] ?? ''}'.isNotEmpty && s['has_password'] == true;
@@ -425,13 +407,14 @@ class _WePageState extends State<WePage> {
             ]),
             const SizedBox(height: 14),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(pct == null ? '—' : '${pct.toStringAsFixed(pct < 10 ? 1 : 0)}%',
+              Text(rem == null ? '—' : _gb(rem),
                   style: TextStyle(fontSize: 34, fontWeight: FontWeight.bold, color: color)),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Text('فاضل ${_gb(q['remaining_gb'])} من ${_gb(q['total_gb'])} جيجا', style: TextStyle(color: kMuted)),
+                  child: Text('جيجا متبقية (كل الباقات) من ${_gb(q['total_gb'])}${pct == null ? '' : ' — ${pct.toStringAsFixed(0)}%'}',
+                      style: TextStyle(color: kMuted)),
                 ),
               ),
             ]),
@@ -446,12 +429,8 @@ class _WePageState extends State<WePage> {
               ),
             ),
             const SizedBox(height: 10),
-            Text(
-              s['auto'] == true
-                  ? 'شحن تلقائي عند ${_gb(thr)}%: ${(s['addon_name'] ?? '').toString().isEmpty ? '⚠ مفيش باقة مختارة' : s['addon_name']}'
-                  : 'الشحن التلقائي مقفول',
-              style: TextStyle(fontSize: 12, color: s['auto'] == true ? kMuted : kStYellow),
-            ),
+            Text('تنبيه أول عند ${_gb(warnGb)} جيجا • تنبيه أخير عند ${_gb(critGb)} جيجا',
+                style: TextStyle(fontSize: 12, color: kMuted)),
             Text('آخر قراية: ${_time(st['checked_at'])}', style: TextStyle(fontSize: 12, color: kMuted)),
             if ((st['last_error'] ?? '').toString().isNotEmpty)
               Text('آخر خطأ: ${st['last_error']}', style: const TextStyle(fontSize: 12, color: kStRed)),
@@ -462,14 +441,6 @@ class _WePageState extends State<WePage> {
                   onPressed: _busy ? null : () => _post('/api/manager/we/check', 'اتحدّثت البيانات'),
                   icon: const Icon(Icons.refresh, size: 18),
                   label: const Text('تحديث'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _busy || (s['addon_inst'] ?? '').toString().isEmpty ? null : _renew,
-                  icon: const Icon(Icons.add_circle_outline, size: 18),
-                  label: const Text('اشحن دلوقتي'),
                 ),
               ),
             ]),
@@ -536,11 +507,10 @@ class _WeSettingsState extends State<_WeSettings> {
   late final Map s = (widget.data['settings'] as Map?) ?? {};
   late final _number = TextEditingController(text: '${s['number'] ?? ''}');
   final _pass = TextEditingController();
-  late final _thr = TextEditingController(text: _n(s['threshold'] ?? 10));
-  late final _warn = TextEditingController(text: _n(s['warn'] ?? 20));
+  late final _warnGb = TextEditingController(text: _n(s['warn_gb'] ?? 200));
+  late final _critGb = TextEditingController(text: _n(s['crit_gb'] ?? 50));
   late final _interval = TextEditingController(text: '${s['interval'] ?? 15}');
-  late final _balPacks = TextEditingController(text: _n(s['bal_packs'] ?? 2));
-  late final _total = TextEditingController(text: _n(s['total_gb'] ?? 0));
+
   late final _planDays = TextEditingController(text: _n(s['plan_days'] ?? 3));
   final _tgToken = TextEditingController();
   late final _tgChat = TextEditingController(text: '${s['tg_chat'] ?? ''}');
@@ -549,11 +519,7 @@ class _WeSettingsState extends State<_WeSettings> {
   late final _mailUser = TextEditingController(text: '${s['mail_user'] ?? ''}');
   final _mailPass = TextEditingController();
   late final _mailTo = TextEditingController(text: '${s['mail_to'] ?? ''}');
-  late bool _auto = s['auto'] != false;
-  late String _addonInst = '${s['addon_inst'] ?? ''}';
-  late String _addonName = '${s['addon_name'] ?? ''}';
-  List<Map> _offers = [];
-  bool _loadingOffers = false;
+
   bool _saving = false;
 
   static String _n(dynamic v) {
@@ -567,15 +533,12 @@ class _WeSettingsState extends State<_WeSettings> {
       await Api.req('PUT', '/api/manager/we/settings', {
         'number': _number.text.trim(),
         if (_pass.text.isNotEmpty) 'password': _pass.text,
-        'auto': _auto,
-        if (double.tryParse(_thr.text.trim()) != null) 'threshold': double.parse(_thr.text.trim()),
-        if (double.tryParse(_warn.text.trim()) != null) 'warn': double.parse(_warn.text.trim()),
+        if (double.tryParse(_warnGb.text.trim()) != null) 'warn_gb': double.parse(_warnGb.text.trim()),
+        if (double.tryParse(_critGb.text.trim()) != null) 'crit_gb': double.parse(_critGb.text.trim()),
         if (int.tryParse(_interval.text.trim()) != null) 'interval': int.parse(_interval.text.trim()),
-        if (double.tryParse(_balPacks.text.trim()) != null) 'bal_packs': double.parse(_balPacks.text.trim()),
-        'total_gb': double.tryParse(_total.text.trim()) ?? 0,
+
         if (double.tryParse(_planDays.text.trim()) != null) 'plan_days': double.parse(_planDays.text.trim()),
-        'addon_inst': _addonInst,
-        'addon_name': _addonName,
+
         if (_tgToken.text.trim().isNotEmpty) 'tg_token': _tgToken.text.trim(),
         'tg_chat': _tgChat.text.trim(),
         'mail_host': _mailHost.text.trim(),
@@ -595,23 +558,6 @@ class _WeSettingsState extends State<_WeSettings> {
     }
   }
 
-  Future<void> _loadOffers() async {
-    setState(() => _loadingOffers = true);
-    try {
-      // نحفظ الرقم والباسورد الأول عشان السيرفر يقدر يدخل الحساب
-      await Api.req('PUT', '/api/manager/we/settings', {
-        'number': _number.text.trim(),
-        if (_pass.text.isNotEmpty) 'password': _pass.text,
-      });
-      final r = await Api.req('GET', '/api/manager/we/offerings') as Map;
-      setState(() => _offers = ((r['data'] as List?) ?? const []).whereType<Map>().toList());
-      if (_offers.isEmpty && mounted) snack(context, 'WE ما رجعش باقات إضافية للخط ده', error: true);
-    } on ApiError catch (e) {
-      if (mounted) snack(context, e.message, error: true);
-    } finally {
-      if (mounted) setState(() => _loadingOffers = false);
-    }
-  }
 
   Future<void> _tgTest() async {
     try {
@@ -664,51 +610,15 @@ class _WeSettingsState extends State<_WeSettings> {
           _field(_pass, 'باسورد الحساب',
               pass: true, hint: s['has_password'] == true ? 'محفوظ — سيبه فاضي عشان يفضل زي ما هو' : 'بيتحفظ على السيرفر بس'),
           const Divider(height: 28),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _auto,
-            onChanged: (v) => setState(() => _auto = v),
-            title: const Text('شحن تلقائي للباقة الإضافية'),
-            subtitle: const Text('من رصيد حساب WE — لو الرصيد مش كفاية بيوصلك تنبيه شديد', style: TextStyle(fontSize: 12)),
-          ),
+          const Text('تنبيهات الكمية (مجموع الجيجات في الحساب)', style: TextStyle(fontWeight: FontWeight.bold)),
+          Row(children: [
+            Expanded(child: _field(_warnGb, 'التنبيه الأول (جيجا)', number: true, hint: 'تنبيه عادي')),
+            const SizedBox(width: 10),
+            Expanded(child: _field(_critGb, 'التنبيه الأخير (جيجا)', number: true, hint: 'تنبيه شديد كل نص ساعة')),
+          ]),
           _field(_planDays, 'نبّهني بتجديد الباقة الأساسية قبلها بـ (يوم)', number: true,
               hint: 'تذكير بس — البرنامج مش بيجدد الباقة الأساسية تلقائي'),
-          _field(_total, 'الكمية الكلية (جيجا)', number: true,
-              hint: 'النسبة = المتبقي ÷ الكمية دي. مثلاً 2000 و فاضل 200 = 10% — 0 = زي ما WE بيقول'),
-          Row(children: [
-            Expanded(child: _field(_thr, 'اشحن عند (%)', number: true)),
-            const SizedBox(width: 10),
-            Expanded(child: _field(_warn, 'نبّهني عند (%)', number: true)),
-          ]),
           _field(_interval, 'افحص كل (دقيقة)', number: true, hint: 'أقل حاجة 5 دقايق'),
-          _field(_balPacks, 'نبّهني لما رصيد WE يقل عن تمن (عدد باقات)',
-              number: true, hint: 'مثلاً 2 = تنبيه بدري لما الرصيد ما يكفيش باقتين — 0 يقفله'),
-          const Text('الباقة الإضافية اللي تتشحن', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
-          Text(_addonName.isEmpty ? 'لسه ما اخترتش' : _addonName, style: TextStyle(color: _addonName.isEmpty ? kStYellow : kMuted)),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: _loadingOffers ? null : _loadOffers,
-            icon: _loadingOffers
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.list_alt, size: 18),
-            label: const Text('هات الباقات الإضافية من حساب WE'),
-          ),
-          for (final o in _offers)
-            RadioListTile<String>(
-              contentPadding: EdgeInsets.zero,
-              value: '${o['offerId']}',
-              groupValue: _addonInst,
-              onChanged: (v) => setState(() {
-                _addonInst = v ?? '';
-                _addonName = '${o['name']}${o['price'] != null ? ' — ${_n(o['price'])} ج.م' : ''}';
-              }),
-              title: Text('${o['name']}'),
-              subtitle: Text([
-                if (o['price'] != null) '${_n(o['price'])} ج.م',
-                if ('${o['group'] ?? ''}'.isNotEmpty) '${o['group']}',
-              ].join(' • ')),
-            ),
           const Divider(height: 28),
           const Text('تنبيهات تيليجرام', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),

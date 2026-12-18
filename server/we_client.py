@@ -265,33 +265,6 @@ class WE:
     # ------------------------------------------------------------------ الباقات الإضافية المتاحة للشراء
     # زي صفحة «Add-ons» (#/tomoreaddon) في my.te.eg بالظبط: cz/v1/offering/queryChangeAddonList
     # الأسعار جاية بالمليم×10 (2000 جيجا = 20000000 → 2000 ج)
-    def addons(self):
-        j = self._post(P + "/cz/v1/offering/queryChangeAddonList",
-                       {"accessNumber": self.msisdn, "numberServiceType": "mobile" if self.mobile else "FBB",
-                        "groupId": "", "currentMainId": "", "locale": "en-US", "paidType": "",
-                        "channelId": "WEB_APP", "businessCode": ""})
-        if (j.get("header") or {}).get("retCode") != "0":
-            raise WEError((j.get("header") or {}).get("retMsg") or "WE رفض طلب الباقات الإضافية")
-        out = []
-
-        def take(group_path, offers):
-            for o in offers or []:
-                try:
-                    price = round(float(o.get("price")) / 10000, 2)
-                except (TypeError, ValueError):
-                    price = None
-                out.append({"offerId": str(o.get("offerId") or ""), "name": o.get("offerEnName") or "",
-                            "name_ar": o.get("offerArName") or "", "price": price, "group": group_path,
-                            "subType": o.get("subType"), "renewable": o.get("renewable") is True,
-                            "subscribed": o.get("alreadySubscribed") is True, "_raw": o})
-
-        for g in (j.get("body") or {}).get("availableAddOnOfferingsList") or []:
-            gname = g.get("groupEnName") or ""
-            take(gname, g.get("availableAddOnOfferingList"))
-            for c in g.get("childGroups") or []:
-                take(f"{gname} / {c.get('groupEnName') or ''}", c.get("availableAddOnOfferingList"))
-        return out
-
     # ------------------------------------------------------------------ الكمية
     def quota(self):
         """إجمالي الداتا المتبقية/الكلية بالجيجا + تفاصيل كل باقة."""
@@ -338,64 +311,3 @@ class WE:
                 "percent": round(rem / tot * 100, 1) if tot > 0 else None, "buckets": buckets}
 
     # ------------------------------------------------------------------ شحن / تجديد باقة إضافية
-    def renew(self, offer_id):
-        """شراء باقة إضافية — نفس طلب زرار الاشتراك في صفحة Add-ons بالظبط (اتسجل من الموقع):
-        orderCommitForSupplementaryOffer مع offeringId واحد operType 1 (إضافة)، والدفع من رصيد الحساب."""
-        t = None
-        try:
-            t = next((o for o in self.addons() if o["offerId"] == str(offer_id)), None)
-        except WEError:
-            pass
-        name = (t or {}).get("name") or str(offer_id)
-        price = (t or {}).get("price")
-        if self.mobile:
-            return {"ok": False, "name": name, "error": "الشحن التلقائي متجرّب على خطوط الأرضي (FBB) بس"}
-        payload = {"businessCode": "ChangeOffering", "subscriberId": self.sub_id, "ownerType": "S", "orderInfo": None,
-                   "subsProductBeanList": [
-                       {"subscriberId": self.sub_id, "offeringId": str(offer_id), "prodName": "",
-                        "operType": "1", "effectType": "2", "quantity": 1, "primaryFlag": "N"}],
-                   "locale": "en-US"}
-        j = self._post(P + "/cz/v1/business/orderCommitForSupplementaryOffer", payload, retries=0)
-        h = j.get("header") or {}
-        if h.get("retCode") == "0":
-            code = (j.get("body") or {}).get("retCode")
-            if code in (None, "0"):
-                return {"ok": True, "name": name, "price": price}
-            if code == INSUFFICIENT:
-                return {"ok": False, "insufficient": True, "name": name, "price": price,
-                        "error": "رصيد حساب WE مش كفاية"}
-            return {"ok": False, "name": name, "error": (j.get("body") or {}).get("retMsg") or f"خطأ من WE ({code})"}
-        raw = json.dumps(j, ensure_ascii=False)[:500]
-        log.warning("WE renew rejected: sub=%s offer=%s resp=%s", self.sub_id, offer_id, raw)
-        return {"ok": False, "name": name,
-                "error": h.get("errorMsg") or h.get("retMsg") or (j.get("body") or {}).get("retMsg")
-                or f"WE رفض الشحن — رد WE: {raw[:200]}"}
-
-
-def _collect(obj, out, seen):
-    if isinstance(obj, list):
-        for v in obj:
-            _collect(v, out, seen)
-        return
-    if not isinstance(obj, dict):
-        return
-    is_b = lambda b: isinstance(b, dict) and ("remain" in b or "currentAmount" in b)   # noqa
-    subs = obj.get("freeUnitBeanDetailList")
-    has_sub = isinstance(subs, list) and any(is_b(d) for d in subs)
-    if is_b(obj) and not has_sub:
-        title = str(obj.get("freeUnitTypeName") or obj.get("originType") or obj.get("offerName") or "").lower()
-        if any(w in title for w in ("edu", "gov", "education")):
-            return
-        key = (obj.get("total") or obj.get("initialAmount"), obj.get("measureUnit"), obj.get("expireTime"),
-               obj.get("offeringInstId"))
-        if key not in seen:
-            seen.add(key)
-            out.append(obj)
-        return
-    if isinstance(subs, list):
-        for d in subs:
-            _collect(d, out, seen)
-    else:
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                _collect(v, out, seen)

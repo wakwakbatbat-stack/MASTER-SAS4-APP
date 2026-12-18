@@ -2674,8 +2674,8 @@ from we_client import WE, WEError, NeedCaptcha
 
 WE_KEYS = ("we_number", "we_password", "we_auto", "we_threshold", "we_warn", "we_addon_inst", "we_addon_name",
            "we_interval", "tg_token", "tg_chat", "we_state",
-           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb",
-           "we_plan_remind", "we_plan_days", "we_plan_state", "we_browser", "we_login_type")
+           "mail_host", "mail_port", "mail_user", "mail_pass", "mail_to", "we_bal_packs", "we_session", "we_total_gb", "we_warn_gb", "we_crit_gb",
+           "we_plan_remind", "we_plan_days", "we_plan_state")
 q("CREATE TABLE IF NOT EXISTS we_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
   commit=True)
 _we_lock = threading.Lock()
@@ -2799,67 +2799,6 @@ def _we_login_code(key, code):
     return True, "اتسجل الدخول ✓"
 
 
-# ---------------------------------------------------------------- الشراء عن طريق المتصفح (we_browser.py)
-BROWSERS_PATH = os.getenv("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pw-browsers"))
-_browser_wait = {"event": None, "code": None}
-
-
-def _we_browser_ready():
-    import importlib.util
-    return (_we_get().get("we_browser", "1") == "1" and importlib.util.find_spec("playwright") is not None
-            and os.path.isdir(BROWSERS_PATH))
-
-
-def _we_browser_buy(cfg, dry=False):
-    """بيشغّل we_browser.py ويرجّع {"ok":..}. لو طلب كود صورة: الصورة لتيليجرام ونستنى رد المدير (5 دقايق)."""
-    import subprocess
-    import sys as _sys
-    name = (cfg.get("we_addon_name") or "").split(" — ")[0].strip()
-    if not name:
-        return {"ok": False, "error": "مفيش باقة مختارة"}
-    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=BROWSERS_PATH)
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "we_browser.py")
-    p = subprocess.Popen([_sys.executable, script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
-    res = {"ok": False, "error": "المتصفح ما ردش"}
-    deadline = time.time() + 600
-    try:
-        p.stdin.write(json.dumps({"number": cfg["we_number"], "password": cfg["we_password"], "offer_name": name,
-                                  "login_type": cfg.get("we_login_type") or "Internet", "dry_run": dry},
-                                 ensure_ascii=False) + "\n")
-        p.stdin.flush()
-        for line in p.stdout:
-            try:
-                m = json.loads(line)
-            except ValueError:
-                continue
-            if "log" in m:
-                log.info("WE browser: %s", m["log"])
-            elif "captcha" in m:
-                ev = threading.Event()
-                _browser_wait.update(event=ev, code=None)
-                _tg_send_photo(m["captcha"], "🔐 المتصفح بيشحن باقة WE ومحتاج كود الصورة\nابعت الكود هنا (عندك 5 دقايق)")
-                ev.wait(300)
-                code = _browser_wait.get("code") or ""
-                _browser_wait.update(event=None, code=None)
-                p.stdin.write(code + "\n")
-                p.stdin.flush()
-            elif "result" in m:
-                res = m["result"]
-                break
-            if time.time() > deadline:
-                break
-    except Exception as e:  # noqa
-        res = {"ok": False, "error": f"المتصفح: {e}"}
-    finally:
-        try:
-            p.kill()
-        except Exception:  # noqa
-            pass
-    _we_log("info" if res.get("ok") else "warn", "المتصفح: " + json.dumps(res, ensure_ascii=False)[:300])
-    return res
-
-
 def _tg_loop():
     """بيستقبل ردود تيليجرام (getUpdates) — من الشات المتظبط بس."""
     time.sleep(30)
@@ -2894,16 +2833,11 @@ def _tg_loop():
                     except Exception as e:  # noqa
                         _tg_send(f"⚠️ مقدرتش أجيب صورة: {e}")
                     continue
-                if _browser_wait.get("event") is not None and _TG_CODE_RE.match(text):
-                    _browser_wait["code"] = text
-                    _browser_wait["event"].set()
-                    _tg_send("👍 تمام — المتصفح بيكمّل")
-                    continue
                 cap = st.get("captcha") or {}
                 if cap.get("key") and _TG_CODE_RE.match(text):
                     ok, msg = _we_login_code(cap["key"], text)
                     if ok:
-                        _tg_send("✅ اتسجل الدخول لحساب WE — المتابعة والشحن رجعوا يشتغلوا")
+                        _tg_send("✅ اتسجل الدخول لحساب WE — المتابعة رجعت تشتغل")
                         threading.Thread(target=we_check, daemon=True).start()
                     else:
                         _tg_send(f"❌ الكود ما نفعش ({msg}) — هبعتلك صورة جديدة")
@@ -2972,25 +2906,6 @@ def _we_clear_alert():
         _we_set(we_state=_json.dumps(st, ensure_ascii=False))
 
 
-def _we_balance_low(cfg, st, bal, price):
-    """الرصيد أقل من تمن N باقة إضافية → تنبيه بدري (بيتكرر كل 12 ساعة) عشان تشحن قبل ما تحتاج."""
-    try:
-        packs = float(cfg.get("we_bal_packs") or 0)
-    except ValueError:
-        packs = 0
-    price = price or st.get("addon_price")
-    if packs <= 0 or not price:
-        return False
-    need = packs * float(price)
-    if bal < need:
-        _we_alert("warn", "رصيد حساب WE قرب يخلص",
-                  f"الخط {cfg['we_number']}: الرصيد {bal:g} ج.م — أقل من تمن {packs:g} باقة "
-                  f"«{cfg.get('we_addon_name') or ''}» ({need:g} ج.م).\n"
-                  "اشحن رصيد الحساب من برنامج My WE أو الموقع عشان الشحن التلقائي يفضل شغال.", 720)
-        return True
-    return False
-
-
 def _we_plan_state():
     try:
         return _json.loads(_we_get().get("we_plan_state") or "{}")
@@ -3052,7 +2967,7 @@ def _we_connect(cfg):
         _we_set(we_state=_json.dumps(st, ensure_ascii=False), we_session="")
         _we_alert("critical", "WE محتاج تسجيل دخول",
                   "اكتب الكود اللي في الصورة (اتبعتت على تيليجرام — رد عليها بالكود) أو من «خطوط WE» في برنامج المدير — "
-                  "المتابعة والشحن التلقائي واقفين لحد ما تدخل.", 60)
+                  "المتابعة والتنبيهات واقفين لحد ما تدخل.", 60)
         _we_tg_captcha(c.image)
         raise WEError("محتاج كود الصورة (كابتشا) — اتبعتت على تيليجرام")
     _we_set(we_session=_json.dumps(we.export(), ensure_ascii=False))
@@ -3083,117 +2998,41 @@ def we_check(force_renew=False):
             st.pop("alert_sent", None)
         st.pop("captcha", None)
         sub = body.get("subscriber") or {}
-        if cfg.get("we_addon_inst"):
-            try:
-                p = next((o["price"] for o in we.addons() if o["offerId"] == cfg["we_addon_inst"]), None)
-                if p:
-                    st["addon_price"] = p
-            except WEError:
-                pass
         st.update(checked_at=now(), last_error="", balance=bal, quota=qt,
                   customer=(body.get("customer") or {}).get("custName"),
                   plan=sub.get("primaryOfferingEnName") or sub.get("primaryOfferingName"))
-        # الكمية الكلية: لو المدير محددها نحسب النسبة عليها (المتبقي ÷ الكلية)، وإلا من WE
-        try:
-            tot_set = float(cfg.get("we_total_gb") or 0)
-        except ValueError:
-            tot_set = 0
-        if tot_set > 0 and qt.get("remaining_gb") is not None:
-            qt["percent"] = max(0.0, min(100.0, round(qt["remaining_gb"] / tot_set * 100, 1)))
-            qt["total_gb_we"] = qt.get("total_gb")
-            qt["total_gb"] = tot_set
-            qt["total_custom"] = True
-            st["quota"] = qt
-        pct = qt.get("percent")
-        thr = float(cfg.get("we_threshold") or 10)
-        warn = float(cfg.get("we_warn") or 20)
-        result = {"ok": True, "percent": pct, "balance": bal}
-
-        low = pct is not None and pct <= thr
-        # مرة واحدة لكل نزول تحت الحد: بعد الشحن ما نشحنش تاني إلا لما النسبة تطلع فوق الحد بـ 5% وترجع تنزل
-        if pct is not None and pct > thr + 5:
-            st.pop("renewed_at", None)
-        want = force_renew or (low and cfg.get("we_auto") == "1" and not st.get("renewed_at"))
         try:
             st["plan_info"] = we.plan()
         except WEError:
             pass
         _we_set(we_state=_json.dumps(st, ensure_ascii=False))
         try:
-            _we_plan_remind(cfg, st.get("plan_info"), bal, st.get("addon_price"))
+            _we_plan_remind(cfg, st.get("plan_info"), bal, 0)
         except Exception as e:  # noqa
             log.warning("we plan remind: %s", e)
 
-        if want:
-            inst = cfg.get("we_addon_inst")
-            if not inst:
-                _we_alert("critical", "مفيش باقة إضافية مختارة للشحن",
-                          f"الكمية {pct}% — اختار الباقة الإضافية من صفحة خطوط WE في برنامج المدير", 30)
-                return result
-            price = None
-            try:
-                price = next((o["price"] for o in we.addons() if o["offerId"] == inst), None)
-            except WEError:
-                pass
-            if price and bal < price:
-                _we_alert("critical", "رصيد حساب WE مش كفاية للشحن",
-                          f"الخط {cfg['we_number']}: الكمية {pct}% والرصيد {bal:g} ج.م، والباقة "
-                          f"«{cfg.get('we_addon_name') or ''}» بـ {price:g} ج.م.\n"
-                          "اشحن رصيد الحساب بالفيزا من موقع أو برنامج WE — البرنامج هيكمّل الشحن لوحده بعدها.", 10)
-                result.update(renewed=False, insufficient=True)
-                return result
-            try:
-                r = we.renew(inst)
-            except WEError as e:
-                r = {"ok": False, "error": str(e)}
-            if not r.get("ok") and not r.get("insufficient") and _we_browser_ready():
-                # WE بيرفض الشراء من غير توقيعات المتصفح → نشتري من الموقع نفسه بمتصفح حقيقي
-                _we_log("info", f"الشراء المباشر اترفض ({r.get('error')}) — بجرّب من المتصفح")
-                rb = _we_browser_buy(cfg)
-                if rb.get("ok"):
-                    r = {"ok": True, "name": cfg.get("we_addon_name") or r.get("name"), "price": r.get("price"),
-                         "order": rb.get("order")}
-                elif rb.get("insufficient"):
-                    r = {"ok": False, "insufficient": True}
-                else:
-                    r = {"ok": False, "error": f"{r.get('error')} — والمتصفح: {rb.get('error')}"}
-            st = _we_state()
-            if r.get("ok"):
-                st["renewed_at"] = now()
-                _we_set(we_state=_json.dumps(st, ensure_ascii=False))
-                _we_clear_alert()
-                _we_alert("info", "اتشحنت باقة WE الإضافية ✓",
-                          f"الخط {cfg['we_number']}: «{r.get('name')}»" + (f" بـ {r['price']:g} ج.م" if r.get("price") else "")
-                          + f" — الكمية كانت {pct}%")
-                _we_clear_alert()
-                try:
-                    _we_balance_low(cfg, _we_state(), we.balance(), price)
-                except WEError:
-                    pass
-                result.update(renewed=True)
-            elif r.get("insufficient"):
-                _we_alert("critical", "رصيد حساب WE مش كفاية للشحن",
-                          f"الخط {cfg['we_number']}: الكمية {pct}% — WE رفض الشحن لأن الرصيد ({bal:g} ج.م) مش كفاية.\n"
-                          "اشحن رصيد الحساب بالفيزا من موقع أو برنامج WE — البرنامج هيكمّل الشحن لوحده بعدها.", 10)
-                result.update(renewed=False, insufficient=True)
-            else:
-                _we_alert("critical", "فشل شحن باقة WE",
-                          f"الخط {cfg['we_number']}: {r.get('error')}\n"
-                          "اشحن الباقة بإيدك من هنا: https://my.te.eg/echannel/#/tomoreaddon", 30)
-                result.update(renewed=False, error=r.get("error"))
+        # تنبيهات بمجموع الجيجات المتبقية في الحساب (الأساسية + أي باقات إضافية)
+        rem = qt.get("remaining_gb")
+        try:
+            warn_gb = float(cfg.get("we_warn_gb") or 200)
+            crit_gb = float(cfg.get("we_crit_gb") or 50)
+        except ValueError:
+            warn_gb, crit_gb = 200.0, 50.0
+        result = {"ok": True, "remaining_gb": rem, "balance": bal}
+        link = "\nاشحن من هنا: https://my.te.eg/echannel/#/tomoreaddon"
+        if rem is None:
             return result
-
-        if low:
-            if cfg.get("we_auto") != "1":
-                _we_alert("critical", "باقة WE قربت تخلص", f"الخط {cfg['we_number']}: فاضل {pct}% "
-                          f"({qt['remaining_gb']:g} من {qt['total_gb']:g} جيجا) — الشحن التلقائي مقفول", 30)
-        elif pct is not None and pct <= warn:
-            _we_alert("warn", "باقة WE قربت تخلص",
-                      f"الخط {cfg['we_number']}: فاضل {pct}% ({qt['remaining_gb']:g} من {qt['total_gb']:g} جيجا)")
-        elif not _we_balance_low(cfg, st, bal, None):
+        if rem <= crit_gb:
+            _we_alert("critical", "باقة WE هتخلص!",
+                      f"الخط {cfg['we_number']}: فاضل {rem:g} جيجا بس (الحد الأخير {crit_gb:g} جيجا) — اشحن دلوقتي." + link, 30)
+            result["level"] = "critical"
+        elif rem <= warn_gb:
+            _we_alert("warn", "باقة WE بتقل",
+                      f"الخط {cfg['we_number']}: فاضل {rem:g} جيجا (حد التنبيه الأول {warn_gb:g} جيجا)." + link, 12 * 60)
+            result["level"] = "warn"
+        else:
             _we_clear_alert()
         return result
-
 
 def _we_keepalive():
     """طلب خفيف كل 4 دقايق عشان جلسة WE ما تنتهيش (ونتجنب الكابتشا)."""
@@ -3238,21 +3077,18 @@ def we_status():
     st = _we_state()
     return {
         "settings": {"number": cfg.get("we_number", ""), "has_password": bool(cfg.get("we_password")),
-                     "auto": cfg.get("we_auto") == "1", "threshold": float(cfg.get("we_threshold") or 10),
-                     "warn": float(cfg.get("we_warn") or 20), "addon_inst": cfg.get("we_addon_inst", ""),
-                     "addon_name": cfg.get("we_addon_name", ""), "interval": int(cfg.get("we_interval") or 15),
+                     "warn_gb": float(cfg.get("we_warn_gb") or 200), "crit_gb": float(cfg.get("we_crit_gb") or 50),
+                     "interval": int(cfg.get("we_interval") or 15),
                      "tg_chat": cfg.get("tg_chat", ""), "has_tg_token": bool(cfg.get("tg_token")),
                      "mail_host": cfg.get("mail_host", ""), "mail_port": int(cfg.get("mail_port") or 587),
                      "mail_user": cfg.get("mail_user", ""), "mail_to": cfg.get("mail_to", ""),
                      "has_mail_pass": bool(cfg.get("mail_pass")),
-                     "bal_packs": float(cfg.get("we_bal_packs") or 0),
-                     "total_gb": float(cfg.get("we_total_gb") or 0),
                      "plan_remind": cfg.get("we_plan_remind") == "1",
                      "plan_days": float(cfg.get("we_plan_days") or 3)},
         "plan": st.get("plan_info"),
         "plan_alert": {k: v for k, v in _we_plan_state().items() if k in ("level", "title", "text")} or None,
         "state": {k: st.get(k) for k in ("checked_at", "last_error", "balance", "quota", "customer", "plan",
-                                         "renewed_at", "alert", "addon_price")},
+                                         "alert")},
         "need_captcha": bool(st.get("captcha")),
         "session": bool(cfg.get("we_session")),
         "log": [dict(r) for r in q("SELECT at, level, text FROM we_log ORDER BY id DESC LIMIT 40")],
@@ -3262,11 +3098,8 @@ def we_status():
 class WESettingsIn(BaseModel):
     number: Optional[str] = None
     password: Optional[str] = None     # فاضي = سيب القديم
-    auto: Optional[bool] = None
-    threshold: Optional[float] = None
-    warn: Optional[float] = None
-    addon_inst: Optional[str] = None
-    addon_name: Optional[str] = None
+    warn_gb: Optional[float] = None      # أول تنبيه لما مجموع الجيجات يوصل للرقم ده
+    crit_gb: Optional[float] = None      # التنبيه الأخير الشديد
     interval: Optional[int] = None
     tg_token: Optional[str] = None     # فاضي = سيب القديم
     tg_chat: Optional[str] = None
@@ -3275,10 +3108,8 @@ class WESettingsIn(BaseModel):
     mail_user: Optional[str] = None
     mail_pass: Optional[str] = None    # فاضي = سيب القديم
     mail_to: Optional[str] = None
-    bal_packs: Optional[float] = None    # نبّهني لما الرصيد يقل عن تمن كام باقة (0 = مقفول)
     plan_remind: Optional[bool] = None   # تذكير بتجديد الباقة الأساسية (من غير تجديد تلقائي)
     plan_days: Optional[float] = None    # قبل الميعاد بكام يوم
-    total_gb: Optional[float] = None     # الكمية الكلية بالجيجا اللي النسبة بتتحسب عليها (0 = زي ما WE بيقول)
 
 
 @app.put("/api/manager/we/settings", dependencies=[Depends(manager_auth)])
@@ -3288,18 +3119,14 @@ def we_settings(body: WESettingsIn):
         kv["we_number"] = body.number.strip()
     if body.password:
         kv["we_password"] = body.password
-    if body.auto is not None:
-        kv["we_auto"] = "1" if body.auto else "0"
-    if body.threshold is not None:
-        if not 1 <= body.threshold <= 90:
-            raise HTTPException(400, "حد الشحن لازم يكون من 1% لـ 90%")
-        kv["we_threshold"] = f"{body.threshold:g}"
-    if body.warn is not None:
-        kv["we_warn"] = f"{body.warn:g}"
-    if body.addon_inst is not None:
-        kv["we_addon_inst"] = body.addon_inst
-    if body.addon_name is not None:
-        kv["we_addon_name"] = body.addon_name
+    w = body.warn_gb if body.warn_gb is not None else float(_we_get().get("we_warn_gb") or 200)
+    c = body.crit_gb if body.crit_gb is not None else float(_we_get().get("we_crit_gb") or 50)
+    if c < 0 or w < 0 or c > w:
+        raise HTTPException(400, "التنبيه الأخير لازم يكون أقل من (أو يساوي) التنبيه الأول")
+    if body.warn_gb is not None:
+        kv["we_warn_gb"] = f"{body.warn_gb:g}"
+    if body.crit_gb is not None:
+        kv["we_crit_gb"] = f"{body.crit_gb:g}"
     if body.interval is not None:
         kv["we_interval"] = str(max(5, min(int(body.interval), 240)))
     if body.tg_token:
@@ -3320,10 +3147,6 @@ def we_settings(body: WESettingsIn):
             kv["we_plan_state"] = "{}"
     if body.plan_days is not None:
         kv["we_plan_days"] = f"{max(0, min(body.plan_days, 30)):g}"
-    if body.total_gb is not None:
-        kv["we_total_gb"] = f"{max(0, min(body.total_gb, 1000000)):g}"
-    if body.bal_packs is not None:
-        kv["we_bal_packs"] = f"{max(0, min(body.bal_packs, 20)):g}"
     _we_set(**kv)
     return we_status()
 
@@ -3331,24 +3154,6 @@ def we_settings(body: WESettingsIn):
 @app.post("/api/manager/we/check", dependencies=[Depends(manager_auth)])
 def we_check_now():
     return {"result": we_check(), **we_status()}
-
-
-@app.post("/api/manager/we/renew", dependencies=[Depends(manager_auth)])
-def we_renew_now():
-    return {"result": we_check(force_renew=True), **we_status()}
-
-
-@app.get("/api/manager/we/offerings", dependencies=[Depends(manager_auth)])
-def we_offerings():
-    cfg = _we_get()
-    if not cfg.get("we_number") or not cfg.get("we_password"):
-        raise HTTPException(400, "سجّل رقم الخط والباسورد الأول")
-    try:
-        we = _we_connect(cfg)
-        offs = we.addons()
-    except WEError as e:
-        raise HTTPException(502, str(e))
-    return {"data": [{k: v for k, v in o.items() if k != "_raw"} for o in offs]}
 
 
 @app.post("/api/manager/we/telegram-test", dependencies=[Depends(manager_auth)])
@@ -3718,11 +3523,3 @@ def bk_delete(name: str):
         os.remove(path)
     return _bk_view()
 
-
-@app.post("/api/manager/we/browser-test", dependencies=[Depends(manager_auth)])
-def we_browser_test():
-    """تجربة المتصفح: يدخل ويوصل لرسالة تأكيد الشراء ويدوس Cancel (مفيش شراء)."""
-    if not _we_browser_ready():
-        raise HTTPException(400, "المتصفح مش متسطب على السيرفر (playwright + chromium)")
-    cfg = _we_get()
-    return _we_browser_buy(cfg, dry=True)
