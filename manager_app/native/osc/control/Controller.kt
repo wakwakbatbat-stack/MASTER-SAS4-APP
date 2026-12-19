@@ -65,7 +65,10 @@ internal class Controller(internal val bridge: SharedBridge) {
             kill(isReconnectionEnabled) {
                 val header = "OSC: ERR_UNEXPECTED"
                 bridge.service.logWriter?.report(header + "\n" + throwable.stackTraceToString())
-                bridge.service.notifyError(header)
+                // تشخيص: نوع الخطأ وأول سطرين من مكانه في الكود (من غير أي بيانات دخول)
+                val at = throwable.stackTrace.filter { it.className.startsWith("kittoku") }.take(2)
+                    .joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }
+                bridge.service.notifyError("$header | ${throwable.javaClass.simpleName}: ${throwable.message ?: ""} @ $at")
             }
         }
     }
