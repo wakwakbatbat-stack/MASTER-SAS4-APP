@@ -477,7 +477,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   bool _keepAlive = true;
   List<Map> _diag = [];
-  int? _diagAt, _diagOff;
+  int? _diagAt, _diagOff, _diagBeat;
 
   Future<void> _loadDiag() async {
     final p = await Settings.prefs();
@@ -489,6 +489,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     _keepAlive = p.getBool('keep_alive') ?? true;
     _diagAt = int.tryParse(p.getString('notif_listener_at') ?? '');
     _diagOff = int.tryParse(p.getString('notif_listener_off') ?? '');
+    _diagBeat = int.tryParse(p.getString('notif_listener_beat') ?? '');
     if (mounted) setState(() {});
   }
 
@@ -504,9 +505,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     final on = DateTime.fromMillisecondsSinceEpoch(_diagAt!);
     final off = _diagOff == null ? null : DateTime.fromMillisecondsSinceEpoch(_diagOff!);
     final stopped = off != null && off.isAfter(on);
+    // النبضة: الخدمة بتكتب كل 30 ثانية — لو قدمت يبقى واقفة حتى لو النظام قايل إنها متوصلة
+    final beat = _diagBeat == null ? null : DateTime.fromMillisecondsSinceEpoch(_diagBeat!);
+    if (!stopped && beat != null && DateTime.now().difference(beat).inMinutes >= 3) {
+      return 'خدمة القراءة مش شغالة دلوقتي (آخر مرة اشتغلت ${beat.toString().substring(0, 16)}) — '
+          'البرنامج بيحاول يشغّلها لوحده، أو دوس «إعادة تشغيل خدمة القراءة»';
+    }
     return stopped
         ? 'خدمة القراءة وقفت ${off.toString().substring(0, 16)} — دوس «إعادة تشغيل خدمة القراءة»'
-        : 'خدمة القراءة شغالة من ${on.toString().substring(0, 16)}';
+        : 'خدمة القراءة شغالة من ${on.toString().substring(0, 16)}'
+            '${beat != null ? ' • آخر فحص ${_hm(_diagBeat)}' : ''}';
   }
 
   String _diagResult(String r) {
@@ -515,12 +523,13 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     if (r == 'summary') return 'إشعار تجميعي (اتساب)';
     if (r == 'empty') return 'إشعار فاضي';
     if (r == 'dup') return 'متكرر (اتبعت قبل كده)';
+    if (r == 'rebind') return 'خدمة القراءة كانت واقفة — اتعمل لها إعادة تشغيل تلقائي';
     if (r.startsWith('queued')) return 'اتحفظ ومتبعتش: ${r.substring(r.indexOf(':') + 1)} — هيتبعت لما السيرفر يرد';
     return r;
   }
 
   String _appName(String pkg) =>
-      '${_apps.firstWhere((a) => a['package'] == pkg, orElse: () => {'name': pkg})['name']}';
+      pkg == 'listener' ? 'خدمة القراءة' : '${_apps.firstWhere((a) => a['package'] == pkg, orElse: () => {'name': pkg})['name']}';
 
   Widget _appPicker(String title, IconData icon, Set<String> selected, String key) => ListTile(
         contentPadding: EdgeInsets.zero,

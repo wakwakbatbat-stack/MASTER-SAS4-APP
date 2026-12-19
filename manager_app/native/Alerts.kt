@@ -24,6 +24,7 @@ object Alerts {
     private const val SUSPECT_ID = 4404
     private const val WE_ID = 4406
     private const val SIG_ID = 4407
+    private const val LISTENER_ID = 4408
 
     @Synchronized
     fun check(context: Context) {
@@ -108,6 +109,14 @@ object Alerts {
         side(context, j.optInt("sig", 0), j.optString("sig_sig", ""), "sig_sig", SIG_ID,
             { _ -> (if (j.optString("sig_level") == "critical") "🚨 " else "⚠️ ") + title },
             j.optString("sig_text", "") + "\nافتح «إشارة الوصلات» في برنامج المدير")
+    }
+
+    /** تنبيه: قراءة الإشعارات واقفة على الموبايل ده (التحويلات مش هتتأكد لوحدها) */
+    fun listenerDown(context: Context, down: Boolean) {
+        side(context, if (down) 1 else 0, if (down) "down" else "", "listener_sig", LISTENER_ID,
+            { _ -> "🚨 قراءة الإشعارات واقفة" },
+            "التحويلات مش بتتقري دلوقتي. البرنامج بيحاول يشغّلها لوحده — لو التنبيه فضل: " +
+                "افتح المدير ← الإعدادات ← «إعادة تشغيل خدمة القراءة»، أو اقفل قراءة الإشعارات للمدير وافتحها تاني.")
     }
 
     private fun side(context: Context, count: Int, key: String, stateKey: String, id: Int,

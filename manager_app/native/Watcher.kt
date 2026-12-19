@@ -28,6 +28,7 @@ object Checker {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             try { Forwarder.flush(context, prefs) } catch (e: Exception) { }
             try { Alerts.check(context) } catch (e: Exception) { }
+            try { ListenerGuard.check(context) } catch (e: Exception) { }
         } finally {
             running = false
         }
@@ -85,13 +86,7 @@ class KeepAlive : Service() {
     private val loop = object : Runnable {
         override fun run() {
             Thread { try { Checker.run(applicationContext) } catch (e: Exception) { } }.start()
-            // خدمة قراءة الإشعارات وقفت؟ نطلب من النظام يرجّعها
-            if (!NotifListener.connected && Build.VERSION.SDK_INT >= 24) {
-                try {
-                    android.service.notification.NotificationListenerService.requestRebind(
-                        android.content.ComponentName(applicationContext, NotifListener::class.java))
-                } catch (e: Exception) { }
-            }
+            // خدمة قراءة الإشعارات وقفت (حتى لو النظام مش قايل)؟ الحارس بيرجّعها وينبّه — جوه Checker.run
             handler.postDelayed(this, 60_000)
         }
     }

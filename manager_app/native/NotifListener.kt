@@ -20,6 +20,16 @@ import java.net.URL
 class NotifListener : NotificationListenerService() {
     companion object {
         @Volatile var connected = false
+        /** آخر مرة الخدمة اشتغلت فعلًا (كل 30 ثانية) — لو قدمت يبقى الخدمة واقفة حتى لو connected */
+        @Volatile var lastBeat = 0L
+    }
+
+    private fun beat() {
+        lastBeat = System.currentTimeMillis()
+        try {
+            getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit()
+                .putString("flutter.notif_listener_beat", lastBeat.toString()).apply()
+        } catch (e: Exception) { }
     }
     private val recent = LinkedHashMap<String, Long>()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -34,11 +44,13 @@ class NotifListener : NotificationListenerService() {
                 } catch (e: Exception) { }
             }.start()
             scanActive()   // أي إشعار فات (النظام ما ندهش علينا وقت الزحمة) بيتقري من الموجود في الشريط
+            beat()
             handler.postDelayed(this, 30_000)
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        lastBeat = System.currentTimeMillis()
         handle(sbn)
         // وقت الزحمة النظام ممكن يجمّع/يأخّر النداءات: نراجع كل الإشعارات الموجودة في الشريط كمان
         handler.removeCallbacks(scanLater)
@@ -220,6 +232,7 @@ class NotifListener : NotificationListenerService() {
     /** لما النظام يشغّل الخدمة (بعد ريستارت أو فتح الشاشة) ابعت المتأجل */
     override fun onListenerConnected() {
         connected = true
+        lastBeat = System.currentTimeMillis()
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         prefs.edit().putString("flutter.notif_listener_at", System.currentTimeMillis().toString()).apply()
         Thread { try { Forwarder.flush(this, prefs) } catch (e: Exception) { } }.start()
@@ -382,6 +395,50 @@ object Forwarder {
 
 
 /** سجل تشخيص: كل إشعار وصل للخدمة واتعمل فيه إيه (آخر 40) — بيظهر في الإعدادات */
+/**
+ * حارس خدمة قراءة الإشعارات: أحيانًا (بعد تحديث البرنامج أو من توفير البطارية) الخدمة بتقف
+ * من غير ما النظام يقول — فالإشعارات مابتتقريش خالص. كل دقيقة بنشيّك على «نبضة» الخدمة:
+ * لو وقفت أكتر من دقيقتين ونص → إعادة تشغيل تلقائي، ولو فضلت واقفة 5 دقايق → تنبيه للمدير.
+ * بيشتغل بس على الموبايل اللي قراءة الإشعارات مفعّلة عليه ومختار فيه برامج محافظ.
+ */
+object ListenerGuard {
+    @Volatile private var downSince = 0L
+    @Volatile private var lastFix = 0L
+
+    @Synchronized
+    fun check(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val sel = (prefs.getString("flutter.notif_pkgs_vodafone", "") ?: "") + (prefs.getString("flutter.notif_pkgs_instapay", "") ?: "")
+            val access = (android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: "")
+                .contains(context.packageName)
+            val t = System.currentTimeMillis()
+            if (!access || sel.isBlank()) { downSince = 0; Alerts.listenerDown(context, false); return }
+            val alive = NotifListener.connected && t - NotifListener.lastBeat < 150_000
+            if (alive) { downSince = 0; Alerts.listenerDown(context, false); return }
+            if (downSince == 0L) downSince = t
+            if (t - lastFix > 3 * 60_000L) {
+                lastFix = t
+                restart(context)
+                Diag.log(prefs, "listener", "rebind", "")
+            }
+            if (t - downSince > 5 * 60_000L) Alerts.listenerDown(context, true)
+        } catch (e: Exception) { }
+    }
+
+    fun restart(context: Context) {
+        try {
+            val cn = android.content.ComponentName(context, NotifListener::class.java)
+            val pm = context.packageManager
+            pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP)
+            pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP)
+            if (Build.VERSION.SDK_INT >= 24) NotificationListenerService.requestRebind(cn)
+        } catch (e: Exception) { }
+    }
+}
+
 object Diag {
     @Synchronized
     fun log(prefs: SharedPreferences, pkg: String, result: String, title: String) {
