@@ -51,6 +51,15 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
     private val bufferSize = bridge.sslTerminal!!.getApplicationBufferSize() + MAX_MRU + 8 // MAX_MRU + 8 for fragment
 
     private var jobMain: Job? = null
+    /** تشخيص: آخر باكت اتقرت صح (نوعها وحجمها) — بيظهر مع الخطأ عشان نعرف الميكروتيك بعت إيه */
+    private var lastOk = "none"
+
+    private fun hexAt(buffer: ByteBuffer, n: Int): String {
+        val sb = StringBuilder()
+        val end = minOf(buffer.limit(), buffer.position() + n)
+        for (i in buffer.position() until end) sb.append("%02X".format(buffer.get(i)))
+        return sb.toString()
+    }
 
     internal var lcpMailbox: Channel<LCPConfigureFrame>? = null
     internal var papMailbox: Channel<PAPFrame>? = null
@@ -139,7 +148,8 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
 
                     else -> {
                         bridge.controlMailbox.send(
-                            ControlMessage(Where.INCOMING, Result.ERR_INVALID_PACKET_SIZE)
+                            ControlMessage(Where.INCOMING, Result.ERR_INVALID_PACKET_SIZE,
+                                "size=$size rem=${buffer.remaining()} bytes=${hexAt(buffer, 24)} last=$lastOk")
                         )
                         return@launch
                     }
@@ -151,6 +161,9 @@ internal class IncomingManager(internal val bridge: SharedBridge) {
                 }
 
                 sstpTimer.tick()
+
+                lastOk = "t=%04X s=%d p=%s".format(buffer.probeShort(0).toInt() and 0xFFFF, size,
+                    if (size >= 9) "%04X/%02X".format(buffer.probeShort(6).toInt() and 0xFFFF, buffer.probeByte(8).toInt() and 0xFF) else "-")
 
                 when (buffer.probeShort(0)) {
                     SSTP_PACKET_TYPE_DATA -> {

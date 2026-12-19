@@ -244,7 +244,9 @@ internal class Controller(internal val bridge: SharedBridge) {
             }
 
             bridge.service.logWriter?.report(log)
-            bridge.service.notifyError(header)
+            // خطأ في قراءة الباكتات: نعرض التفاصيل (البايتات) عشان نعرف السبب من غير تخمين
+            bridge.service.notifyError(if (received.from == Where.INCOMING && received.supplement != null)
+                "$header | ${received.supplement}" else header)
         }
 
         return false
