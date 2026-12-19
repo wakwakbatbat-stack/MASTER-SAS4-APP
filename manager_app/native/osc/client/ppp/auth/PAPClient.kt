@@ -37,8 +37,10 @@ internal class PAPClient(private val bridge: SharedBridge) {
                     }
 
                     PAP_CODE_AUTHENTICATE_NAK -> {
+                        val why = (received as? kittoku.osc.unit.ppp.auth.PAPAuthenticateAcknowledgement)
+                            ?.message?.toString(Charsets.UTF_8)?.trim().orEmpty()
                         bridge.controlMailbox.send(
-                            ControlMessage(Where.PAP, Result.ERR_AUTHENTICATION_FAILED)
+                            ControlMessage(Where.PAP, Result.ERR_AUTHENTICATION_FAILED, why.ifEmpty { null })
                         )
                     }
                 }
@@ -49,8 +51,9 @@ internal class PAPClient(private val bridge: SharedBridge) {
     private suspend fun sendPAPRequest(id: Byte) {
         PAPAuthenticateRequest().also {
             it.id = id
-            it.idFiled = bridge.HOME_USERNAME.toByteArray(Charsets.US_ASCII)
-            it.passwordFiled = bridge.HOME_PASSWORD.toByteArray(Charsets.US_ASCII)
+            // UTF-8 بدل US_ASCII: أي حرف مش إنجليزي في الباسورد كان بيتبعت «?» فالدخول يترفض
+            it.idFiled = bridge.HOME_USERNAME.toByteArray(Charsets.UTF_8)
+            it.passwordFiled = bridge.HOME_PASSWORD.toByteArray(Charsets.UTF_8)
 
             bridge.sslTerminal!!.send(it.toByteBuffer())
         }

@@ -48,12 +48,14 @@ internal abstract class PAPAuthenticateAcknowledgement : PAPFrame() {
     override val length: Int
         get() = headerSize + (if (message.isEmpty()) 0 else message.size + 1)
 
-    private var message = ByteArray(0)
+    internal var message = ByteArray(0)
 
     override fun read(buffer: ByteBuffer) {
         readHeader(buffer)
 
-        when (val remaining = length - headerSize) {
+        // الطول من الهيدر اللي وصل (givenLength) — قبل كده كان بيحسبه من رسالة لسه فاضية،
+        // فرسالة السبب («Login incorrect») ماكانتش بتتقري وتبوّظ قراية الباكت اللي بعدها
+        when (val remaining = givenLength - headerSize) {
             0 -> {}
             in 1..Int.MAX_VALUE -> {
                 val messageLength = buffer.get().toIntAsUByte()
