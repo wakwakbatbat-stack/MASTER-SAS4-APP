@@ -66,6 +66,7 @@ class Native {
   static Future<bool> sstpConnect() async => (await _ch.invokeMethod<bool>('sstpConnect')) ?? false;
   static Future<void> sstpDisconnect() => _ch.invokeMethod('sstpDisconnect');
   static Future<void> sstpTrustCert() => _ch.invokeMethod('sstpTrustCert');
+  static Future<void> sstpClearCerts() => _ch.invokeMethod('sstpClearCerts');
   /// اختيار ملف من الموبايل: {name, bytes} أو null لو اتلغى
   static Future<Map?> pickFile() => _ch.invokeMethod<Map>('pickFile');
   static Future<void> rebindListener() => _ch.invokeMethod('rebindListener').catchError((_) => null);

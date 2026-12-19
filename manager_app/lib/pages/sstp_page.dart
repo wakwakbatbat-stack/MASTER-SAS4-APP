@@ -120,6 +120,7 @@ class _SstpPageState extends State<SstpPage> {
         'pass': a['pass'],
         'verify': a['verify'] == true,
         'allTraffic': a['allTraffic'] == true,
+        'auth': a['auth'] ?? 'auto',
       });
       final ok = await Native.sstpConnect();
       if (!ok && mounted) snack(context, 'لازم توافق على إذن الـ VPN علشان يتصل', error: true);
@@ -178,6 +179,24 @@ class _SstpPageState extends State<SstpPage> {
     await _store();
   }
 
+  Future<void> _clearCerts() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('مسح الشهادة المحفوظة'),
+        content: const Text('هتتمسح بصمة شهادة السيرفر، وأول اتصال جاي هيحفظ الشهادة من جديد.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('امسح')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await Native.sstpClearCerts();
+    await _poll();
+    if (mounted) snack(context, 'اتمسحت ✓');
+  }
+
   Future<void> _trustNew() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -226,8 +245,13 @@ class _SstpPageState extends State<SstpPage> {
                 if (!_connected && _error.isNotEmpty)
                   Text('آخر خطأ: $_error', textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: kStRed)),
                 if (_pin.isNotEmpty)
-                  Text('بصمة شهادة السيرفر المحفوظة: ${_pin.substring(0, _pin.length < 23 ? _pin.length : 23)}…',
-                      textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 11, color: kMuted)),
+                  Row(children: [
+                    Expanded(
+                      child: Text('بصمة شهادة السيرفر المحفوظة: ${_pin.substring(0, _pin.length < 23 ? _pin.length : 23)}…',
+                          textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 11, color: kMuted)),
+                    ),
+                    TextButton(onPressed: _clearCerts, child: const Text('امسح الشهادة', style: TextStyle(fontSize: 12))),
+                  ]),
                 if (!_connected && _pinNew.isNotEmpty && _error.contains('CERT_PATH'))
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -311,6 +335,7 @@ class _AccountFormState extends State<_AccountForm> {
   late final _pass = TextEditingController(text: '${widget.initial?['pass'] ?? ''}');
   late bool _verify = widget.initial?['verify'] == true;
   late bool _all = widget.initial?['allTraffic'] == true;
+  late String _auth = '${widget.initial?['auth'] ?? 'auto'}';
   bool _showPass = false;
 
   Widget _field(TextEditingController c, String label, {bool number = false, bool pass = false, String? hint, bool ltr = true}) =>
@@ -347,6 +372,7 @@ class _AccountFormState extends State<_AccountForm> {
       'pass': _pass.text,
       'verify': _verify,
       'allTraffic': _all,
+      'auth': _auth,
     });
   }
 
@@ -374,6 +400,18 @@ class _AccountFormState extends State<_AccountForm> {
             title: const Text('التحقق من شهادة السيرفر'),
             subtitle: const Text('سيبه مقفول لو الميكروتيك بشهادة عاملها بنفسه — البرنامج بيحفظ شهادته من أول اتصال '
                 'ومش بيقبل غيرها بعد كده', style: TextStyle(fontSize: 12)),
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: _auth,
+            decoration: const InputDecoration(
+                labelText: 'طريقة الدخول',
+                helperText: 'لو ظهر MSCHAPV2: ERR_AUTHENTICATION_FAILED والباسورد صح جرّب PAP'),
+            items: const [
+              DropdownMenuItem(value: 'auto', child: Text('تلقائي (PAP أو MSCHAPv2)')),
+              DropdownMenuItem(value: 'pap', child: Text('PAP بس')),
+              DropdownMenuItem(value: 'mschap2', child: Text('MSCHAPv2 بس')),
+            ],
+            onChanged: (v) => setState(() => _auth = v ?? 'auto'),
           ),
           const SizedBox(height: 10),
           FilledButton.icon(

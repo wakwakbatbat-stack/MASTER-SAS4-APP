@@ -27,7 +27,12 @@ object Sstp {
             // افتراضي: شبكة الميكروتيك بس (العناوين الخاصة) والنت يفضل من خط الموبايل
             putBoolean(OscPrefKey.ROUTE_DO_ADD_DEFAULT_ROUTE.name, all)
             putBoolean(OscPrefKey.ROUTE_DO_ROUTE_PRIVATE_ADDRESSES.name, !all)
-            putStringSet(OscPrefKey.PPP_AUTH_PROTOCOLS.name, setOf("PAP", "MSCHAPv2"))
+            // طريقة الدخول: تلقائي (اللي الميكروتيك يطلبه) أو PAP بس أو MSCHAPv2 بس
+            putStringSet(OscPrefKey.PPP_AUTH_PROTOCOLS.name, when (a["auth"] as? String) {
+                "pap" -> setOf("PAP")
+                "mschap2" -> setOf("MSCHAPv2")
+                else -> setOf("PAP", "MSCHAPv2")
+            })
             putBoolean(OscPrefKey.RECONNECTION_ENABLED.name, true)
             putString(OscPrefKey.RECONNECTION_COUNT.name, "5")
             putString(OscPrefKey.RECONNECTION_INTERVAL.name, "10")
@@ -50,6 +55,14 @@ object Sstp {
                 (p.getString(OscPrefKey.SSL_PORT.name, null) ?: "443"), ""),
             "pinNew" to p.getString("_SSTP_PIN_NEW", ""),
         )
+    }
+
+    /** مسح كل بصمات الشهادات المحفوظة (الاتصال الجاي يحفظ الشهادة من جديد) */
+    fun clearCerts(c: Context) {
+        val p = prefs(c)
+        val e = p.edit()
+        p.all.keys.filter { it.startsWith("_SSTP_PIN_") }.forEach { e.remove(it) }
+        e.putString("_LAST_ERROR", "").apply()
     }
 
     /** المدير وافق على شهادة السيرفر الجديدة: نمسح البصمة المحفوظة والاتصال الجاي يحفظ الجديدة */
