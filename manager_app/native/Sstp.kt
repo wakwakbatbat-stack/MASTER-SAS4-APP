@@ -46,7 +46,18 @@ object Sstp {
             "connected" to p.getBoolean(OscPrefKey.ROOT_STATE.name, false),
             "status" to p.getString(OscPrefKey.HOME_STATUS.name, ""),
             "error" to p.getString("_LAST_ERROR", ""),
+            "pin" to p.getString("_SSTP_PIN_" + (p.getString(OscPrefKey.HOME_HOSTNAME.name, "") ?: "").lowercase() + ":" +
+                (p.getString(OscPrefKey.SSL_PORT.name, null) ?: "443"), ""),
+            "pinNew" to p.getString("_SSTP_PIN_NEW", ""),
         )
+    }
+
+    /** المدير وافق على شهادة السيرفر الجديدة: نمسح البصمة المحفوظة والاتصال الجاي يحفظ الجديدة */
+    fun trustNewCert(c: Context) {
+        val p = prefs(c)
+        val host = (p.getString(OscPrefKey.HOME_HOSTNAME.name, "") ?: "").lowercase()
+        val port = p.getString(OscPrefKey.SSL_PORT.name, null) ?: "443"
+        p.edit().remove("_SSTP_PIN_$host:$port").remove("_SSTP_PIN_NEW").putString("_LAST_ERROR", "").apply()
     }
 
     fun connect(c: Context) {

@@ -24,6 +24,8 @@ class _SstpPageState extends State<SstpPage> {
   bool _busy = false;
   String _status = '';
   String _error = '';
+  String _pin = '';
+  String _pinNew = '';
   String _activeUser = '';
   String _activeHost = '';
   Timer? _t;
@@ -87,6 +89,8 @@ class _SstpPageState extends State<SstpPage> {
         _connected = m['connected'] == true;
         _status = '${m['status'] ?? ''}';
         _error = '${m['error'] ?? ''}';
+        _pin = '${m['pin'] ?? ''}';
+        _pinNew = '${m['pinNew'] ?? ''}';
         _activeUser = '${m['user'] ?? ''}';
         _activeHost = '${m['host'] ?? ''}';
       });
@@ -174,6 +178,26 @@ class _SstpPageState extends State<SstpPage> {
     await _store();
   }
 
+  Future<void> _trustNew() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('شهادة السيرفر اتغيّرت'),
+        content: Text('البصمة الجديدة:\n$_pinNew\n\n'
+            'وافق بس لو إنت اللي غيّرت شهادة SSTP على الميكروتيك. '
+            'تقدر تقارنها بـ fingerprint في: /certificate print detail'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('أيوه أنا غيّرتها')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await Native.sstpTrustCert();
+    await _poll();
+    if (mounted) snack(context, 'تمام — دوس اتصال تاني');
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = _connected ? _activeIndex : -1;
@@ -201,6 +225,18 @@ class _SstpPageState extends State<SstpPage> {
                   Text(_status, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: kMuted)),
                 if (!_connected && _error.isNotEmpty)
                   Text('آخر خطأ: $_error', textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: kStRed)),
+                if (_pin.isNotEmpty)
+                  Text('بصمة شهادة السيرفر المحفوظة: ${_pin.substring(0, _pin.length < 23 ? _pin.length : 23)}…',
+                      textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 11, color: kMuted)),
+                if (!_connected && _pinNew.isNotEmpty && _error.contains('CERT_PATH'))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      onPressed: _trustNew,
+                      icon: const Icon(Icons.verified_user_outlined, size: 18),
+                      label: const Text('ثق في شهادة السيرفر الجديدة'),
+                    ),
+                  ),
               ]),
             ),
             if (_connected)
@@ -336,7 +372,8 @@ class _AccountFormState extends State<_AccountForm> {
             value: _verify,
             onChanged: (v) => setState(() => _verify = v),
             title: const Text('التحقق من شهادة السيرفر'),
-            subtitle: const Text('سيبه مقفول لو الميكروتيك بشهادة عاملها بنفسه', style: TextStyle(fontSize: 12)),
+            subtitle: const Text('سيبه مقفول لو الميكروتيك بشهادة عاملها بنفسه — البرنامج بيحفظ شهادته من أول اتصال '
+                'ومش بيقبل غيرها بعد كده', style: TextStyle(fontSize: 12)),
           ),
           const SizedBox(height: 10),
           FilledButton.icon(

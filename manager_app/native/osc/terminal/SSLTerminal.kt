@@ -46,6 +46,7 @@ import javax.net.ssl.SSLEngineResult
 import javax.net.ssl.SSLSession
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 
 private const val HTTP_DELIMITER = "\r\n"
@@ -120,12 +121,60 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
         return tmFactory.trustManagers
     }
 
+    /** رسالة لو شهادة السيرفر مش هي المحفوظة (التثبيت) */
+    @Volatile private var pinError: String? = null
+
+    /**
+     * «التحقق من شهادة السيرفر» مقفول (الميكروتيك بشهادة عاملها بنفسه):
+     * أول اتصال بيحفظ بصمة شهادة السيرفر (SHA-256)، وبعد كده بيقبل نفس الشهادة دي بس.
+     * لو الشهادة اتغيّرت → رفض، والمدير يقرر من صفحة SSTP «ثق في الشهادة الجديدة».
+     * الشهادات الموثوقة من النظام (زي Let's Encrypt) بتتقبل عادي.
+     */
+    private fun pinningTrustManager(): X509TrustManager {
+        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        tmf.init(null as KeyStore?)
+        val system = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+        val key = "_SSTP_PIN_${sslHostname.lowercase()}:$sslPort"
+        return object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                system.checkClientTrusted(chain, authType)
+            }
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                if (chain.isNullOrEmpty()) throw CertificateException("no server certificate")
+                try {
+                    system.checkServerTrusted(chain, authType)
+                    return
+                } catch (e: CertificateException) { }
+                val fp = java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+                    .joinToString(":") { "%02X".format(it) }
+                val saved = bridge.prefs.getString(key, null)
+                if (saved == null) {
+                    bridge.prefs.edit().putString(key, fp).putString("_SSTP_PIN_LAST", fp).apply()
+                    return
+                }
+                if (saved != fp) {
+                    bridge.prefs.edit().putString("_SSTP_PIN_NEW", fp).apply()
+                    pinError = "شهادة السيرفر اتغيّرت عن المحفوظة (بصمة جديدة $fp)"
+                    throw CertificateException("pinned certificate mismatch")
+                }
+                bridge.prefs.edit().putString("_SSTP_PIN_LAST", fp).apply()
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers
+        }
+    }
+
     private suspend fun establishSSL(): Boolean {
         val sslContext = if (getBooleanPrefValue(OscPrefKey.SSL_DO_SPECIFY_CERT, bridge.prefs)) {
             val managers = createTrustManagers() ?: return false
 
             SSLContext.getInstance(selectedVersion).also {
                 it.init(null, managers, null)
+            }
+        } else if (!getBooleanPrefValue(OscPrefKey.SSL_DO_VERIFY, bridge.prefs)) {
+            SSLContext.getInstance(if (selectedVersion == "DEFAULT") "TLS" else selectedVersion).also {
+                it.init(null, arrayOf<TrustManager>(pinningTrustManager()), null)
             }
         } else {
             SSLContext.getDefault()
@@ -170,7 +219,12 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
 
         try {
             startSSLHandshake()
-        } catch (e: CertificateException) {
+        } catch (e: Exception) {
+            pinError?.let {
+                bridge.controlMailbox.send(ControlMessage(Where.CERT_PATH, Result.ERR_VERIFICATION_FAILED, it))
+                return false
+            }
+            if (e !is CertificateException) throw e
             val cause = e.cause
             if (cause is CertPathValidatorException) {
                 notifyUntrustedCertificate(cause.certPath.certificates[0])
@@ -356,7 +410,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
             it.setSmallIcon(android.R.drawable.ic_lock_lock)
             it.setAutoCancel(true)
             it.setContentTitle("شهادة سيرفر SSTP مش موثوقة")
-            it.setContentText("اقفل «التحقق من الشهادة» في إعدادات SSTP لو السيرفر بشهادة الميكروتيك نفسه ($basename)")
+            it.setContentText("شغّال «التحقق من الشهادة» والسيرفر بشهادة مش موثوقة ($basename) — اقفل التحقق لو دي شهادة الميكروتيك نفسه")
             it.setStyle(NotificationCompat.BigTextStyle())
         }.build().also {
             bridge.service.tryNotify(it, NOTIFICATION_CERTIFICATE_ID)

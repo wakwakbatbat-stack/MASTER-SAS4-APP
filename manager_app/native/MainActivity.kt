@@ -62,6 +62,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "sstpGet" -> result.success(Sstp.get(applicationContext))
+                "sstpTrustCert" -> { Sstp.trustNewCert(applicationContext); result.success(null) }
                 "pickFile" -> {
                     // اختيار ملف (باك أب نازل من تيليجرام مثلاً) من غير أي مكتبة
                     pendingPick?.success(null)
