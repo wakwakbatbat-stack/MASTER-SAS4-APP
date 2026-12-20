@@ -42,6 +42,10 @@ object Checker {
 class Watcher : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        if (intent.action == ACTION_DISMISS) {   // إشعار WE اتمسح — مايرجعش غير مع بيانات جديدة
+            Alerts.onDismissed(app, intent.getStringExtra("key") ?: return)
+            return
+        }
         if (intent.action == ACTION_REPOST) KeepAlive.start(app)   // إشعار اتمسح من الشريط — يرجع
         schedule(app)
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
@@ -56,6 +60,7 @@ class Watcher : BroadcastReceiver() {
     companion object {
         private const val EVERY_MS = 2 * 60 * 1000L
         const val ACTION_REPOST = "com.master.manager.REPOST"
+        const val ACTION_DISMISS = "com.master.manager.DISMISS"
 
         fun schedule(context: Context) {
             try {

@@ -43,7 +43,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } on SasException catch (e) {
       setState(() => _error = e.message);
     } catch (e) {
-      setState(() => _error = 'حصل خطأ: $e');
+      setState(() => _error = 'حصل خطأ — اتأكد من النت وجرّب تاني');
     } finally {
       if (mounted) setState(() => _loading = false);
     }

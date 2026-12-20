@@ -69,11 +69,25 @@ class TopupApi {
       }
       if (res.statusCode >= 400) {
         final msg = j is Map ? (j['detail'] ?? j['message'])?.toString() : null;
-        throw SasException(msg ?? 'خطأ (${res.statusCode})', unauthorized: res.statusCode == 401);
+        throw SasException(msg != null ? SasApi.arabic(msg) : 'حصل خطأ في السيرفر — جرّب تاني بعد شوية',
+            unauthorized: res.statusCode == 401);
       }
       return j;
     }
     throw SasException('خدمة الشحن بالتحويل مش متاحة دلوقتي، جرّب بعد شوية', network: true);
+  }
+
+  /// ترجمة لوحة SAS للعربي + بلاغ الرسايل اللي ملهاش ترجمة (مرة واحدة عند فتح البرنامج)
+  Future<void> loadArabic() async {
+    if (!enabled) return;
+    try {
+      final j = await _req('GET', '/api/i18n');
+      final m = j is Map ? j['ar'] : null;
+      if (m is Map) SasApi.sasArabic = m.map((k, v) => MapEntry('$k'.toLowerCase(), '$v'));
+    } catch (_) {}
+    SasApi.onUntranslated = (msg) {
+      _req('POST', '/api/client-error', {'msg': msg, 'where': 'app'}).then((_) {}, onError: (_) {});
+    };
   }
 
   Future<Map<String, dynamic>> paymentInfo() async => Map<String, dynamic>.from(await _req('GET', '/api/payment-info') as Map);

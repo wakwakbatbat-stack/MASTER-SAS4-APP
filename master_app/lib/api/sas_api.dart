@@ -154,6 +154,33 @@ class SasApi {
     'rsp_success': 'تمت العملية بنجاح',
   };
 
+  /// ترجمة لوحة SAS نفسها للعربي (بتيجي من سيرفر الشحن: /api/i18n) — للرسايل اللي مش في القايمة فوق
+  static Map<String, String> sasArabic = {};
+
+  /// بيتنده لما رسالة ملهاش ترجمة: بتتبعت للسيرفر وتظهر للمدير عشان تتضاف
+  static void Function(String msg)? onUntranslated;
+
+  static final RegExp _arabic = RegExp('[\u0600-\u06FF]');
+
+  /// أي رسالة من السيرفر → عربي. اللي ملوش ترجمة معروفة: رسالة عربي عامة + بلاغ للمدير.
+  static String arabic(String raw) {
+    final key = raw.trim();
+    if (key.isEmpty) return 'العملية ماتمتش';
+    if (_arabic.hasMatch(key)) return key; // عربي أصلًا
+    final low = key.toLowerCase();
+    final known = _messages[key] ?? _messages[low] ?? sasArabic[low] ?? sasArabic['messages.$low'];
+    if (known != null) return known;
+    if (low.contains('balance') || low.contains('credit')) return 'الرصيد غير كافي';
+    if (low.contains('password')) return 'كلمة السر غلط';
+    if (low.contains('expired')) return 'منتهي الصلاحية';
+    if (low.contains('not found')) return 'مش موجود';
+    if (low.contains('in progress') || low.contains('too many')) return 'فيه عملية شغالة — استنى دقيقة وجرّب تاني';
+    try {
+      onUntranslated?.call(key);
+    } catch (_) {}
+    return 'العملية ماتمتش — لو المشكلة اتكررت كلّم الدعم';
+  }
+
   static String? translateMessage(dynamic body) {
     if (body is! Map) return null;
     // أخطاء التحقق (Laravel 422): نعرض أول سبب فعلي بدل "The given data was invalid"
@@ -161,11 +188,10 @@ class SasApi {
     if (errs is Map && errs.isNotEmpty) {
       final first = errs.values.first;
       final txt = first is List && first.isNotEmpty ? '${first.first}' : '$first';
-      return '${errs.keys.first}: $txt';
+      return _arabic.hasMatch(txt) ? txt : 'البيانات اللي اتكتبت مش صحيحة — راجعها وجرّب تاني';
     }
     final m = body['message'] ?? body['error'] ?? body['msg'];
     if (m == null) return null;
-    final key = m.toString();
-    return _messages[key] ?? key.replaceAll('rsp_', '').replaceAll('_', ' ');
+    return arabic(m.toString());
   }
 }

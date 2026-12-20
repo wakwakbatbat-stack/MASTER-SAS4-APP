@@ -99,6 +99,9 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
+/// التبويب المفتوح دلوقتي في الشاشة الرئيسية (صفحة المشتركين بتحدّث نفسها بس وهي ظاهرة)
+final homeTab = ValueNotifier<int>(0);
+
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _index = 0;
   Timer? _timer;
@@ -174,7 +177,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       body: IndexedStack(index: _index, children: const [UsersPage(), ProfilesPage(), RequestsPage(), SmsPage(), SettingsPage()]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: (i) {
+          homeTab.value = i;
+          setState(() => _index = i);
+        },
         labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         destinations: const [
           NavigationDestination(icon: Icon(Icons.people_outline), selectedIcon: Icon(Icons.people), label: 'المشتركين'),

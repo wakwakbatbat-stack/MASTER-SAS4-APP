@@ -98,9 +98,11 @@ object Alerts {
     private fun checkWe(context: Context, j: JSONObject) {
         if (!j.has("we")) return
         val title = j.optString("we_title", "تنبيه خطوط WE")
+        // إشعار WE ينفع يتمسح — ومايرجعش غير لما بيانات الخط تتحدّث بأرقام جديدة (we_data)
         side(context, j.optInt("we", 0), j.optString("we_sig", ""), "we_sig", WE_ID,
             { _ -> (if (j.optString("we_level") == "critical") "🚨 " else "⚠️ ") + title },
-            j.optString("we_text", "") + "\nافتح «خطوط WE» في برنامج المدير")
+            j.optString("we_text", "") + "\nافتح «خطوط WE» في برنامج المدير",
+            dismissData = j.optString("we_data", "-"))
     }
 
     private fun checkSig(context: Context, j: JSONObject) {
@@ -120,13 +122,18 @@ object Alerts {
     }
 
     private fun side(context: Context, count: Int, key: String, stateKey: String, id: Int,
-                     title: (Int) -> String, text: String) {
+                     title: (Int) -> String, text: String, dismissData: String? = null) {
         val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (count <= 0 || key.isEmpty() || key == "0") {
             nm.cancel(id)
-            state.edit().putString(stateKey, "").apply()
+            state.edit().putString(stateKey, "").putString("dismissed_$stateKey", "").apply()
             return
+        }
+        // إشعار ينفع يتمسح: لو المدير مسحه على نفس البيانات → مايظهرش لحد ما البيانات تتغيّر
+        if (dismissData != null) {
+            state.edit().putString("data_$stateKey", dismissData).apply()
+            if (state.getString("dismissed_$stateKey", "") == dismissData) return
         }
         val changed = key != state.getString(stateKey, "")   // جديد = صفارة، غير كده الإشعار يفضل ظاهر بس
         if (changed) state.edit().putString(stateKey, key).apply()
@@ -147,12 +154,23 @@ object Alerts {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(!changed)
             .setAutoCancel(false)
-            .setOngoing(true)
-            .setDeleteIntent(repostIntent(context, id))
+            .setOngoing(dismissData == null)
+            .setDeleteIntent(if (dismissData == null) repostIntent(context, id) else dismissIntent(context, id, stateKey))
             .setContentIntent(pi)
             .build()
         try { nm.notify(id, n) } catch (e: SecurityException) { }
         if (changed) beep()
+    }
+
+    /** المدير مسح إشعار من النوع اللي ينفع يتمسح: نحفظ البيانات اللي اتمسح عليها */
+    fun dismissIntent(context: Context, code: Int, stateKey: String): PendingIntent =
+        PendingIntent.getBroadcast(context, 1900 + code,
+            Intent(context, Watcher::class.java).setAction(Watcher.ACTION_DISMISS).putExtra("key", stateKey),
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+
+    fun onDismissed(context: Context, stateKey: String) {
+        val state = context.getSharedPreferences("manager_alerts", Context.MODE_PRIVATE)
+        state.edit().putString("dismissed_$stateKey", state.getString("data_$stateKey", "") ?: "").apply()
     }
 
     /** لو المدير مسح الإشعار من الشريط: يرجع تاني على طول (بيتشال من جوه البرنامج بس) */

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -24,6 +26,8 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
   String _state = 'all'; // all | online | offline | disabled
   String _cond = 'any'; // any | debt | expired_days | expired_traffic | negative
   final _searchCtrl = TextEditingController();
+  Timer? _auto;
+  bool _busy = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -33,9 +37,28 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
     super.initState();
     _profile = widget.initialProfile;
     _load();
+    // تحديث تلقائي كل 30 ثانية — بس والصفحة ظاهرة قدامك (مش في تبويب تاني، ومفيش صفحة فوقها، والبرنامج مفتوح)
+    _auto = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_visible()) _load(refresh: true);
+    });
+  }
+
+  bool _visible() {
+    if (!mounted || _busy) return false;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    // الصفحة لما تتفتح من صفحة الباقات بتبقى صفحة لوحدها — غير كده لازم تبويب المشتركين يكون المفتوح
+    return widget.initialProfile != null || homeTab.value == 0;
+  }
+
+  @override
+  void dispose() {
+    _auto?.cancel();
+    super.dispose();
   }
 
   Future<void> _load({bool refresh = false}) async {
+    _busy = true;
     try {
       final list = await Api.list('/api/manager/users${refresh ? '?refresh=true' : ''}');
       if (!mounted) return;
@@ -50,6 +73,8 @@ class _UsersPageState extends State<UsersPage> with AutomaticKeepAliveClientMixi
         _error = e.message;
         _loading = false;
       });
+    } finally {
+      _busy = false;
     }
   }
 

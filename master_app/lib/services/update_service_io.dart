@@ -105,7 +105,7 @@ class _UpdateDialogState extends State<_UpdateDialog> with WidgetsBindingObserve
       _file = path;
       await _install();
     } catch (e) {
-      if (mounted) setState(() => _error = 'فشل التحميل: ${e.toString().replaceFirst('Exception: ', '')}');
+      if (mounted) setState(() => _error = 'فشل تحميل التحديث — اتأكد من النت وجرّب تاني');
     } finally {
       client.close();
       if (mounted) setState(() => _busy = false);

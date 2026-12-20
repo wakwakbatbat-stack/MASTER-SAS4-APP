@@ -180,6 +180,49 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         trailing: ok ? null : TextButton(onPressed: onFix, child: const Text('تفعيل')),
       );
 
+  Future<void> _clientErrors() async {
+    List list = [];
+    try {
+      final j = await Api.req('GET', '/api/manager/client-errors') as Map;
+      list = (j['data'] as List?) ?? [];
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+      return;
+    }
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('رسايل من غير ترجمة'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: list.isEmpty
+              ? const Text('مفيش — كل الرسايل اللي ظهرت للعملاء كانت بالعربي ✓')
+              : ListView(shrinkWrap: true, children: [
+                  for (final e in list.cast<Map>())
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: SelectableText('${e['msg']}', textDirection: TextDirection.ltr),
+                      subtitle: Text('اتكررت ${e['n']} مرة'),
+                    ),
+                ]),
+        ),
+        actions: [
+          if (list.isNotEmpty)
+            TextButton(
+              onPressed: () async {
+                await Api.req('DELETE', '/api/manager/client-errors');
+                if (c.mounted) Navigator.pop(c);
+              },
+              child: const Text('امسح القايمة'),
+            ),
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('تمام')),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
@@ -201,6 +244,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           subtitle: const Text('نسخ تلقائي للسيرفر كل كام ساعة + إرسال على تيليجرام + استرجاع'),
           trailing: const Icon(Icons.chevron_left),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BackupPage())),
+        ),
+      ),
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.translate, color: kAccent),
+          title: const Text('رسايل أخطاء العملاء من غير ترجمة'),
+          subtitle: const Text('رسايل جات للعميل بالإنجليزي — العميل شاف رسالة عربي عامة. ابعتها عشان تتضاف ترجمتها'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: _clientErrors,
         ),
       ),
       CardBox(

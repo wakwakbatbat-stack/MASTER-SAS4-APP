@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'api/topup_api.dart';
 import 'config.dart';
 import 'platform/http_setup.dart';
 import 'screens/home_screen.dart';
@@ -12,6 +13,7 @@ Future<void> main() async {
   setupHttp();
   WidgetsFlutterBinding.ensureInitialized();
   final loggedIn = await Session.restore();
+  TopupApi.instance.loadArabic(); // من غير انتظار
   runApp(MasterApp(loggedIn: loggedIn));
 }
 

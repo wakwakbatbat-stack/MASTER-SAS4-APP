@@ -788,6 +788,9 @@ def pending_count():
                suspect_last=f"{sus[0]['amount'] or 0:g} {CURRENCY} — {sus[0]['sender'] or ''}" if sus else "")
     try:   # تنبيه خطوط WE (قرب الخلوص / الرصيد مش كفاية)
         a = _we_state().get("alert")
+        # we_data: بيتغيّر بس لما بيانات الخط تتحدّث بأرقام جديدة — المدير لو مسح الإشعار مايرجعش غير لما يتغيّر
+        _q = _we_state().get("quota") or {}
+        out["we_data"] = "%s|%s" % (_q.get("remaining_gb"), _we_state().get("balance"))
         if a:
             sent = (_we_state().get("alert_sent") or {}).get("at", 0)
             out.update(we=1, we_sig=f"{a['level']}|{a['title']}|{sent}", we_title=a["title"], we_text=a["text"],
@@ -3995,3 +3998,112 @@ def _sig_pending():
     sig = ";".join("%s:%s:%s" % (r["id"], r["level"], r["alert_at"] or 0) for r in rows)
     return {"sig": len(rows), "sig_sig": sig, "sig_level": "critical" if crit else "warn",
             "sig_title": "تنبيه إشارة الوصلات (%d)" % len(rows), "sig_text": "\n".join(lines)}
+
+
+# ═══════════════════════ ترجمة رسايل الأخطاء للعميل ═══════════════════════
+# برنامج العميل بيكلّم SAS مباشرة، وبعض ردود SAS بتيجي بالإنجليزي (مفاتيح rsp_… أو جمل).
+# بدل ما نخمّن الترجمة: نقرا ملفات الترجمة العربي بتاعة لوحة SAS نفسها من على الجهاز (نفس اللي اللوحة بتعرضه)،
+# والرسايل اللي مالهاش ترجمة بتتسجّل عند المدير عشان تتضاف.
+_I18N = {"at": 0, "map": {}}
+_AR_RE = re.compile("[\u0600-\u06FF]")
+
+
+def _flatten_i18n(d, prefix, out):
+    for k, v in d.items():
+        if isinstance(v, dict):
+            _flatten_i18n(v, prefix + str(k) + ".", out)
+        elif isinstance(v, str) and _AR_RE.search(v):
+            out[(prefix + str(k)).lower()] = v
+            out.setdefault(str(k).lower(), v)
+
+
+def _sas_arabic_map():
+    if _I18N["map"] and now() - _I18N["at"] < 6 * 3600:
+        return _I18N["map"]
+    found = {}
+    root = "/opt/sas4/site"
+    try:
+        for base, dirs, files in os.walk(root):
+            if base.count(os.sep) - root.count(os.sep) > 7:
+                dirs[:] = []
+                continue
+            dirs[:] = [x for x in dirs if x not in ("node_modules", "vendor", "storage", ".git")]
+            for fn in files:
+                low = fn.lower()
+                if not low.endswith(".json") or not (low.startswith("ar") or "/ar/" in base.lower() + "/"):
+                    continue
+                path = os.path.join(base, fn)
+                try:
+                    if os.path.getsize(path) > 3 * 1024 * 1024:
+                        continue
+                    with open(path, encoding="utf-8") as f:
+                        data = _json.load(f)
+                    if isinstance(data, dict):
+                        _flatten_i18n(data, "", found)
+                except Exception:  # noqa
+                    continue
+    except Exception as e:  # noqa
+        log.warning("sas i18n: %s", e)
+    _I18N.update(at=now(), map=found)
+    return found
+
+
+@app.get("/api/i18n")
+def client_i18n(response: Response):
+    """ترجمة رسايل SAS للعربي (من ملفات لوحة SAS نفسها) — برنامج العميل بيستخدمها للرسايل اللي مش عنده"""
+    response.headers["Cache-Control"] = "max-age=3600"
+    return {"ar": _sas_arabic_map()}
+
+
+class ClientErrIn(BaseModel):
+    msg: str
+    where: Optional[str] = None
+
+
+_cerr_last = {}
+
+
+@app.post("/api/client-error")
+def client_error(body: ClientErrIn, request: _Req):
+    """برنامج العميل بيبلّغ عن رسالة خطأ ملهاش ترجمة عربي (بيظهر للعميل رسالة عربي عامة)"""
+    ip = request.client.host if request.client else "-"
+    t = now()
+    if t - _cerr_last.get(ip, 0) < 10:
+        return {"ok": True}
+    _cerr_last[ip] = t
+    msg = (body.msg or "").strip()[:300]
+    if not msg:
+        return {"ok": True}
+    r = q("SELECT value FROM settings WHERE key='client_errors'", one=True)
+    try:
+        lst = _json.loads(r["value"]) if r and r["value"] else []
+    except ValueError:
+        lst = []
+    for e in lst:
+        if e.get("msg") == msg:
+            e["n"] = int(e.get("n") or 0) + 1
+            e["at"] = t
+            e["where"] = (body.where or "")[:60]
+            break
+    else:
+        lst.insert(0, {"msg": msg, "where": (body.where or "")[:60], "at": t, "n": 1})
+    lst.sort(key=lambda e: -int(e.get("at") or 0))
+    q("INSERT INTO settings(key, value, updated_at) VALUES('client_errors', ?, ?) "
+      "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+      (_json.dumps(lst[:60], ensure_ascii=False), t), commit=True)
+    return {"ok": True}
+
+
+@app.get("/api/manager/client-errors", dependencies=[Depends(manager_auth)])
+def manager_client_errors():
+    r = q("SELECT value FROM settings WHERE key='client_errors'", one=True)
+    try:
+        return {"data": _json.loads(r["value"]) if r and r["value"] else []}
+    except ValueError:
+        return {"data": []}
+
+
+@app.delete("/api/manager/client-errors", dependencies=[Depends(manager_auth)])
+def manager_client_errors_clear():
+    q("DELETE FROM settings WHERE key='client_errors'", commit=True)
+    return {"data": []}
