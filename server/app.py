@@ -2888,16 +2888,16 @@ def _tg_group_msg(mchat, m, text):
         frm = m.get("from") or {}
         if g.get("users") and str(frm.get("id")) not in [str(x) for x in g["users"]]:
             return
+        # Reply على الصورة، أو رسالة عادية لو البوت بيشوف رسايل الجروب (Privacy مقفول في BotFather)
         reply_to = (m.get("reply_to_message") or {}).get("message_id")
-        if not reply_to:
-            return
         who = (frm.get("first_name") or "") + ((" " + frm["last_name"]) if frm.get("last_name") else "")
         if _tg_captcha_answer(text, mchat, reply_to, who.strip() or "جروب"):
             return
         # كابتشا دخول السيرفر لحساب WE
         st = _we_state()
         cap = st.get("captcha") or {}
-        if cap.get("key") and str((cap.get("tg_msgs") or {}).get(mchat)) == str(reply_to):
+        if cap.get("key") and mchat in {str(k) for k in (cap.get("tg_msgs") or {})} and \
+                (reply_to is None or str((cap.get("tg_msgs") or {}).get(mchat)) == str(reply_to)):
             ok, msg = _we_login_code(cap["key"], text)
             if ok:
                 _tg_broadcast_text("✓ اتحلت" + (f" (رد {who.strip()})" if who.strip() else ""))
@@ -4297,8 +4297,8 @@ def _tg_broadcast_text(text, groups=True):
         _tg_to(chat, "sendMessage", {"text": text})
 
 
-_CAP_CAPTION = ("🔐 مطلوب كود الصورة لتسجيل الدخول على WE\n"
-                "اكتب الحروف/الأرقام اللي في الصورة كـ «رد» (Reply) على الصورة دي.")
+_CAP_CAPTION = ("من فضلك ادخل بيانات الصورة التى امامك بدقة\n"
+                "(الأحسن تكتبها كرد «Reply» على الصورة — أول رد صح بس اللي بيتاخد)")
 
 
 def _ag_alert(level, title, text, repeat_minutes=0):
@@ -4878,7 +4878,7 @@ def _tg_captcha_answer(code, chat, reply_to, who):
     c = st.get("captcha") or {}
     if c.get("id") and not c.get("answer") and c.get("status") in ("waiting", "wrong"):
         msgs = {str(k): v for k, v in (c.get("msgs") or {}).items()}
-        if reply_to is None or msgs.get(str(chat)) == reply_to:
+        if str(chat) in msgs and (reply_to is None or msgs.get(str(chat)) == reply_to):
             c.update(answer=code, by=who, status="answered")
             st["captcha"] = c
             _ag_save(st)
