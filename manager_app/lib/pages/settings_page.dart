@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
+import 'agent_page.dart';
 import 'backup_page.dart';
 import 'sstp_page.dart';
 import 'updates_page.dart';
@@ -244,6 +245,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           subtitle: const Text('نسخ تلقائي للسيرفر كل كام ساعة + إرسال على تيليجرام + استرجاع'),
           trailing: const Icon(Icons.chevron_left),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BackupPage())),
+        ),
+      ),
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.bolt, color: kAccent),
+          title: const Text('الشحن الآلي لـ WE'),
+          subtitle: const Text('كمبيوتر ويندوز بيشحن الباقة الإضافية لوحده — ترتيب الدفع، الحدود، جروبات الكابتشا'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentPage())),
         ),
       ),
       CardBox(
