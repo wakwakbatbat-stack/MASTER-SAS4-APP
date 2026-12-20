@@ -71,6 +71,24 @@ def ask_captcha_factory(srv):
     return ask
 
 
+def arabic_error(e):
+    """أخطاء المتصفح بالعربي (والأصل صغير بين قوسين عشان التشخيص)"""
+    t = str(e)
+    low = t.lower()
+    if "has been closed" in low or "target closed" in low:
+        msg = "كروم اتقفل أثناء الشحن — اتأكد إن نافذة كروم اللي فتحتها من شاشة الإعداد مقفولة"
+    elif "timeout" in low:
+        msg = "صفحة WE ماحمّلتش أو العنصر ماظهرش في الوقت — النت بطيء أو الموقع واقع"
+    elif "net::err" in low:
+        msg = "مقدرتش أفتح موقع WE — اتأكد من النت على الكمبيوتر"
+    elif "executable doesn't exist" in low or "browsertype.launch" in low:
+        msg = "المتصفح مش متسطب — شغّل ملف التسطيب تاني"
+    else:
+        msg = "حصل خطأ في برنامج الشحن"
+    first = t.strip().splitlines()[0][:120] if t.strip() else ""
+    return f"{msg} ({first})" if first else msg
+
+
 def run_job(cfg, srv, job):
     """الشحن بالترتيب — بيرجّع التقرير اللي بيتبعت للسيرفر"""
     steps, topups = [], []
@@ -80,9 +98,21 @@ def run_job(cfg, srv, job):
     br = we_flow.WeBrowser(log, config.secret(cfg, "claude_key") if job.get("ai") else "")
     shot = None
     try:
-        br.start()
         ask = ask_captcha_factory(srv)
-        br.login(cfg["we_number"], config.secret(cfg, "we_password"), ask)
+        for attempt in range(3):   # لو كروم اتقفل في النص (أو فيه نسخة تانية فاتحة نفس الملف) يتفتح تاني
+            try:
+                br.start()
+                br.login(cfg["we_number"], config.secret(cfg, "we_password"), ask)
+                break
+            except Exception as e:  # noqa
+                if "closed" not in str(e).lower() or attempt == 2:
+                    raise
+                log(f"كروم اتقفل ({e}) — بفتحه تاني")
+                try:
+                    br.stop()
+                except Exception:  # noqa
+                    pass
+                time.sleep(5)
         if ask.last_id:
             srv.call("POST", f"/api/agent/captcha/{ask.last_id}/result", json={"ok": True})
         for method in job.get("pay_order") or ["balance"]:
@@ -143,7 +173,7 @@ def run_job(cfg, srv, job):
         except Exception:  # noqa
             pass
         return {"ok": False, "steps": steps, "card_topups": topups, "screenshot": shot,
-                "error": f"حصل خطأ في برنامج الشحن: {e}"}
+                "error": arabic_error(e)}
     finally:
         try:
             br.stop()

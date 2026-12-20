@@ -84,6 +84,37 @@ class WeBrowser:
                                     if k in ("csrftoken", "channelid", "isselfcare", "iscoporate", "ismobile",
                                              "languagecode", "content-type", "accept")}
 
+    def settle(self, extra=2.0):
+        """يستنى الصفحة تحمّل كاملة: load + مفيش طلبات شغالة + موقع WE (Angular) يخلّص رسم الصفحة"""
+        p = self.page
+        for state, t in (("domcontentloaded", 60000), ("load", 60000), ("networkidle", 45000)):
+            try:
+                p.wait_for_load_state(state, timeout=t)
+            except Exception:  # noqa
+                pass
+        try:   # علامة التحميل بتاعة الموقع (spinner) تختفي
+            p.wait_for_function("""() => !Array.from(document.querySelectorAll(
+                '.spinner, .loader, .loading, mat-spinner, mat-progress-spinner, .ngx-spinner-overlay, [class*=spinner]'))
+                .some(e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+                             return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; })""",
+                                timeout=45000)
+        except Exception:  # noqa
+            pass
+        time.sleep(extra)
+
+    def goto(self, url):
+        self.page.goto(url, wait_until="domcontentloaded", timeout=90000)
+        self.settle()
+
+    def ready(self, loc, timeout=60000):
+        """العنصر ظاهر وجاهز قبل ما نتعامل معاه"""
+        loc.wait_for(state="visible", timeout=timeout)
+        try:
+            loc.scroll_into_view_if_needed(timeout=5000)
+        except Exception:  # noqa
+            pass
+        return loc
+
     def shot(self):
         return "data:image/jpeg;base64," + base64.b64encode(self.page.screenshot(type="jpeg", quality=70)).decode()
 
@@ -107,14 +138,10 @@ class WeBrowser:
 
     # ------------------------------------------------------------------ تسجيل الدخول
     def logged_in(self):
-        self.page.goto(ADDONS, wait_until="domcontentloaded")
-        try:
-            self.page.wait_for_load_state("networkidle", timeout=20000)
-        except Exception:  # noqa
-            pass
+        self.goto(ADDONS)
         login = self.page.locator("#login_loginid_input_01")
         try:
-            login.wait_for(state="visible", timeout=8000)
+            login.wait_for(state="visible", timeout=15000)
             return False
         except Exception:  # noqa
             return True
@@ -126,8 +153,9 @@ class WeBrowser:
         p = self.page
         wrong = False
         for attempt in range(6):
-            p.locator("#login_loginid_input_01").fill(number)
-            t = p.locator("#login_input_type_01")
+            self.settle(1)
+            self.ready(p.locator("#login_loginid_input_01")).fill(number)
+            t = self.ready(p.locator("#login_input_type_01"))
             try:
                 if t.evaluate("e => e.tagName") == "SELECT":
                     t.select_option(label="Internet")
@@ -136,11 +164,12 @@ class WeBrowser:
                     p.get_by_text("Internet", exact=True).first.click()
             except Exception as e:  # noqa
                 self.log(f"نوع الخدمة: {e}")
-            p.locator("#login_password_input_01").fill(password)
+            self.ready(p.locator("#login_password_input_01")).fill(password)
             img = p.locator("img[src^='data:image']").first
             has_cap = False
-            try:
-                has_cap = img.is_visible(timeout=3000)
+            try:   # صورة الكابتشا بتاخد وقت تتحمّل من captcha.te.eg
+                img.wait_for(state="visible", timeout=10000)
+                has_cap = True
             except Exception:  # noqa
                 pass
             if has_cap:
@@ -150,9 +179,10 @@ class WeBrowser:
                     raise FlowError("محدش رد على الكابتشا")
                 box = self._captcha_input()
                 box.fill(code)
-            p.locator("#login-withecare").click()
+            self.ready(p.locator("#login-withecare")).click()
             try:
-                p.locator("#login_loginid_input_01").wait_for(state="hidden", timeout=20000)
+                p.locator("#login_loginid_input_01").wait_for(state="hidden", timeout=45000)
+                self.settle()
                 self.log("اتسجل الدخول ✓")
                 return
             except Exception:  # noqa
@@ -176,9 +206,10 @@ class WeBrowser:
     def buy_addon(self, name, price, test):
         """بيرجّع (ok, رسالة). في وضع التجربة بيوقف قبل Confirm ويدوس Cancel."""
         p = self.page
-        p.goto(ADDONS, wait_until="domcontentloaded")
+        self.goto(ADDONS)
         try:
-            p.get_by_text(name, exact=False).first.wait_for(timeout=40000)
+            p.get_by_text(name, exact=False).first.wait_for(timeout=60000)
+            self.settle(1)
         except Exception:  # noqa
             raise FlowError(f"مش لاقي باقة «{name}» في صفحة الإضافات")
         card = self._offer_card(name)
@@ -194,10 +225,11 @@ class WeBrowser:
                 btn = None
         if btn is None:
             btn = self._ai(f"the Subscribe button of the add-on offer named '{name}'", must_contain=[name])
-        btn.click()
+        self.ready(btn).click()
         confirm = p.get_by_role("button", name=re.compile(r"^\s*(confirm|تأكيد)\s*$", re.I)).last
         try:
-            confirm.wait_for(state="visible", timeout=15000)
+            confirm.wait_for(state="visible", timeout=30000)
+            time.sleep(1.5)
         except Exception:  # noqa
             confirm = self._ai("the Confirm button of the subscription confirmation dialog")
             if not re.search(r"confirm|تأكيد|yes|نعم", confirm.inner_text() or "", re.I):
@@ -265,11 +297,7 @@ class WeBrowser:
         """الطلب الحقيقي بتاع الموقع (paymentWithSavedCard) من جوه الصفحة بجلسة الموقع.
         الـ CVV بيروح لـ WE بس — مش بيتسجل ولا بيتبعت لأي حتة تانية."""
         if not self.api_headers.get("csrftoken"):
-            self.page.goto(HOME, wait_until="domcontentloaded")
-            try:
-                self.page.wait_for_load_state("networkidle", timeout=20000)
-            except Exception:  # noqa
-                pass
+            self.goto(HOME)
         if not self.api_headers.get("csrftoken"):
             raise FlowError("مش لاقي جلسة الموقع (csrftoken) — سجّل الدخول تاني")
         n = number[1:] if number.startswith("0") else number
