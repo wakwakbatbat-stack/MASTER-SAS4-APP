@@ -167,7 +167,9 @@ def run_job(cfg, srv, job):
         return {"ok": False, "steps": steps, "card_topups": topups, "screenshot": shot,
                 "error": "كل طرق الدفع فشلت"}
     except Exception as e:  # noqa
-        log("خطأ: " + traceback.format_exc())
+        tb = traceback.format_exc()
+        # من غير «Call log» بتاع Playwright (آلاف السطور) — أول السطور بس
+        log("خطأ: " + "\n".join(l for l in tb.splitlines() if not l.startswith("  -"))[:2500])
         try:
             shot = br.shot()
         except Exception:  # noqa

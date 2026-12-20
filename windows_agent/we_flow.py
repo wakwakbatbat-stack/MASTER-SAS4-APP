@@ -41,6 +41,7 @@ class WeBrowser:
         self.page = None
         self.api_headers = {}
         self.offsite = False
+        self.pending = {}          # الطلبات اللي لسه مارجعتش (تشخيص التحميل اللي مابيخلصش)
 
     # ------------------------------------------------------------------ تشغيل كروم
     def start(self):
@@ -56,6 +57,7 @@ class WeBrowser:
         # من غير اعتراض للطلبات (route) — الاعتراض ممكن يعطّل الموقع. التأمين بيتم بعد التنقل نفسه.
         self.ctx.on("request", self._sniff)
         self.ctx.on("requestfailed", self._net_fail)
+        self.ctx.on("requestfinished", lambda r: self.pending.pop(id(r), None))
         self.ctx.on("response", self._net_resp)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self.page.set_default_timeout(30000)
@@ -87,6 +89,7 @@ class WeBrowser:
 
     def _net_fail(self, req):
         """تشخيص: أي طلب لمواقع WE فشل (من غير أي بيانات أو هيدرز)"""
+        self.pending.pop(id(req), None)
         if "te.eg" in (urlparse(req.url).hostname or ""):
             self.log(f"طلب فشل: {req.method} {self._short(req.url)} — {req.failure}")
 
@@ -97,7 +100,23 @@ class WeBrowser:
         except Exception:  # noqa
             pass
 
+    def pending_report(self, older=20):
+        """الطلبات لمواقع WE اللي بقالها أكتر من older ثانية من غير رد"""
+        t = time.time()
+        out = []
+        for _k, (at, method, url) in list(self.pending.items()):
+            if t - at > older:
+                out.append(f"{method} {self._short(url)} ({int(t - at)} ث)")
+        return out
+
     def _sniff(self, req):
+        if "te.eg" in (urlparse(req.url).hostname or ""):
+            self.pending[id(req)] = (time.time(), req.method, req.url)
+            if len(self.pending) > 300:
+                self.pending.pop(next(iter(self.pending)))
+        self._sniff_headers(req)
+
+    def _sniff_headers(self, req):
         """الهيدرز اللي موقع WE نفسه بيبعتها لـ api-my (فيها csrftoken الجلسة) — عشان طلب الشحن بالكارت"""
         if "api-my.te.eg" in req.url:
             h = {k.lower(): v for k, v in req.headers.items()}
@@ -122,7 +141,9 @@ class WeBrowser:
                              return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; })""",
                                 timeout=60000)
         except Exception:  # noqa
-            self.log("شاشة التحميل بتاعة الموقع فضلت ظاهرة أكتر من دقيقة")
+            hang = self.pending_report()
+            self.log("شاشة التحميل بتاعة الموقع فضلت ظاهرة أكتر من دقيقة"
+                     + (" — طلبات معلّقة من غير رد: " + " | ".join(hang[:6]) if hang else " — ومفيش طلب معلّق"))
         time.sleep(extra)
 
     def goto(self, url):
@@ -189,7 +210,7 @@ class WeBrowser:
                     t.click()
                     p.get_by_text("Internet", exact=True).first.click()
             except Exception as e:  # noqa
-                self.log(f"نوع الخدمة: {e}")
+                self.log(f"نوع الخدمة: {str(e).splitlines()[0][:150]}")
             self.ready(p.locator("#login_password_input_01")).fill(password)
             img = p.locator("img[src^='data:image']").first
             has_cap = False
