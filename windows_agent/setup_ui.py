@@ -12,6 +12,18 @@ import secure
 
 
 
+def _start_agent():
+    """بعد الحفظ: لو البرنامج الأساسي مش شغال يتشغّل (في الخلفية)"""
+    import os
+    import subprocess
+    import sys
+    if getattr(sys, "frozen", False):
+        try:
+            subprocess.Popen([sys.executable], cwd=os.path.dirname(sys.executable), creationflags=0x00000008)
+        except OSError:
+            pass
+
+
 def run():
     cfg = config.load()
     root = tk.Tk()
@@ -197,7 +209,9 @@ def run():
                 msg += " والدخول الأوتوماتيك اتظبط."
             except Exception as e:  # noqa
                 msg += f" بس الدخول الأوتوماتيك مااتظبطش: {e}"
-        status.set(msg + " اتأكد إنك سجلت دخول WE في كروم البرنامج (الزرار التاني).")
+        status.set(msg + " اتأكد إنك سجلت دخول WE في كروم البرنامج، وبعدين اقفل الشاشة دي — "
+                   "البرنامج هيشتغل في الخلفية لوحده.")
+        _start_agent()
 
     def open_browser():
         status.set("كروم هيفتح — سجّل دخول حسابك على WE، وبعدين اقفل كروم.")

@@ -23,6 +23,7 @@ SetupLogging=yes
 Source: "..\dist\MasterWE\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
+Name: "{group}\تشغيل برنامج الشحن"; Filename: "{app}\MasterWE.exe"
 Name: "{group}\إعدادات الشحن الآلي"; Filename: "{app}\MasterWE.exe"; Parameters: "--setup"
 Name: "{group}\سجل الشحن الآلي"; Filename: "{localappdata}\MasterWE\agent.log"
 

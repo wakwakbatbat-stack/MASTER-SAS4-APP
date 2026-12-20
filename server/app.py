@@ -4433,10 +4433,14 @@ def agent_auth(x_agent_key: str = Header(default="")):
     if not h or not x_agent_key or not _hmac.compare_digest(
             _hashlib.sha256(x_agent_key.encode()).hexdigest(), h):
         raise HTTPException(401, "مفتاح الربط غلط — اعمل مفتاح جديد من برنامج المدير")
+    return True
+
+
+def _ag_seen():
+    """«متصل» = البرنامج الأساسي بيسأل على أوامر (مش شاشة الإعداد)"""
     st = _ag_state()
     st["last_seen"] = now()
     _ag_save(st)
-    return True
 
 
 def _ag_job_payload(job):
@@ -4465,6 +4469,9 @@ class AgentHelloIn(BaseModel):
 
 @app.post("/api/agent/hello", dependencies=[Depends(agent_auth)])
 def agent_hello(body: AgentHelloIn):
+    if (body.version or "") == "setup":
+        return {"ok": True, "server_time": now()}   # اختبار من شاشة الإعداد — مش البرنامج نفسه
+    _ag_seen()
     st = _ag_state()
     cards = []
     for c in body.cards or []:
@@ -4482,6 +4489,7 @@ def agent_hello(body: AgentHelloIn):
 @app.get("/api/agent/poll", dependencies=[Depends(agent_auth)])
 def agent_poll(wait: int = 25):
     """long-poll: بيرجع أمر الشحن لو فيه (ويعلّمه شغال)، غير كده بيرجع فاضي بعد wait ثانية."""
+    _ag_seen()
     deadline = time.time() + max(1, min(wait, 50))
     with _ag_cond:
         while True:
