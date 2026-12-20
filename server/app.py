@@ -4891,4 +4891,7 @@ def agent_cards():
             cards = we.cards()
     except WEError as e:
         raise HTTPException(502, str(e))
-    return {"cards": [{"id": c["id"], "last4": c["last4"], "expired": c["expired"]} for c in cards]}
+    # بيانات العرض بس (الرقم متخفي من WE نفسها) — مفيش CVV ولا رقم كامل
+    return {"cards": [{"id": c["id"], "last4": c["last4"], "expired": c["expired"], "masked": c.get("masked"),
+                       "brand": c.get("brand"), "holder": c.get("holder"), "month": c.get("month"),
+                       "year": c.get("year")} for c in cards]}

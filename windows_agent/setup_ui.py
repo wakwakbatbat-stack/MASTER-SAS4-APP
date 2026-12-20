@@ -10,7 +10,6 @@ import requests
 import config
 import secure
 
-MAX_CARDS = 5
 
 
 def run():
@@ -48,25 +47,64 @@ def run():
     label("الذكاء الاصطناعي (اختياري — لو الصفحة اتغيرت)", True)
     field("claude_key", "مفتاح Claude API", secret=True)
 
-    label("الكروت المسجلة على WE (بالترتيب: كارت 1، كارت 2 …) — الـ CVV بيتحفظ على الجهاز ده بس", True)
-    hdr = ["الاسم", "آخر 4 أرقام", "CVV"]
-    for i, h in enumerate(hdr):
-        ttk.Label(frm, text=h).grid(row=row[0], column=2 - i, sticky="e")
+    label("الكروت المسجلة في حساب WE — البرنامج بيجيبها من حسابك، وإنت تكتب الـ CVV بس (بيتحفظ على الجهاز ده بس)", True)
+    cards_box = ttk.Frame(frm)
+    cards_box.grid(row=row[0], column=0, columnspan=4, sticky="we")
     row[0] += 1
-    old_cards = {c.get("slot"): c for c in cfg.get("cards") or []}
-    card_vars = []
-    for n in range(1, MAX_CARDS + 1):
-        slot = f"card{n}"
-        oc = old_cards.get(slot) or {}
-        nv = tk.StringVar(value=oc.get("label") or "")
-        lv = tk.StringVar(value=oc.get("last4") or "")
-        cv = tk.StringVar(value="")
-        ttk.Label(frm, text=f"كارت {n}").grid(row=row[0], column=3, sticky="e")
-        ttk.Entry(frm, textvariable=nv, width=16).grid(row=row[0], column=2, sticky="we", padx=2)
-        ttk.Entry(frm, textvariable=lv, width=8).grid(row=row[0], column=1, sticky="we", padx=2)
-        ttk.Entry(frm, textvariable=cv, width=6, show="•").grid(row=row[0], column=0, sticky="we", padx=2)
-        card_vars.append((slot, nv, lv, cv, oc))
-        row[0] += 1
+    old_cards = {c.get("last4"): c for c in cfg.get("cards") or [] if c.get("last4")}
+    card_rows = []   # [(info, use_var, cvv_var)]
+
+    def draw_cards(lst):
+        for w in cards_box.winfo_children():
+            w.destroy()
+        card_rows.clear()
+        if not lst:
+            ttk.Label(cards_box, text="دوس «هات الكروت من حساب WE»").grid(row=0, column=0, sticky="e")
+            return
+        for i, c in enumerate(lst):
+            oc = old_cards.get(c.get("last4")) or {}
+            use = tk.BooleanVar(value=bool(oc) or not card_rows)
+            cvv = tk.StringVar(value="")
+            exp = f"{c.get('month') or ''}/{str(c.get('year') or '')[-2:]}" if c.get("month") else ""
+            text = f"{c.get('brand') or 'كارت'} •••• {c.get('last4')}  {exp}  {c.get('holder') or ''}".strip()
+            if c.get("expired"):
+                text += "  (منتهي)"
+            ttk.Checkbutton(cards_box, text=text, variable=use).grid(row=i, column=2, sticky="e", pady=2)
+            ttk.Label(cards_box, text="CVV" + (" (محفوظ)" if oc.get("cvv") else "")).grid(row=i, column=1, padx=4)
+            ttk.Entry(cards_box, textvariable=cvv, width=6, show="•").grid(row=i, column=0)
+            card_rows.append((c, use, cvv))
+
+    def fetch_cards():
+        server = vars_["server"].get().strip().rstrip("/")
+        key = vars_["agent_key"].get().strip() or (config.secret(cfg, "agent_key") if cfg.get("agent_key") else "")
+        if not server or not key:
+            messagebox.showerror("الكروت", "اكتب عنوان السيرفر ومفتاح الربط الأول")
+            return
+        status.set("بجيب الكروت من حساب WE...")
+        try:
+            r = requests.get(server + "/api/agent/cards", headers={"X-Agent-Key": key}, timeout=60)
+            if r.status_code == 401:
+                status.set("✗ مفتاح الربط غلط")
+                return
+            if not r.ok:
+                try:
+                    msg = r.json().get("detail")
+                except ValueError:
+                    msg = None
+                status.set(f"✗ {msg or 'السيرفر رد بخطأ'} ({r.status_code})")
+                return
+            lst = r.json().get("cards") or []
+        except requests.RequestException as e:
+            status.set(f"✗ مقدرتش أوصل للسيرفر: {e}")
+            return
+        draw_cards(lst)
+        status.set(f"✓ لقيت {len(lst)} كارت في حساب WE — علّم اللي عايزه واكتب الـ CVV بتاعه" if lst
+                   else "مفيش كروت مسجلة في حساب WE — سجّل كارت من موقع WE الأول")
+
+    ttk.Button(frm, text="هات الكروت من حساب WE", command=fetch_cards).grid(row=row[0], column=0, columnspan=4, sticky="e")
+    row[0] += 1
+    draw_cards([{"last4": c.get("last4"), "brand": (c.get("label") or "").split(" ••••")[0], "month": "", "year": ""}
+                for c in cfg.get("cards") or [] if c.get("last4")])
 
     label("الدخول الأوتوماتيك للويندوز (عشان البرنامج يشتغل بعد أي إعادة تشغيل)", True)
     auto_v = tk.BooleanVar(value=True)
@@ -92,19 +130,28 @@ def run():
             if v:
                 new[k] = secure.protect(v)
         cards = []
-        for slot, nv, lv, cv, oc in card_vars:
-            last4 = "".join(ch for ch in lv.get() if ch.isdigit())[-4:]
-            if not last4:
+        n = 0
+        for c, use, cv in card_rows:
+            if not use.get():
                 continue
-            if len(last4) != 4:
-                raise ValueError(f"آخر 4 أرقام في {slot.replace('card', 'كارت ')} لازم 4 أرقام")
+            last4 = str(c.get("last4") or "")
+            oc = old_cards.get(last4) or {}
             cvv = cv.get().strip()
             if cvv and (not cvv.isdigit() or len(cvv) not in (3, 4)):
-                raise ValueError(f"الـ CVV في {slot.replace('card', 'كارت ')} لازم 3 أو 4 أرقام")
+                raise ValueError(f"الـ CVV للكارت •••• {last4} لازم 3 أو 4 أرقام")
             enc = secure.protect(cvv) if cvv else oc.get("cvv")
             if not enc:
-                raise ValueError(f"اكتب الـ CVV لـ {slot.replace('card', 'كارت ')}")
-            cards.append({"slot": slot, "label": nv.get().strip() or f"كارت {slot[4:]}", "last4": last4, "cvv": enc})
+                raise ValueError(f"اكتب الـ CVV للكارت •••• {last4} (أو شيل العلامة من عليه)")
+            n += 1
+            # الترتيب (كارت 1، كارت 2 …) بيتحدد من برنامج المدير — هنا بس بنحفظ الكروت اللي ليها CVV
+            slot = oc.get("slot") if oc.get("slot") and oc.get("slot") not in [x["slot"] for x in cards] else None
+            cards.append({"slot": slot or "", "label": oc.get("label") or f"{c.get('brand') or 'كارت'} •••• {last4}",
+                          "last4": last4, "cvv": enc})
+        used = {x["slot"] for x in cards if x["slot"]}
+        free = (f"card{i}" for i in range(1, 10) if f"card{i}" not in used)
+        for x in cards:
+            if not x["slot"]:
+                x["slot"] = next(free)
         new["cards"] = cards
         if not new["server"].startswith(("http://", "https://")):
             raise ValueError("عنوان السيرفر لازم يبدأ بـ http:// أو https://")

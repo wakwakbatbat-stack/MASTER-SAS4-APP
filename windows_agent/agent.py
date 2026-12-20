@@ -20,7 +20,7 @@ import requests
 import config
 import we_flow
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 _log_lock = threading.Lock()
 
 
