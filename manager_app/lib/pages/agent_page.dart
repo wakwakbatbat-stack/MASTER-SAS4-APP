@@ -216,7 +216,7 @@ class _AgentPageState extends State<AgentPage> {
               decoration: const InputDecoration(labelText: 'رقم الجروب', hintText: '-1001234567890')),
           TextField(controller: name, decoration: const InputDecoration(labelText: 'اسم للتمييز')),
           const SizedBox(height: 8),
-          const Text('ضيف البوت في الجروب الأول. الأعضاء بيردّوا على صورة الكابتشا بـ Reply.',
+          const Text('ضيف البوت في الجروب الأول، وابعت فيه /id — البوت هيرد برقم الجروب. الأعضاء بيردّوا على صورة الكابتشا بـ Reply.',
               style: TextStyle(fontSize: 12, color: kMuted)),
         ]),
         actions: [
@@ -226,8 +226,30 @@ class _AgentPageState extends State<AgentPage> {
       ),
     );
     if (ok != true || id.text.trim().isEmpty) return;
-    setState(() => _groups.add({'id': id.text.trim(), 'name': name.text.trim(), 'on': true, 'users': []}));
-    await _put({'cap_groups': _groups}, ok: 'اتضاف ✓');
+    // بنبعت القايمة الجديدة، ومابنعرضش الجروب غير لما السيرفر يحفظه فعلًا
+    final next = [..._groups, {'id': id.text.trim(), 'name': name.text.trim(), 'on': true, 'users': []}];
+    setState(() => _busy = true);
+    try {
+      final r = await Api.req('PUT', '/api/manager/agent/settings', {'cap_groups': next}) as Map;
+      if (!mounted) return;
+      setState(() {
+        _d = r;
+        _fill(r);
+      });
+      snack(context, 'اتحفظ ✓ — عدد الجروبات: ${_groups.length}');
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      await showDialog(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('الجروب مااتحفظش'),
+          content: Text('${e.message}\n\nرقم الجروب بيبدأ بـ -100 وبعده أرقام بس، زي: -1001234567890'),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('تمام'))],
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Widget _num(TextEditingController c, String label, {String? help}) => TextField(

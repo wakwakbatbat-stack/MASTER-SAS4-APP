@@ -2877,6 +2877,9 @@ def _tg_loop():
 def _tg_group_msg(mchat, m, text):
     """رد في جروب كابتشا: لازم يكون Reply على صورة الكابتشا اللي اتبعتت للجروب ده."""
     try:
+        if text.split("@")[0].lower() == "/id":   # رقم الجروب — عشان المدير يضيفه في جروبات الكابتشا
+            _tg_to(mchat, "sendMessage", {"text": f"رقم الجروب ده: {mchat}\nانسخه وضيفه في برنامج المدير ← الشحن الآلي ← جروبات الكابتشا"})
+            return
         groups = {str(g.get("id")): g for g in _ag_jget(_ag_cfg(), "tg_cap_groups", [])
                   if isinstance(g, dict) and g.get("on", True)}
         g = groups.get(mchat)
@@ -4740,7 +4743,11 @@ def manager_agent_settings(body: AgentSettingsIn):
         for g in body.cap_groups[:20]:
             if not isinstance(g, dict):
                 continue
-            gid = str(g.get("id") or "").strip()
+            raw = str(g.get("id") or "")
+            # الرقم بيتنسخ من تيليجرام ومعاه مسافات/علامات مخفية أو أرقام عربي — ناخد الأرقام والسالب بس
+            raw = raw.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩−–—", "0123456789---"))
+            gid = ("-" if raw.strip().lstrip("\u200e\u200f\u202a\u202b\u202c\u2066\u2067\u2068\u2069 ").startswith("-")
+                   else "") + "".join(ch for ch in raw if ch in "0123456789")
             if not re.match(r"^-?\d{5,20}$", gid):
                 raise HTTPException(400, f"رقم الجروب غلط: {gid or 'فاضي'}")
             users = [str(u).strip() for u in (g.get("users") or []) if re.match(r"^\d{3,20}$", str(u).strip())]
