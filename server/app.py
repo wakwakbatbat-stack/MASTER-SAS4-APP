@@ -804,6 +804,10 @@ def pending_count():
                 out.update(we=0, we_sig="")
     except Exception as e:  # noqa
         log.warning("we alert: %s", e)
+    try:   # تنبيه الشحن الآلي (كمبيوتر الشحن مش متصل / الشحن فشل)
+        out.update(_ag_pending())
+    except Exception as e:  # noqa
+        log.warning("agent alert: %s", e)
     try:   # تنبيه إشارة أجهزة Ubiquiti
         out.update(_sig_pending())
     except Exception as e:  # noqa
@@ -2766,10 +2770,10 @@ def _we_tg_captcha(image, force=False):
         return
     if not force and now() - int(cap.get("tg_at") or 0) < 30 * 60:
         return   # مبعوتة من شوية — مش هنزحم الشات
-    ok, mid = _tg_send_photo(image, "🔐 WE طالب كود الصورة لتسجيل الدخول\nابعت الكود اللي في الصورة هنا في رسالة (5 حروف/أرقام).\n"
-                                    "عايز صورة تانية؟ ابعت /captcha")
-    if ok:
-        cap.update(tg_at=now(), tg_msg=mid)
+    # للمدير ولجروبات الكابتشا — أول رد صح بيتاخد
+    msgs = _tg_broadcast_photo(image, _CAP_CAPTION + "\n(المدير يقدر يبعت الكود كرسالة عادية، أو /captcha لصورة تانية)")
+    if msgs:
+        cap.update(tg_at=now(), tg_msgs=msgs)
         st["captcha"] = cap
         _we_set(we_state=_json.dumps(st, ensure_ascii=False))
 
@@ -2828,9 +2832,21 @@ def _tg_loop():
                 st["tg_offset"] = int(u.get("update_id", 0)) + 1
                 _we_set(we_state=_json.dumps(st, ensure_ascii=False))
                 m = u.get("message") or {}
-                if str((m.get("chat") or {}).get("id")) != chat:
-                    continue          # أي شات تاني بيتجاهل
+                mchat = str((m.get("chat") or {}).get("id"))
                 text = (m.get("text") or "").strip()
+                if mchat != chat:
+                    # جروبات الكابتشا: رد (Reply) على صورة الكابتشا بس — أي حاجة تانية بتتجاهل
+                    _tg_group_msg(mchat, m, text)
+                    continue
+                try:
+                    if _tg_handle_owner(text):      # أوامر الشحن: من شات المدير بس
+                        continue
+                except Exception as e:  # noqa
+                    log.warning("tg owner cmd: %s", e)
+                    _tg_send(f"⚠️ حصل خطأ: {e}")
+                    continue
+                if _TG_CODE_RE.match(text) and _tg_captcha_answer(text, mchat, None, "المدير"):
+                    continue                        # كابتشا برنامج الشحن (الكمبيوتر)
                 if text.lower() in ("/captcha", "captcha", "كود"):
                     try:
                         ok, msg = _we_new_captcha_to_tg()
@@ -2844,10 +2860,11 @@ def _tg_loop():
                 if cap.get("key") and _TG_CODE_RE.match(text):
                     ok, msg = _we_login_code(cap["key"], text)
                     if ok:
+                        _tg_broadcast_text("✓ اتحلت")
                         _tg_send("✅ اتسجل الدخول لحساب WE — المتابعة رجعت تشتغل")
                         threading.Thread(target=we_check, daemon=True).start()
                     else:
-                        _tg_send(f"❌ الكود ما نفعش ({msg}) — هبعتلك صورة جديدة")
+                        _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
                         try:
                             _we_new_captcha_to_tg()
                         except Exception as e:  # noqa
@@ -2855,6 +2872,38 @@ def _tg_loop():
         except Exception as e:  # noqa
             log.warning("tg loop: %s", e)
             time.sleep(30)
+
+
+def _tg_group_msg(mchat, m, text):
+    """رد في جروب كابتشا: لازم يكون Reply على صورة الكابتشا اللي اتبعتت للجروب ده."""
+    try:
+        groups = {str(g.get("id")): g for g in _ag_jget(_ag_cfg(), "tg_cap_groups", [])
+                  if isinstance(g, dict) and g.get("on", True)}
+        g = groups.get(mchat)
+        if not g or not _TG_CODE_RE.match(text):
+            return
+        frm = m.get("from") or {}
+        if g.get("users") and str(frm.get("id")) not in [str(x) for x in g["users"]]:
+            return
+        reply_to = (m.get("reply_to_message") or {}).get("message_id")
+        if not reply_to:
+            return
+        who = (frm.get("first_name") or "") + ((" " + frm["last_name"]) if frm.get("last_name") else "")
+        if _tg_captcha_answer(text, mchat, reply_to, who.strip() or "جروب"):
+            return
+        # كابتشا دخول السيرفر لحساب WE
+        st = _we_state()
+        cap = st.get("captcha") or {}
+        if cap.get("key") and str((cap.get("tg_msgs") or {}).get(mchat)) == str(reply_to):
+            ok, msg = _we_login_code(cap["key"], text)
+            if ok:
+                _tg_broadcast_text("✓ اتحلت" + (f" (رد {who.strip()})" if who.strip() else ""))
+                threading.Thread(target=we_check, daemon=True).start()
+            else:
+                _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
+                _we_new_captcha_to_tg()
+    except Exception as e:  # noqa
+        log.warning("tg group: %s", e)
 
 
 threading.Thread(target=_tg_loop, daemon=True, name="tg").start()
@@ -3027,6 +3076,11 @@ def we_check(force_renew=False):
             warn_gb, crit_gb = 200.0, 50.0
         result = {"ok": True, "remaining_gb": rem, "balance": bal}
         link = "\nاشحن من هنا: https://my.te.eg/echannel/#/tomoreaddon"
+        if rem is not None:
+            try:   # الشحن الآلي (برنامج الويندوز)
+                _ag_on_quota(float(rem), bal)
+            except Exception as e:  # noqa
+                log.warning("agent quota hook: %s", e)
         if rem is None:
             return result
         if rem <= crit_gb:
@@ -4107,3 +4161,719 @@ def manager_client_errors():
 def manager_client_errors_clear():
     q("DELETE FROM settings WHERE key='client_errors'", commit=True)
     return {"data": []}
+
+
+# ═══════════════════════ الشحن الآلي لباقة WE (برنامج الويندوز) ═══════════════════════
+# برنامج على كمبيوتر ويندوز شغال على طول، بيفتح كروم الحقيقي بحساب WE ويشحن الباقة الإضافية
+# بنفس الضغطات اللي المدير بيعملها. السيرفر هو اللي بيقرر إمتى (الجيجات قربت تخلص + حدود اليوم/الشهر)،
+# والبرنامج مابيعملش حاجة غير بأمر من السيرفر. الكروت والـ CVV على الكمبيوتر بس — عمرها ما بتوصل هنا.
+import hashlib as _hashlib  # noqa: E402
+import hmac as _hmac  # noqa: E402
+import secrets as _secrets  # noqa: E402
+
+_AG_DEFAULTS = {
+    "ag_enabled": "0",          # الشحن الآلي شغال؟
+    "ag_paused": "0",           # /stop من تيليجرام
+    "ag_test": "1",             # وضع تجربة: بيمشي لحد Confirm ومايدوسش
+    "ag_at_gb": "0",            # يشتري لما المتبقي يقل عن كده (0 = مقفول)
+    "ag_day_max": "1",          # أقصى عدد شراء في اليوم
+    "ag_month_max": "2",        # أقصى عدد شراء في الشهر
+    "ag_offer_name": "Giga tank 2000 GB",
+    "ag_offer_price": "2000",   # جنيه — لو السعر في الصفحة مختلف مايشتريش
+    "ag_pay_order": '["balance","card1","card2"]',
+    "ag_card_month_max": "{}",  # {"card1": 4000} جنيه في الشهر لكل كارت (0/فاضي = من غير حد)
+    "ag_ai": "1",               # الاستعانة بالـ AI لو الصفحة اتغيرت
+    "ag_key_hash": "",          # بصمة مفتاح الربط (المفتاح نفسه مايتحفظش)
+    "ag_state": "{}",
+    "tg_cap_groups": "[]",      # جروبات الكابتشا [{id, name, on, users:[]}]
+}
+_ag_lock = threading.Lock()
+_ag_cond = threading.Condition(_ag_lock)
+
+
+def _ag_cfg():
+    d = dict(_AG_DEFAULTS)
+    keys = tuple(_AG_DEFAULTS)
+    for r in q("SELECT key, value FROM settings WHERE key IN (%s)" % ",".join("?" * len(keys)), keys):
+        if r["value"] not in (None, ""):
+            d[r["key"]] = r["value"]
+    return d
+
+
+def _ag_jget(cfg, k, default):
+    try:
+        v = _json.loads(cfg.get(k) or "")
+        return v if isinstance(v, type(default)) else default
+    except ValueError:
+        return default
+
+
+def _ag_state():
+    return _ag_jget(_ag_cfg(), "ag_state", {})
+
+
+def _ag_save(st):
+    _we_set(ag_state=_json.dumps(st, ensure_ascii=False))
+
+
+def _ag_int(cfg, k):
+    try:
+        return int(float(cfg.get(k) or 0))
+    except ValueError:
+        return 0
+
+
+def _cairo_day(t):
+    return time.strftime("%Y-%m-%d", time.gmtime(t + 2 * 3600))
+
+
+def _ag_counts(st, t=None):
+    """عدد مرات الشراء الحقيقي (مش تجربة) النهارده والشهر ده، والمصروف من كل كارت الشهر ده."""
+    t = t or now()
+    day, month = _cairo_day(t), _cairo_day(t)[:7]
+    d = m = 0
+    spend = {}
+    for p in st.get("purchases") or []:
+        if not p.get("ok") or p.get("test"):
+            continue
+        pd = _cairo_day(int(p.get("at") or 0))
+        if pd == day:
+            d += 1
+        if pd[:7] == month:
+            m += 1
+            for c in p.get("card_topups") or []:
+                spend[c.get("slot")] = spend.get(c.get("slot"), 0) + float(c.get("amount") or 0)
+    return d, m, spend
+
+
+def _ag_online(st):
+    return now() - int(st.get("last_seen") or 0) < 180
+
+
+def _tg_targets(cfg_we=None, groups_only=False):
+    """الشات بتاع المدير + جروبات الكابتشا الشغالة."""
+    cfg_we = cfg_we or _we_get()
+    out = [] if groups_only else [(cfg_we.get("tg_chat") or "").strip()]
+    for g in _ag_jget(_ag_cfg(), "tg_cap_groups", []):
+        if isinstance(g, dict) and g.get("on", True) and str(g.get("id") or "").strip():
+            out.append(str(g["id"]).strip())
+    return [c for c in out if c]
+
+
+def _tg_to(chat, method, data=None, files=None):
+    tok = (_we_get().get("tg_token") or "").strip()
+    if not tok or not chat:
+        return None
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{tok}/{method}", data=dict(data or {}, chat_id=chat),
+                          files=files, timeout=30)
+        j = r.json() if r.content else {}
+        return (j.get("result") or {}).get("message_id") if j.get("ok") else None
+    except Exception as e:  # noqa
+        log.warning("tg %s: %s", method, e)
+        return None
+
+
+def _tg_broadcast_photo(image_data_url, caption):
+    """صورة الكابتشا للمدير ولكل جروبات الكابتشا — بيرجّع {chat: message_id}."""
+    import base64
+    try:
+        raw = base64.b64decode((image_data_url or "").split(",")[-1])
+    except Exception:  # noqa
+        return {}
+    out = {}
+    for chat in _tg_targets():
+        mid = _tg_to(chat, "sendPhoto", {"caption": caption}, {"photo": ("captcha.jpg", raw, "image/jpeg")})
+        if mid:
+            out[chat] = mid
+    return out
+
+
+def _tg_broadcast_text(text, groups=True):
+    for chat in (_tg_targets() if groups else _tg_targets()[:1]):
+        _tg_to(chat, "sendMessage", {"text": text})
+
+
+_CAP_CAPTION = ("🔐 مطلوب كود الصورة لتسجيل الدخول على WE\n"
+                "اكتب الحروف/الأرقام اللي في الصورة كـ «رد» (Reply) على الصورة دي.")
+
+
+def _ag_alert(level, title, text, repeat_minutes=0):
+    """تنبيه الشحن الآلي: تيليجرام للمدير + برنامج المدير (pending-count)."""
+    st = _ag_state()
+    a = st.get("alert") or {}
+    t = now()
+    same = a.get("title") == title
+    if same and repeat_minutes and t - int(a.get("sent_at") or 0) < repeat_minutes * 60:
+        return
+    if same and not repeat_minutes:
+        return
+    st["alert"] = {"level": level, "title": title, "text": text, "at": a.get("at") if same else t, "sent_at": t}
+    _ag_save(st)
+    _tg_send(("🚨 " if level == "critical" else ("⚠️ " if level == "warn" else "✅ ")) + title + "\n" + text)
+
+
+def _ag_clear_alert(titles=None):
+    st = _ag_state()
+    a = st.get("alert") or {}
+    if a and (titles is None or a.get("title") in titles):
+        st.pop("alert", None)
+        _ag_save(st)
+
+
+def _ag_new_job(kind, force=False, by="auto"):
+    """أمر شحن جديد للبرنامج. kind: auto | manual | test"""
+    with _ag_cond:
+        st = _ag_state()
+        j = st.get("job") or {}
+        if j.get("status") in ("pending", "running"):
+            return None, "فيه عملية شحن شغالة بالفعل"
+        cfg = _ag_cfg()
+        test = kind == "test" or cfg["ag_test"] == "1"
+        job = {"id": _secrets.token_hex(6), "kind": kind, "test": test, "force": bool(force), "by": by,
+               "status": "pending", "created_at": now()}
+        st["job"] = job
+        _ag_save(st)
+        _ag_cond.notify_all()
+    return job, ""
+
+
+def _ag_on_quota(rem, bal):
+    """بيتنده بعد كل قراية لخط WE: هل نبعت أمر شحن؟"""
+    cfg = _ag_cfg()
+    at = _ag_int(cfg, "ag_at_gb")
+    st = _ag_state()
+    st["last_quota"] = {"rem": rem, "bal": bal, "at": now()}
+    if at > 0 and rem > at:
+        st.pop("dip", None)            # رجعنا فوق الحد — النزلة الجاية تتحسب جديدة
+        _ag_save(st)
+        _ag_clear_alert(("كل طرق الشحن فشلت", "الشحن الآلي وصل للحد"))
+        return
+    _ag_save(st)
+    if cfg["ag_enabled"] != "1" or cfg["ag_paused"] == "1" or at <= 0 or rem > at or cfg["ag_test"] == "1":
+        return
+    if st.get("dip"):
+        return                          # النزلة دي اتعملها أمر قبل كده
+    d, m, _ = _ag_counts(st)
+    if d >= _ag_int(cfg, "ag_day_max") or m >= _ag_int(cfg, "ag_month_max"):
+        _ag_alert("warn", "الشحن الآلي وصل للحد",
+                  f"فاضل {rem:g} جيجا ومش هشحن: اتشحن {d} مرة النهارده و{m} مرة الشهر ده "
+                  f"(الحد {cfg['ag_day_max']} في اليوم و{cfg['ag_month_max']} في الشهر).\n"
+                  "تقدر تشحن بإيدك بـ /charge force", 6 * 60)
+        return
+    if not _ag_online(st):
+        _ag_alert("critical", "كمبيوتر الشحن مش متصل",
+                  f"فاضل {rem:g} جيجا والمفروض يشحن، بس برنامج الويندوز مابيردش من {_ago_ar(st.get('last_seen'))}.", 30)
+        return
+    job, err = _ag_new_job("auto")
+    if job:
+        st = _ag_state()
+        st["dip"] = {"at": now(), "job": job["id"]}
+        _ag_save(st)
+        _tg_send(f"⏳ الجيجات قربت تخلص (فاضل {rem:g}) — بعت أمر شحن {cfg['ag_offer_name']} لكمبيوتر الشحن")
+
+
+def _ago_ar(t):
+    if not t:
+        return "ماتصلش خالص"
+    s = now() - int(t)
+    if s < 120:
+        return "دقيقة"
+    if s < 3600:
+        return f"{s // 60} دقيقة"
+    if s < 86400:
+        return f"{s // 3600} ساعة"
+    return f"{s // 86400} يوم"
+
+
+def _ag_watch():
+    """كل دقيقة: الكمبيوتر بيرد؟ أمر علّق؟ تكرار تنبيه الفشل."""
+    time.sleep(60)
+    while True:
+        try:
+            cfg = _ag_cfg()
+            st = _ag_state()
+            if cfg.get("ag_key_hash"):
+                if not _ag_online(st) and int(st.get("last_seen") or 0) and now() - int(st["last_seen"]) > 300:
+                    _ag_alert("critical", "كمبيوتر الشحن مش متصل",
+                              f"برنامج الشحن على الويندوز مابيردش من {_ago_ar(st.get('last_seen'))}. "
+                              "اتأكد إن الكمبيوتر شغال والنت فيه.", 6 * 60)
+                elif _ag_online(st):
+                    _ag_clear_alert(("كمبيوتر الشحن مش متصل",))
+            j = st.get("job") or {}
+            if j.get("status") == "pending" and now() - int(j.get("created_at") or 0) > 15 * 60:
+                j.update(status="failed", error="البرنامج مااستلمش الأمر خلال 15 دقيقة")
+                st["job"] = j
+                _ag_save(st)
+                _ag_alert("critical", "كل طرق الشحن فشلت", "أمر الشحن ماوصلش لكمبيوتر الشحن خلال 15 دقيقة.", 30)
+            if j.get("status") == "running" and now() - int(j.get("started_at") or 0) > 20 * 60:
+                j.update(status="failed", error="البرنامج بدأ الشحن ومارجعش بنتيجة خلال 20 دقيقة")
+                st["job"] = j
+                _ag_save(st)
+                _ag_alert("critical", "كل طرق الشحن فشلت", j["error"], 30)
+            a = st.get("alert") or {}
+            if a.get("title") == "كل طرق الشحن فشلت" and now() - int(a.get("sent_at") or 0) > 30 * 60:
+                a["sent_at"] = now()
+                st["alert"] = a
+                _ag_save(st)
+                rem = (st.get("last_quota") or {}).get("rem")
+                _tg_send("🚨 تذكير: الشحن الآلي لسه فاشل" + (f" — فاضل {rem:g} جيجا" if rem is not None else "")
+                         + "\n" + (a.get("text") or "") + "\nاشحن بإيدك: https://my.te.eg/echannel/#/tomoreaddon")
+        except Exception as e:  # noqa
+            log.warning("agent watch: %s", e)
+        time.sleep(60)
+
+
+threading.Thread(target=_ag_watch, daemon=True, name="agent-watch").start()
+
+
+# ---------------------------------------------------------------- واجهة برنامج الويندوز
+def agent_auth(x_agent_key: str = Header(default="")):
+    h = _ag_cfg().get("ag_key_hash") or ""
+    if not h or not x_agent_key or not _hmac.compare_digest(
+            _hashlib.sha256(x_agent_key.encode()).hexdigest(), h):
+        raise HTTPException(401, "مفتاح الربط غلط — اعمل مفتاح جديد من برنامج المدير")
+    st = _ag_state()
+    st["last_seen"] = now()
+    _ag_save(st)
+    return True
+
+
+def _ag_job_payload(job):
+    cfg = _ag_cfg()
+    st = _ag_state()
+    d, m, spend = _ag_counts(st)
+    limits = _ag_jget(cfg, "ag_card_month_max", {})
+    order = [x for x in _ag_jget(cfg, "ag_pay_order", []) if isinstance(x, str)]
+    allow = {}
+    for slot in order:
+        if slot == "balance":
+            continue
+        lim = float(limits.get(slot) or 0)
+        allow[slot] = None if lim <= 0 else max(0.0, lim - spend.get(slot, 0.0))
+    lq = st.get("last_quota") or {}
+    return {"id": job["id"], "kind": job["kind"], "test": job["test"], "offer_name": cfg["ag_offer_name"],
+            "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
+            "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
+
+
+class AgentHelloIn(BaseModel):
+    version: Optional[str] = None
+    cards: Optional[list] = None      # [{slot, label, last4}] — من غير CVV
+    machine: Optional[str] = None
+
+
+@app.post("/api/agent/hello", dependencies=[Depends(agent_auth)])
+def agent_hello(body: AgentHelloIn):
+    st = _ag_state()
+    cards = []
+    for c in body.cards or []:
+        if isinstance(c, dict):
+            last4 = "".join(ch for ch in str(c.get("last4") or "") if ch.isdigit())[-4:]
+            cards.append({"slot": str(c.get("slot") or "")[:10], "label": str(c.get("label") or "")[:30], "last4": last4})
+    first = not st.get("hello_at")
+    st.update(version=(body.version or "")[:20], machine=(body.machine or "")[:40], cards=cards, hello_at=now())
+    _ag_save(st)
+    if first:
+        _tg_send("🖥️ كمبيوتر الشحن اتربط بالسيرفر ✓")
+    return {"ok": True, "server_time": now()}
+
+
+@app.get("/api/agent/poll", dependencies=[Depends(agent_auth)])
+def agent_poll(wait: int = 25):
+    """long-poll: بيرجع أمر الشحن لو فيه (ويعلّمه شغال)، غير كده بيرجع فاضي بعد wait ثانية."""
+    deadline = time.time() + max(1, min(wait, 50))
+    with _ag_cond:
+        while True:
+            st = _ag_state()
+            j = st.get("job") or {}
+            if j.get("status") == "pending":
+                j.update(status="running", started_at=now())
+                st["job"] = j
+                _ag_save(st)
+                return {"job": _ag_job_payload(j)}
+            left = deadline - time.time()
+            if left <= 0:
+                return {"job": None}
+            _ag_cond.wait(timeout=min(left, 5))
+
+
+@app.post("/api/agent/we-refresh", dependencies=[Depends(agent_auth)])
+def agent_we_refresh():
+    """البرنامج عايز الرصيد والجيجات دلوقتي (من جلسة السيرفر)"""
+    r = we_check()
+    st = _we_state()
+    return {"ok": bool(r.get("ok")), "balance": st.get("balance"),
+            "remaining_gb": (st.get("quota") or {}).get("remaining_gb"), "error": r.get("error")}
+
+
+class AgentCaptchaIn(BaseModel):
+    image: str                         # data:image/...;base64,...
+    wrong: Optional[bool] = False      # الكود اللي فات كان غلط
+
+
+@app.post("/api/agent/captcha", dependencies=[Depends(agent_auth)])
+def agent_captcha(body: AgentCaptchaIn):
+    if not body.image.startswith("data:image/") or len(body.image) > 2_000_000:
+        raise HTTPException(400, "صورة غير صالحة")
+    st = _ag_state()
+    cid = _secrets.token_hex(4)
+    if body.wrong:
+        _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
+    msgs = _tg_broadcast_photo(body.image, _CAP_CAPTION)
+    st["captcha"] = {"id": cid, "msgs": msgs, "answer": None, "status": "waiting", "at": now()}
+    _ag_save(st)
+    return {"id": cid, "sent_to": len(msgs)}
+
+
+@app.get("/api/agent/captcha/{cid}", dependencies=[Depends(agent_auth)])
+def agent_captcha_answer(cid: str, wait: int = 25):
+    deadline = time.time() + max(1, min(wait, 50))
+    while True:
+        c = (_ag_state().get("captcha") or {})
+        if c.get("id") != cid:
+            return {"status": "gone"}
+        if c.get("answer"):
+            return {"status": "answered", "code": c["answer"], "by": c.get("by")}
+        if time.time() >= deadline:
+            return {"status": "waiting"}
+        time.sleep(1)
+
+
+class AgentCaptchaResultIn(BaseModel):
+    ok: bool
+
+
+@app.post("/api/agent/captcha/{cid}/result", dependencies=[Depends(agent_auth)])
+def agent_captcha_result(cid: str, body: AgentCaptchaResultIn):
+    st = _ag_state()
+    c = st.get("captcha") or {}
+    if c.get("id") == cid:
+        if body.ok:
+            _tg_broadcast_text("✓ اتحلت" + (f" (رد {c.get('by')})" if c.get("by") else ""))
+            st.pop("captcha", None)
+        else:
+            c["status"] = "wrong"
+            st["captcha"] = c
+        _ag_save(st)
+    return {"ok": True}
+
+
+class AgentReportIn(BaseModel):
+    job_id: str
+    ok: bool
+    test: Optional[bool] = False
+    method: Optional[str] = None          # balance | card1 | ...
+    steps: Optional[list] = None          # [{method, ok, reason}]
+    card_topups: Optional[list] = None    # [{slot, amount}]
+    screenshot: Optional[str] = None      # data:image/...;base64
+    error: Optional[str] = None
+
+
+@app.post("/api/agent/report", dependencies=[Depends(agent_auth)])
+def agent_report(body: AgentReportIn):
+    st = _ag_state()
+    j = st.get("job") or {}
+    if j.get("id") != body.job_id:
+        raise HTTPException(404, "الأمر ده مش موجود")
+    steps = [s for s in (body.steps or []) if isinstance(s, dict)][:10]
+    topups = [{"slot": str(c.get("slot") or "")[:10], "amount": float(c.get("amount") or 0)}
+              for c in (body.card_topups or []) if isinstance(c, dict)][:10]
+    j.update(status="done" if body.ok else "failed", finished_at=now(), method=body.method, steps=steps,
+             error=(body.error or "")[:300])
+    st["job"] = j
+    plist = st.get("purchases") or []
+    plist.insert(0, {"at": now(), "ok": body.ok, "test": bool(body.test or j.get("test")), "method": body.method,
+                     "job": j["id"], "kind": j.get("kind"), "card_topups": topups, "error": (body.error or "")[:200]})
+    st["purchases"] = plist[:200]
+    _ag_save(st)
+    cfg = _ag_cfg()
+    names = {"balance": "رصيد الخط"}
+    names.update({f"card{i}": f"كارت {i}" for i in range(1, 10)})
+    for c in st.get("cards") or []:
+        names[c.get("slot")] = c.get("label") or c.get("slot")
+    lines = "\n".join(("✓ " if s.get("ok") else "✗ ") + names.get(s.get("method"), s.get("method") or "")
+                      + (f": {s.get('reason')}" if s.get("reason") else "") for s in steps)
+    if body.test or j.get("test"):
+        cap = "🧪 تجربة الشحن الآلي " + ("نجحت ✓ (وقف قبل Confirm)" if body.ok else "فشلت ✗") + ("\n" + lines if lines else "")
+        if body.error:
+            cap += "\n" + body.error
+        if body.screenshot:
+            _tg_send_photo(body.screenshot, cap[:1000])
+        else:
+            _tg_send(cap)
+        return {"ok": True}
+    if body.ok:
+        _ag_clear_alert(("كل طرق الشحن فشلت",))
+        cap = f"✅ اتشحنت {cfg['ag_offer_name']} عن طريق {names.get(body.method, body.method or '')}" + \
+              ("\n" + lines if lines else "")
+        if body.screenshot:
+            _tg_send_photo(body.screenshot, cap[:1000])
+        else:
+            _tg_send(cap)
+        before = (st.get("last_quota") or {}).get("rem")
+        threading.Thread(target=_ag_verify, args=(j["id"], before), daemon=True).start()
+    else:
+        _ag_alert("critical", "كل طرق الشحن فشلت",
+                  (lines + "\n" if lines else "") + (body.error or "") +
+                  "\nاشحن بإيدك: https://my.te.eg/echannel/#/tomoreaddon")
+        if body.screenshot:
+            _tg_send_photo(body.screenshot, "صورة الشاشة وقت الفشل")
+    return {"ok": True}
+
+
+def _ag_verify(job_id, before):
+    """السيرفر يتأكد بنفسه إن الجيجات زادت فعلًا من حساب WE."""
+    for wait in (60, 180, 600):
+        time.sleep(wait)
+        try:
+            r = we_check()
+            rem = r.get("remaining_gb")
+            if rem is not None and (before is None or rem > float(before) + 100):
+                _tg_send(f"✓ اتأكدت من حساب WE: الجيجات المتبقية دلوقتي {rem:g}")
+                st = _ag_state()
+                for p in st.get("purchases") or []:
+                    if p.get("job") == job_id:
+                        p["verified"] = True
+                _ag_save(st)
+                return
+        except Exception as e:  # noqa
+            log.warning("agent verify: %s", e)
+    _ag_alert("warn", "الشحن مش باين في حساب WE",
+              "برنامج الشحن قال إن العملية نجحت، بس الجيجات في حساب WE مازادتش بعد 14 دقيقة. راجع الحساب.", 0)
+
+
+# ---------------------------------------------------------------- إعدادات من برنامج المدير
+def _ag_view():
+    cfg = _ag_cfg()
+    st = _ag_state()
+    d, m, spend = _ag_counts(st)
+    return {
+        "settings": {
+            "enabled": cfg["ag_enabled"] == "1", "paused": cfg["ag_paused"] == "1", "test": cfg["ag_test"] == "1",
+            "at_gb": _ag_int(cfg, "ag_at_gb"), "day_max": _ag_int(cfg, "ag_day_max"),
+            "month_max": _ag_int(cfg, "ag_month_max"), "offer_name": cfg["ag_offer_name"],
+            "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": _ag_jget(cfg, "ag_pay_order", []),
+            "card_month_max": _ag_jget(cfg, "ag_card_month_max", {}), "ai": cfg["ag_ai"] == "1",
+            "paired": bool(cfg.get("ag_key_hash")), "cap_groups": _ag_jget(cfg, "tg_cap_groups", []),
+        },
+        "agent": {"online": _ag_online(st), "last_seen": st.get("last_seen"), "version": st.get("version"),
+                  "machine": st.get("machine"), "cards": st.get("cards") or []},
+        "job": st.get("job"), "purchases": (st.get("purchases") or [])[:20], "alert": st.get("alert"),
+        "today": d, "month": m, "card_spend": spend, "last_quota": st.get("last_quota"), "server_time": now(),
+    }
+
+
+@app.get("/api/manager/agent", dependencies=[Depends(manager_auth)])
+def manager_agent():
+    return _ag_view()
+
+
+class AgentSettingsIn(BaseModel):
+    enabled: Optional[bool] = None
+    paused: Optional[bool] = None
+    test: Optional[bool] = None
+    at_gb: Optional[int] = None
+    day_max: Optional[int] = None
+    month_max: Optional[int] = None
+    offer_name: Optional[str] = None
+    offer_price: Optional[float] = None
+    pay_order: Optional[list] = None
+    card_month_max: Optional[dict] = None
+    ai: Optional[bool] = None
+    cap_groups: Optional[list] = None
+
+
+@app.put("/api/manager/agent/settings", dependencies=[Depends(manager_auth)])
+def manager_agent_settings(body: AgentSettingsIn):
+    kv = {}
+    for k, attr in (("ag_enabled", "enabled"), ("ag_paused", "paused"), ("ag_test", "test"), ("ag_ai", "ai")):
+        v = getattr(body, attr)
+        if v is not None:
+            kv[k] = "1" if v else "0"
+    if body.at_gb is not None:
+        if body.at_gb < 0:
+            raise HTTPException(400, "الحد لازم يكون رقم موجب")
+        kv["ag_at_gb"] = str(body.at_gb)
+    for k, attr in (("ag_day_max", "day_max"), ("ag_month_max", "month_max")):
+        v = getattr(body, attr)
+        if v is not None:
+            if v < 0 or v > 100:
+                raise HTTPException(400, "عدد المرات لازم يكون من 0 لـ 100")
+            kv[k] = str(v)
+    if body.offer_name is not None:
+        if not body.offer_name.strip():
+            raise HTTPException(400, "اكتب اسم الباقة زي ما هو في موقع WE")
+        kv["ag_offer_name"] = body.offer_name.strip()[:60]
+    if body.offer_price is not None:
+        if body.offer_price <= 0:
+            raise HTTPException(400, "سعر الباقة غلط")
+        kv["ag_offer_price"] = "%g" % body.offer_price
+    if body.pay_order is not None:
+        order = []
+        for x in body.pay_order:
+            x = str(x)
+            if (x == "balance" or re.match(r"^card[1-9]$", x)) and x not in order:
+                order.append(x)
+        if not order:
+            raise HTTPException(400, "رتّب طرق الدفع (رصيد / كروت)")
+        kv["ag_pay_order"] = _json.dumps(order)
+    if body.card_month_max is not None:
+        lim = {}
+        for k, v in body.card_month_max.items():
+            if re.match(r"^card[1-9]$", str(k)):
+                try:
+                    lim[str(k)] = max(0.0, float(v or 0))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "حد الكارت لازم يكون رقم")
+        kv["ag_card_month_max"] = _json.dumps(lim)
+    if body.cap_groups is not None:
+        groups = []
+        for g in body.cap_groups[:20]:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get("id") or "").strip()
+            if not re.match(r"^-?\d{5,20}$", gid):
+                raise HTTPException(400, f"رقم الجروب غلط: {gid or 'فاضي'}")
+            users = [str(u).strip() for u in (g.get("users") or []) if re.match(r"^\d{3,20}$", str(u).strip())]
+            groups.append({"id": gid, "name": str(g.get("name") or "")[:40], "on": g.get("on", True) is not False,
+                           "users": users[:30]})
+        kv["tg_cap_groups"] = _json.dumps(groups, ensure_ascii=False)
+    if kv:
+        _we_set(**kv)
+    return _ag_view()
+
+
+@app.post("/api/manager/agent/pair", dependencies=[Depends(manager_auth)])
+def manager_agent_pair():
+    """مفتاح ربط جديد — بيظهر مرة واحدة بس (السيرفر بيحفظ بصمته)، والقديم بيبطل."""
+    key = "AG-" + _secrets.token_urlsafe(24)
+    _we_set(ag_key_hash=_hashlib.sha256(key.encode()).hexdigest())
+    return {"key": key}
+
+
+class AgentRunIn(BaseModel):
+    test: Optional[bool] = False
+    force: Optional[bool] = False
+
+
+@app.post("/api/manager/agent/run", dependencies=[Depends(manager_auth)])
+def manager_agent_run(body: AgentRunIn):
+    ok, msg = _ag_manual(test=bool(body.test), force=bool(body.force), by="برنامج المدير")
+    if not ok:
+        raise HTTPException(409, msg)
+    return {"ok": True, "message": msg, **_ag_view()}
+
+
+@app.post("/api/manager/agent/cancel", dependencies=[Depends(manager_auth)])
+def manager_agent_cancel():
+    st = _ag_state()
+    j = st.get("job") or {}
+    if j.get("status") == "pending":
+        j.update(status="failed", error="اتلغى من المدير")
+        st["job"] = j
+        _ag_save(st)
+    return _ag_view()
+
+
+def _ag_manual(test=False, force=False, by="تيليجرام"):
+    cfg = _ag_cfg()
+    st = _ag_state()
+    if not cfg.get("ag_key_hash"):
+        return False, "كمبيوتر الشحن لسه مااتربطش"
+    if not _ag_online(st):
+        return False, f"كمبيوتر الشحن مش متصل (آخر اتصال من {_ago_ar(st.get('last_seen'))})"
+    if not test and cfg["ag_test"] != "1" and not force:
+        d, m, _ = _ag_counts(st)
+        if d >= _ag_int(cfg, "ag_day_max") or m >= _ag_int(cfg, "ag_month_max"):
+            return False, (f"وصلت للحد: {d} مرة النهارده و{m} مرة الشهر ده — "
+                           "لو عايز تشحن برضه استخدم /charge force")
+    job, err = _ag_new_job("test" if test else "manual", force=force, by=by)
+    if not job:
+        return False, err
+    return True, ("🧪 بعت أمر تجربة" if job["test"] else "⏳ بعت أمر الشحن") + " لكمبيوتر الشحن"
+
+
+def _ag_status_text():
+    v = _ag_view()
+    s, a = v["settings"], v["agent"]
+    lq = v.get("last_quota") or {}
+    j = v.get("job") or {}
+    jt = {"pending": "مستني الكمبيوتر يستلمه", "running": "شغال دلوقتي", "done": "نجح", "failed": "فشل"}
+    lines = [
+        "📊 حالة الشحن الآلي",
+        "الكمبيوتر: " + ("متصل ✓" if a["online"] else f"مش متصل ✗ (آخر اتصال من {_ago_ar(a.get('last_seen'))})"),
+        "الشحن الآلي: " + ("موقوف بـ /stop" if s["paused"] else ("شغال" if s["enabled"] else "مقفول")) +
+        (" — وضع تجربة" if s["test"] else ""),
+        f"الجيجات المتبقية: {lq.get('rem', '—')}  •  الرصيد: {lq.get('bal', '—')} جنيه",
+        f"يشحن تحت: {s['at_gb']} جيجا  •  النهارده {v['today']}/{s['day_max']}  •  الشهر {v['month']}/{s['month_max']}",
+    ]
+    if j:
+        lines.append(f"آخر أمر: {jt.get(j.get('status'), j.get('status'))}" + (f" — {j.get('error')}" if j.get("error") else ""))
+    return "\n".join(lines)
+
+
+def _tg_handle_owner(text):
+    """أوامر الشحن من شات المدير بس. بيرجّع True لو الرسالة كانت أمر واتعامل معاها."""
+    t = text.strip()
+    low = t.lower()
+    st = _ag_state()
+    if low in ("/charge", "/charge force"):
+        cfg = _ag_cfg()
+        lq = st.get("last_quota") or {}
+        names = {"balance": "رصيد"}
+        names.update({f"card{i}": f"كارت {i}" for i in range(1, 10)})
+        for c in st.get("cards") or []:
+            names[c.get("slot")] = c.get("label") or c.get("slot")
+        order = " ← ".join(names.get(x, x) for x in _ag_jget(cfg, "ag_pay_order", []))
+        st["confirm"] = {"force": low.endswith("force"), "until": now() + 120}
+        _ag_save(st)
+        _tg_send(f"هشحن {cfg['ag_offer_name']} ({cfg['ag_offer_price']} جنيه)"
+                 + (" — وضع تجربة (مش هيدوس Confirm)" if cfg["ag_test"] == "1" else "")
+                 + f"\nالجيجات المتبقية دلوقتي: {lq.get('rem', '—')}\nترتيب الدفع: {order}\n"
+                 "ابعت «تأكيد» خلال دقيقتين.")
+        return True
+    if t in ("تأكيد", "تاكيد", "/confirm"):
+        c = st.get("confirm") or {}
+        if not c or now() > int(c.get("until") or 0):
+            _tg_send("مفيش أمر شحن مستني تأكيد — ابعت /charge الأول")
+            return True
+        st.pop("confirm", None)
+        _ag_save(st)
+        ok, msg = _ag_manual(force=bool(c.get("force")))
+        _tg_send(("" if ok else "❌ ") + msg)
+        return True
+    if low == "/status":
+        _tg_send(_ag_status_text())
+        return True
+    if low == "/stop":
+        _we_set(ag_paused="1")
+        _tg_send("⏸️ الشحن الآلي وقف — ابعت /start عشان يرجع")
+        return True
+    if low == "/start":
+        _we_set(ag_paused="0")
+        _tg_send("▶️ الشحن الآلي رجع يشتغل")
+        return True
+    return False
+
+
+def _tg_captcha_answer(code, chat, reply_to, who):
+    """رد على كابتشا (من المدير أو من جروب). بيرجّع True لو اتاخد."""
+    st = _ag_state()
+    c = st.get("captcha") or {}
+    if c.get("id") and not c.get("answer") and c.get("status") in ("waiting", "wrong"):
+        msgs = {str(k): v for k, v in (c.get("msgs") or {}).items()}
+        if reply_to is None or msgs.get(str(chat)) == reply_to:
+            c.update(answer=code, by=who, status="answered")
+            st["captcha"] = c
+            _ag_save(st)
+            return "agent"
+    return None
+
+
+def _ag_pending():
+    a = _ag_state().get("alert") or {}
+    if not a.get("title"):
+        return {"ag": 0, "ag_sig": ""}
+    return {"ag": 1, "ag_sig": f"{a['title']}|{a.get('at', 0)}", "ag_title": a["title"], "ag_text": a.get("text", ""),
+            "ag_level": a.get("level", "warn")}
