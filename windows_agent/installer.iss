@@ -2,6 +2,8 @@
 #define AppVer GetEnv("AGENT_VERSION")
 [Setup]
 AppName=Master WE Auto-Charge
+AppId={{8F1C2A7E-5B3D-4E6A-9C1F-2D7E4B8A6C10}
+AppVerName=Master WE Auto-Charge {#AppVer}
 AppVersion={#AppVer}
 AppPublisher=Master
 DefaultDirName={autopf}\MasterWE

@@ -15,7 +15,8 @@ import secure
 def run():
     cfg = config.load()
     root = tk.Tk()
-    root.title("إعدادات الشحن الآلي لـ WE")
+    import agent as _ag
+    root.title(f"إعدادات الشحن الآلي لـ WE — نسخة {_ag.VERSION}")
     root.geometry("620x760")
     frm = ttk.Frame(root, padding=12)
     frm.pack(fill="both", expand=True)
