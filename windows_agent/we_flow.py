@@ -40,6 +40,7 @@ class WeBrowser:
         self.ctx = None
         self.page = None
         self.api_headers = {}
+        self.offsite = False
 
     # ------------------------------------------------------------------ تشغيل كروم
     def start(self):
@@ -52,10 +53,13 @@ class WeBrowser:
         except Exception as e:  # كروم مش متسطب → كروميوم الرسمي بتاع Playwright
             self.log(f"كروم مش موجود ({e}) — بستخدم Chromium")
             self.ctx = self.pw.chromium.launch_persistent_context(**opts)
-        self.ctx.route("**/*", self._guard)
+        # من غير اعتراض للطلبات (route) — الاعتراض ممكن يعطّل الموقع. التأمين بيتم بعد التنقل نفسه.
         self.ctx.on("request", self._sniff)
+        self.ctx.on("requestfailed", self._net_fail)
+        self.ctx.on("response", self._net_resp)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self.page.set_default_timeout(30000)
+        self.page.on("framenavigated", self._nav_guard)
 
     def stop(self):
         try:
@@ -66,14 +70,32 @@ class WeBrowser:
                 self.pw.stop()
             self.ctx = self.pw = self.page = None
 
-    def _guard(self, route):
-        """أي صفحة رئيسية برة مواقع WE بتتقفل (الصور والسكريبتات من مواقع تانية عادي)"""
-        req = route.request
-        if req.is_navigation_request() and req.frame == self.page.main_frame and not _host_ok(req.url) \
-                and not req.url.startswith(("about:", "data:", "chrome")):
-            self.log(f"اتقفلت صفحة برة WE: {urlparse(req.url).hostname}")
-            return route.abort()
-        return route.continue_()
+    def _nav_guard(self, frame):
+        """لو الصفحة الرئيسية راحت لموقع برة WE → نرجعها (مانكملش أي خطوة هناك)"""
+        try:
+            if frame == self.page.main_frame and not _host_ok(frame.url) \
+                    and not frame.url.startswith(("about:", "data:", "chrome")):
+                self.log(f"الصفحة راحت لموقع برة WE ({urlparse(frame.url).hostname}) — برجّعها")
+                self.offsite = True
+        except Exception:  # noqa
+            pass
+
+    @staticmethod
+    def _short(url):
+        u = urlparse(url)
+        return (u.hostname or "") + u.path[:80]
+
+    def _net_fail(self, req):
+        """تشخيص: أي طلب لمواقع WE فشل (من غير أي بيانات أو هيدرز)"""
+        if "te.eg" in (urlparse(req.url).hostname or ""):
+            self.log(f"طلب فشل: {req.method} {self._short(req.url)} — {req.failure}")
+
+    def _net_resp(self, res):
+        try:
+            if "te.eg" in (urlparse(res.url).hostname or "") and res.status >= 400:
+                self.log(f"WE رد بخطأ {res.status}: {res.request.method} {self._short(res.url)}")
+        except Exception:  # noqa
+            pass
 
     def _sniff(self, req):
         """الهيدرز اللي موقع WE نفسه بيبعتها لـ api-my (فيها csrftoken الجلسة) — عشان طلب الشحن بالكارت"""
@@ -94,12 +116,13 @@ class WeBrowser:
                 pass
         try:   # علامة التحميل بتاعة الموقع (spinner) تختفي
             p.wait_for_function("""() => !Array.from(document.querySelectorAll(
-                '.spinner, .loader, .loading, mat-spinner, mat-progress-spinner, .ngx-spinner-overlay, [class*=spinner]'))
+                '.spinner, .loader, .loading, mat-spinner, mat-progress-spinner, .ngx-spinner-overlay, [class*=spinner],' +
+                ' .loading-pulse, .adm-toast-mask, .adm-toast-main, .adm-mask, [class*=loading]'))
                 .some(e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
                              return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; })""",
-                                timeout=45000)
+                                timeout=60000)
         except Exception:  # noqa
-            pass
+            self.log("شاشة التحميل بتاعة الموقع فضلت ظاهرة أكتر من دقيقة")
         time.sleep(extra)
 
     def goto(self, url):
@@ -107,7 +130,10 @@ class WeBrowser:
         self.settle()
 
     def ready(self, loc, timeout=60000):
-        """العنصر ظاهر وجاهز قبل ما نتعامل معاه"""
+        """العنصر ظاهر وجاهز، ومفيش شاشة تحميل فوقه، قبل ما نتعامل معاه"""
+        self.settle(0.5)
+        if self.offsite or not _host_ok(self.page.url):
+            raise FlowError("الصفحة مش على موقع WE — مش هكمّل")
         loc.wait_for(state="visible", timeout=timeout)
         try:
             loc.scroll_into_view_if_needed(timeout=5000)
