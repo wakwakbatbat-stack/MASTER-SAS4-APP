@@ -33,6 +33,7 @@ object Sstp {
                 "mschap2" -> setOf("MSCHAPv2")
                 else -> setOf("PAP", "MSCHAPv2")
             })
+            putString(OscPrefKey.PPP_AUTH_TIMEOUT.name, "10")   // 3 ثواني كانت قليلة على خط موبايل
             putBoolean(OscPrefKey.RECONNECTION_ENABLED.name, true)
             putString(OscPrefKey.RECONNECTION_COUNT.name, "5")
             putString(OscPrefKey.RECONNECTION_INTERVAL.name, "10")

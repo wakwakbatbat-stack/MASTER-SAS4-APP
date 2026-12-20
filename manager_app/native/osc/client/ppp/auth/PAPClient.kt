@@ -27,7 +27,10 @@ internal class PAPClient(private val bridge: SharedBridge) {
             while (isActive) {
                 val received = mailbox.receive()
 
-                if (received.id != currentID) continue
+                // RouterOS 6 بيرد على PAP بـ id=0 بدل رقم الطلب — فيه طلب واحد بس مستني، فبنقبل الرد
+                // (Ack/Nak) حتى لو الرقم مختلف. قبل كده كان بيترمي → PAP: ERR_TIMEOUT رغم إن الميكروتيك قال Login ok
+                if (received.id != currentID && received.code != PAP_CODE_AUTHENTICATE_ACK &&
+                    received.code != PAP_CODE_AUTHENTICATE_NAK) continue
 
                 when (received.code) {
                     PAP_CODE_AUTHENTICATE_ACK -> {
