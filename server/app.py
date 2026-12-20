@@ -4877,3 +4877,18 @@ def _ag_pending():
         return {"ag": 0, "ag_sig": ""}
     return {"ag": 1, "ag_sig": f"{a['title']}|{a.get('at', 0)}", "ag_title": a["title"], "ag_text": a.get("text", ""),
             "ag_level": a.get("level", "warn")}
+
+
+@app.get("/api/agent/cards", dependencies=[Depends(agent_auth)])
+def agent_cards():
+    """الكروت المسجلة على حساب WE (رقم الكارت مخفي + آخر 4 أرقام بس) — عشان البرنامج يعرف رقم الكارت عند WE"""
+    cfg = _we_get()
+    we = WE(cfg["we_number"], cfg.get("we_password") or "")
+    try:
+        with _we_lock:
+            if not we.restore(_json.loads(cfg.get("we_session") or "{}")):
+                raise HTTPException(503, "جلسة WE على السيرفر خلصت — سجّل الدخول تاني")
+            cards = we.cards()
+    except WEError as e:
+        raise HTTPException(502, str(e))
+    return {"cards": [{"id": c["id"], "last4": c["last4"], "expired": c["expired"]} for c in cards]}

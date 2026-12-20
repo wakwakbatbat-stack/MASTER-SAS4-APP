@@ -1,0 +1,306 @@
+"""خطوات الشحن على موقع WE من كروم الحقيقي (Playwright) — نفس الضغطات اللي المدير بيعملها.
+
+المعروف من الموقع الحقيقي (اتسجل وقت ما المدير كان فاتح الموقع):
+  - صفحة الدخول: #login_loginid_input_01 ، نوع الخدمة #login_input_type_01 (Internet) ، الباسورد #login_password_input_01 ،
+    زرار الدخول #login-withecare ، وفيه صورة كابتشا ساعات.
+  - صفحة الإضافات: https://my.te.eg/echannel/#/tomoreaddon — كارت فيه اسم الباقة («Giga tank 2000 GB - 30 days»)
+    وزرار Subscribe ← نافذة فيها Cancel / Confirm.
+  - الشحن بكارت مسجل: cz/v1/pay/paymentWithSavedCard (الطلب الحقيقي من الموقع) — بيتبعت من جوه الصفحة بجلسة الموقع نفسه.
+لو حاجة من دول اتغيرت: البرنامج بيستعين بالـ AI يحدد المكان، ويتأكد بنفسه من النص قبل أي ضغطة.
+"""
+import base64
+import json
+import re
+import time
+from urllib.parse import urlparse
+
+import ai
+import config
+
+HOME = "https://my.te.eg/echannel/#/home"
+ADDONS = "https://my.te.eg/echannel/#/tomoreaddon"
+API = "https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice"
+ALLOWED = ("te.eg",)   # الصفحات الرئيسية مسموحة على مواقع WE بس
+
+
+class FlowError(Exception):
+    pass
+
+
+def _host_ok(url):
+    h = (urlparse(url).hostname or "").lower()
+    return any(h == d or h.endswith("." + d) for d in ALLOWED)
+
+
+class WeBrowser:
+    def __init__(self, log, ai_key=""):
+        self.log = log
+        self.ai_key = ai_key
+        self.pw = None
+        self.ctx = None
+        self.page = None
+        self.api_headers = {}
+
+    # ------------------------------------------------------------------ تشغيل كروم
+    def start(self):
+        from playwright.sync_api import sync_playwright
+        self.pw = sync_playwright().start()
+        opts = dict(user_data_dir=config.CHROME_DIR, headless=False, viewport={"width": 1280, "height": 900},
+                    locale="en-US")
+        try:
+            self.ctx = self.pw.chromium.launch_persistent_context(channel="chrome", **opts)
+        except Exception as e:  # كروم مش متسطب → كروميوم الرسمي بتاع Playwright
+            self.log(f"كروم مش موجود ({e}) — بستخدم Chromium")
+            self.ctx = self.pw.chromium.launch_persistent_context(**opts)
+        self.ctx.route("**/*", self._guard)
+        self.ctx.on("request", self._sniff)
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        self.page.set_default_timeout(30000)
+
+    def stop(self):
+        try:
+            if self.ctx:
+                self.ctx.close()
+        finally:
+            if self.pw:
+                self.pw.stop()
+            self.ctx = self.pw = self.page = None
+
+    def _guard(self, route):
+        """أي صفحة رئيسية برة مواقع WE بتتقفل (الصور والسكريبتات من مواقع تانية عادي)"""
+        req = route.request
+        if req.is_navigation_request() and req.frame == self.page.main_frame and not _host_ok(req.url) \
+                and not req.url.startswith(("about:", "data:", "chrome")):
+            self.log(f"اتقفلت صفحة برة WE: {urlparse(req.url).hostname}")
+            return route.abort()
+        return route.continue_()
+
+    def _sniff(self, req):
+        """الهيدرز اللي موقع WE نفسه بيبعتها لـ api-my (فيها csrftoken الجلسة) — عشان طلب الشحن بالكارت"""
+        if "api-my.te.eg" in req.url:
+            h = {k.lower(): v for k, v in req.headers.items()}
+            if h.get("csrftoken"):
+                self.api_headers = {k: v for k, v in h.items()
+                                    if k in ("csrftoken", "channelid", "isselfcare", "iscoporate", "ismobile",
+                                             "languagecode", "content-type", "accept")}
+
+    def shot(self):
+        return "data:image/jpeg;base64," + base64.b64encode(self.page.screenshot(type="jpeg", quality=70)).decode()
+
+    # ------------------------------------------------------------------ مساعدات
+    def _learned(self, goal):
+        return (config.learned() or {}).get(goal)
+
+    def _learn(self, goal, text):
+        d = config.learned()
+        d[goal] = text
+        config.save_learned(d)
+
+    def _ai(self, goal, must_contain=None):
+        if not self.ai_key:
+            raise FlowError("الصفحة اتغيرت ومش لاقي " + goal + " — والـ AI مقفول أو مفيش مفتاح")
+        self.log(f"بستعين بالـ AI عشان أحدد: {goal}")
+        try:
+            return ai.locate(self.page, goal, self.ai_key, must_contain)
+        except ai.AIError as e:
+            raise FlowError(f"الصفحة اتغيرت ومش لاقي {goal} ({e})")
+
+    # ------------------------------------------------------------------ تسجيل الدخول
+    def logged_in(self):
+        self.page.goto(ADDONS, wait_until="domcontentloaded")
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:  # noqa
+            pass
+        login = self.page.locator("#login_loginid_input_01")
+        try:
+            login.wait_for(state="visible", timeout=8000)
+            return False
+        except Exception:  # noqa
+            return True
+
+    def login(self, number, password, ask_captcha):
+        """ask_captcha(image_data_url, wrong) → الكود اللي الإنسان كتبه (من تيليجرام)"""
+        if self.logged_in():
+            return
+        p = self.page
+        wrong = False
+        for attempt in range(6):
+            p.locator("#login_loginid_input_01").fill(number)
+            t = p.locator("#login_input_type_01")
+            try:
+                if t.evaluate("e => e.tagName") == "SELECT":
+                    t.select_option(label="Internet")
+                else:
+                    t.click()
+                    p.get_by_text("Internet", exact=True).first.click()
+            except Exception as e:  # noqa
+                self.log(f"نوع الخدمة: {e}")
+            p.locator("#login_password_input_01").fill(password)
+            img = p.locator("img[src^='data:image']").first
+            has_cap = False
+            try:
+                has_cap = img.is_visible(timeout=3000)
+            except Exception:  # noqa
+                pass
+            if has_cap:
+                data = "data:image/png;base64," + base64.b64encode(img.screenshot()).decode()
+                code = ask_captcha(data, wrong)
+                if not code:
+                    raise FlowError("محدش رد على الكابتشا")
+                box = self._captcha_input()
+                box.fill(code)
+            p.locator("#login-withecare").click()
+            try:
+                p.locator("#login_loginid_input_01").wait_for(state="hidden", timeout=20000)
+                self.log("اتسجل الدخول ✓")
+                return
+            except Exception:  # noqa
+                wrong = has_cap
+                self.log("الدخول مانجحش — بحاول تاني")
+        raise FlowError("مقدرتش أسجل الدخول على WE بعد كذا محاولة")
+
+    def _captcha_input(self):
+        p = self.page
+        for sel in ("input[id*=captcha i]", "input[name*=captcha i]", "input[placeholder*=captcha i]",
+                    "input[id*=imgcode i]", "input[placeholder*=code i]"):
+            loc = p.locator(sel).first
+            try:
+                if loc.is_visible(timeout=500):
+                    return loc
+            except Exception:  # noqa
+                continue
+        return self._ai("the text box where the user types the code shown in the captcha image")
+
+    # ------------------------------------------------------------------ شراء الباقة الإضافية من الرصيد
+    def buy_addon(self, name, price, test):
+        """بيرجّع (ok, رسالة). في وضع التجربة بيوقف قبل Confirm ويدوس Cancel."""
+        p = self.page
+        p.goto(ADDONS, wait_until="domcontentloaded")
+        try:
+            p.get_by_text(name, exact=False).first.wait_for(timeout=40000)
+        except Exception:  # noqa
+            raise FlowError(f"مش لاقي باقة «{name}» في صفحة الإضافات")
+        card = self._offer_card(name)
+        text = card.inner_text() if card else ""
+        if card and not self._price_ok(text, price):
+            raise FlowError(f"سعر الباقة في الصفحة مش {price:g} جنيه — مش هشتري (اللي مكتوب: {text[:120]})")
+        btn = None
+        if card:
+            btn = card.get_by_role("button", name=re.compile(r"subscribe|اشترك", re.I)).first
+            try:
+                btn.wait_for(state="visible", timeout=5000)
+            except Exception:  # noqa
+                btn = None
+        if btn is None:
+            btn = self._ai(f"the Subscribe button of the add-on offer named '{name}'", must_contain=[name])
+        btn.click()
+        confirm = p.get_by_role("button", name=re.compile(r"^\s*(confirm|تأكيد)\s*$", re.I)).last
+        try:
+            confirm.wait_for(state="visible", timeout=15000)
+        except Exception:  # noqa
+            confirm = self._ai("the Confirm button of the subscription confirmation dialog")
+            if not re.search(r"confirm|تأكيد|yes|نعم", confirm.inner_text() or "", re.I):
+                raise FlowError("الزرار اللي الـ AI لقاه مش زرار تأكيد — مش هدوس")
+        dialog_text = ""
+        try:
+            dialog_text = p.locator("[role=dialog], mat-dialog-container, .modal, .cdk-overlay-pane").last.inner_text(
+                timeout=3000)
+        except Exception:  # noqa
+            pass
+        if dialog_text and name.split(" - ")[0].lower() not in dialog_text.lower() and not self._price_ok(dialog_text, price):
+            raise FlowError("نافذة التأكيد مش بتاعة الباقة المطلوبة — مش هدوس Confirm")
+        if test:
+            shot = self.shot()
+            try:
+                p.get_by_role("button", name=re.compile(r"^\s*(cancel|إلغاء)\s*$", re.I)).last.click(timeout=5000)
+            except Exception:  # noqa
+                p.keyboard.press("Escape")
+            return True, "تجربة: وصلت لزرار Confirm ومادستش", shot
+        confirm.click()
+        return self._result(), "", self.shot()
+
+    def _offer_card(self, name):
+        """أصغر عنصر فيه اسم الباقة وزرار Subscribe"""
+        p = self.page
+        cands = p.locator("div, mat-card, li, section, article").filter(has_text=name).filter(
+            has=p.get_by_role("button", name=re.compile(r"subscribe|اشترك", re.I)))
+        best, best_len = None, 10 ** 9
+        for i in range(min(cands.count(), 40)):
+            el = cands.nth(i)
+            try:
+                n = len(el.inner_text(timeout=1000))
+            except Exception:  # noqa
+                continue
+            if n < best_len:
+                best, best_len = el, n
+        return best
+
+    @staticmethod
+    def _price_ok(text, price):
+        """السعر لازم يكون مكتوب جنب عملة (عشان «2000 GB» مايتحسبش سعر)"""
+        p = f"{price:g}"
+        num = r"(?:%s|%s)(?:\.0+)?" % (re.escape(p), re.escape(f"{int(price):,}") if price == int(price) else re.escape(p))
+        cur = r"(?:EGP|LE|L\.E|جنيه|ج\.م|ج)"
+        return bool(re.search(num + r"\s*" + cur, text, re.I) or re.search(cur + r"\s*" + num, text, re.I))
+
+    def _result(self):
+        p = self.page
+        deadline = time.time() + 40
+        while time.time() < deadline:
+            try:
+                body = p.locator("body").inner_text(timeout=3000)
+            except Exception:  # noqa
+                body = ""
+            low = body.lower()
+            if re.search(r"insufficient|not enough|رصيد.{0,15}(غير كاف|لا يكفي)", low):
+                raise FlowError("WE قال الرصيد مش كفاية")
+            if re.search(r"success|successfully|تم.{0,20}(بنجاح|الاشتراك)|نجاح", low):
+                return True
+            time.sleep(2)
+        raise FlowError("دست Confirm ومظهرش لا نجاح ولا فشل خلال 40 ثانية — السيرفر هيتأكد من الجيجات")
+
+    # ------------------------------------------------------------------ شحن الرصيد بكارت مسجل
+    def card_topup(self, number, token_id, amount, cvv):
+        """الطلب الحقيقي بتاع الموقع (paymentWithSavedCard) من جوه الصفحة بجلسة الموقع.
+        الـ CVV بيروح لـ WE بس — مش بيتسجل ولا بيتبعت لأي حتة تانية."""
+        if not self.api_headers.get("csrftoken"):
+            self.page.goto(HOME, wait_until="domcontentloaded")
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=20000)
+            except Exception:  # noqa
+                pass
+        if not self.api_headers.get("csrftoken"):
+            raise FlowError("مش لاقي جلسة الموقع (csrftoken) — سجّل الدخول تاني")
+        n = number[1:] if number.startswith("0") else number
+        body = {"serviceNumber": n, "customerTokenId": str(token_id), "numberServiceType": "FBB",
+                "amount": str(int(round(float(amount) * 10000))), "cvv": str(cvv), "payOrRechargeTo": "currentNumber"}
+        res = self.page.evaluate(
+            """async ([url, headers, body]) => {
+                 const r = await fetch(url, {method: 'POST', credentials: 'include', headers, body: JSON.stringify(body)});
+                 let j = null; try { j = await r.json(); } catch (e) {}
+                 return {status: r.status, j};
+               }""",
+            [API + "/cz/v1/pay/paymentWithSavedCard", dict(self.api_headers, **{"content-type": "application/json"}), body])
+        j = res.get("j") or {}
+        h = j.get("header") or {}
+        if h.get("retCode") != "0":
+            msg = h.get("retMsg") or ""
+            raise FlowError("الكارت اترفض" + (f": {msg}" if msg and not str(msg).isdigit() else "")
+                            + f" (كود {h.get('errorNo') or h.get('retCode') or res.get('status')})")
+        b = j.get("body") or {}
+        if b.get("needValidateFlag"):
+            raise FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
+        return b.get("transactionId")
+
+    def page_json(self, path, body):
+        """طلب قراية بس من جوه الصفحة (زي قايمة الكروت)"""
+        return self.page.evaluate(
+            """async ([url, headers, body]) => {
+                 const r = await fetch(url, {method: 'POST', credentials: 'include', headers, body: JSON.stringify(body)});
+                 try { return await r.json(); } catch (e) { return null; } }""",
+            [API + path, dict(self.api_headers, **{"content-type": "application/json"}), body]) or {}
+
+
+def dumps(x):
+    return json.dumps(x, ensure_ascii=False)

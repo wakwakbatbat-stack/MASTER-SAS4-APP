@@ -1,0 +1,47 @@
+name: Windows Agent
+
+# برنامج الشحن الآلي لـ WE على ويندوز — بيتبني لما كوده يتغير، والناتج artifact اسمه «Windows-Agent» (MasterWE-Setup.exe)
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'windows_agent/**'
+      - '.github/workflows/windows-agent.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: winagent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: pip install -r windows_agent/requirements.txt
+      - name: Check syntax
+        run: python -m py_compile windows_agent/agent.py windows_agent/we_flow.py windows_agent/ai.py windows_agent/config.py windows_agent/secure.py windows_agent/setup_ui.py windows_agent/system_setup.py
+      - name: DPAPI round-trip test
+        working-directory: windows_agent
+        run: python -c "import secure; t=secure.protect('123'); assert secure.unprotect(t)=='123'; print('dpapi ok')"
+      - name: PyInstaller
+        working-directory: windows_agent
+        run: pyinstaller --noconfirm --onedir --windowed --name MasterWE --collect-all playwright --hidden-import setup_ui --hidden-import system_setup --distpath ../dist agent.py
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path windows_agent/agent.py -Pattern 'VERSION = "(.*)"').Matches[0].Groups[1].Value
+          $env:AGENT_VERSION = $v
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc windows_agent/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Agent
+          path: out/MasterWE-Setup.exe
+          retention-days: 30
