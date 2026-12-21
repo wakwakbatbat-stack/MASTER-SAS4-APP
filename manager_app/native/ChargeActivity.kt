@@ -107,6 +107,10 @@ class ChargeActivity : Activity() {
         root.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
 
+        // من غير «Google Password Manager» والاقتراحات — بتغطي الصفحة وتبلع اللمسات
+        if (Build.VERSION.SDK_INT >= 26) web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        @Suppress("DEPRECATION")
+        web.settings.saveFormData = false
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         @Suppress("DEPRECATION")
@@ -217,7 +221,12 @@ M.set = (el, v) => { el.focus(); const p = el.tagName === 'TEXTAREA' ? HTMLTextA
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true})); return el.value === v; };
 M.rect = el => { if (!el) return null; el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect();
-  return {x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, t: r.top, w: r.width, h: r.height, iw: window.innerWidth}; };
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2; const top = document.elementFromPoint(cx, cy);
+  return {x: cx, y: cy, l: r.left, t: r.top, w: r.width, h: r.height, iw: window.innerWidth,
+          hit: !!top && (el === top || el.contains(top) || top.contains(el)),
+          dis: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /disabled/.test(el.className || ''))}; };
+M.typeSel = () => { const i = document.querySelector('#login_input_type_01'); if (!i) return null;
+  const s = i.closest('.ant-select'); return (s && (s.querySelector('.ant-select-selector') || s)) || i; };
 window.__M = M; })();"""
     }
 
@@ -286,10 +295,18 @@ window.__M = M; })();"""
     private fun tap(el: String, what: String) {
         checkStop()
         if (!waitFor(30000) { jsBool("__M.vis($el)") }) throw FlowError("مش لاقي $what في الصفحة")
-        js("JSON.stringify(__M.rect($el))")
-        pause(400)
-        val r = js("__M.rect($el)") ?: throw FlowError("مش لاقي $what في الصفحة")
-        val o = JSONObject(r)
+        hideKeyboard()
+        var o = JSONObject()
+        var tries = 0
+        while (true) {
+            js("JSON.stringify(__M.rect($el))")
+            pause(600)
+            o = JSONObject(js("__M.rect($el)") ?: throw FlowError("مش لاقي $what في الصفحة"))
+            if (o.optBoolean("hit")) break
+            if (++tries >= 4) throw FlowError("فيه حاجة مغطية $what — مش هدوس على حاجة غلط")
+            hideKeyboard()
+            pause(1500)
+        }
         val done = CountDownLatch(1)
         a.ui.post {
             try {
@@ -306,6 +323,19 @@ window.__M = M; })();"""
         }
         done.await(5, TimeUnit.SECONDS)
         pause(700)
+    }
+
+    private fun hideKeyboard() {
+        val l = CountDownLatch(1)
+        a.ui.post {
+            try {
+                (a.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(a.web.windowToken, 0)
+            } catch (e: Exception) { }
+            l.countDown()
+        }
+        l.await(3, TimeUnit.SECONDS)
+        pause(500)
     }
 
     private fun type(el: String, value: String, what: String) {
@@ -497,12 +527,24 @@ window.__M = M; })();"""
         for (attempt in 0 until 3) {
             type(LOGIN, number, "خانة الرقم")
             try {
-                tap("document.querySelector('#login_input_type_01')", "نوع الخدمة")
+                pause(1500)   // خانة نوع الخدمة بتظهر بعد كتابة الرقم
+                tap("__M.typeSel()", "نوع الخدمة")
                 val opt = "Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]')).filter(e => __M.vis(e) && (e.innerText || '').trim() === 'Internet').pop()"
                 tap(opt, "اختيار Internet")
             } catch (e: FlowError) { log("نوع الخدمة: ${e.message}") }
             type("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
-            tap("__M.q('#login-withecare')", "زرار الدخول")
+            val loginBtn = "(__M.q('#login-withecare') || __M.btn(null, /^\\s*(login|sign in|تسجيل الدخول|دخول)\\s*$/i))"
+            if (!waitFor(15000) { jsBool("$loginBtn && !__M.rect($loginBtn).dis") }) {
+                log("زرار الدخول لسه مقفول — نوع الخدمة غالبًا مااتختارش")
+                load(ADDONS); continue
+            }
+            if (Regex("register|sign ?up|تسجيل جديد", RegexOption.IGNORE_CASE).containsMatchIn(jsStr("($loginBtn).innerText || ''")))
+                throw FlowError("الزرار اللي لقيته مش زرار الدخول — مش هدوس")
+            tap(loginBtn, "زرار الدخول")
+            if (jsStr("location.href").lowercase().contains("signup")) {
+                log("الصفحة راحت لصفحة التسجيل بالغلط — برجع")
+                load(ADDONS); continue
+            }
             if (afterSignin(cap)) { settle(3000); log("اتسجل الدخول ✓"); return }
             log("الدخول مانجحش — بحاول تاني")
             load(ADDONS)
