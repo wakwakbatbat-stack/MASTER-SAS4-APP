@@ -784,7 +784,8 @@ window.__M = M; })();"""
     /** اختبار من غير دفع: قايمة الكروت (طلب قراية بس) بنفس طريقة طلب الدفع — بيحدد طريقة الجلسة اللي شغالة */
     private fun probe(h: Map<String, String>): String {
         credMode?.let { return it }
-        val acct = jsStr("sessionStorage.getItem('__wea') || ''")
+        val acct = jsStr("sessionStorage.getItem('__wea') || ''").ifEmpty { job.optString("we_acct") }
+        if (acct.isEmpty()) log("رقم حساب WE (acctId) مش معروف — هجرب برضه")
         for (cred in listOf("include", "omit")) {
             val (st, t) = pageFetch("/cz/v1/pay/getCustomerTokens", JSONObject().put("acctId", acct).put("isFmc", false), h, cred)
             val ret = try { JSONObject(t).optJSONObject("header")?.optString("retCode") } catch (e: Exception) { null }

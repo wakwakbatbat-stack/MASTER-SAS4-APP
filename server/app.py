@@ -4494,6 +4494,15 @@ def _ag_seen():
         _ag_save(st)
 
 
+def _we_acct_id():
+    """رقم حساب WE (acctId) من رد تسجيل دخول السيرفر نفسه — نفس اللي we_client بيستخدمه لقايمة الكروت"""
+    try:
+        b = (_json.loads(_we_get().get("we_session") or "{}").get("body") or {})
+        return str((b.get("account") or {}).get("acctId") or (b.get("subscriber") or {}).get("accountId") or "")
+    except Exception:  # noqa
+        return ""
+
+
 def _ag_job_payload(job):
     cfg = _ag_cfg()
     st = _ag_state()
@@ -4508,7 +4517,7 @@ def _ag_job_payload(job):
         allow[slot] = None if lim <= 0 else max(0.0, lim - spend.get(slot, 0.0))
     lq = st.get("last_quota") or {}
     return {"id": job["id"], "kind": job["kind"], "test": job["test"], "offer_name": cfg["ag_offer_name"],
-            "we_number": (_we_get().get("we_number") or ""), "stop": bool(job.get("stop")),
+            "we_number": (_we_get().get("we_number") or ""), "we_acct": _we_acct_id(), "stop": bool(job.get("stop")),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
