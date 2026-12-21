@@ -535,6 +535,7 @@ window.__M = M; })();"""
                     steps.put(JSONObject().put("method", method).put("ok", false).put("reason", e.message))
                     return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("screenshot", shot())
                         .put("error", "⚠️ " + e.message + " — وقفت ومجربتش أي كارت تاني")
+                        .put("maybe", (e.message ?: "").contains("Confirm")).put("method", method)
                 } catch (e: FlowError) {
                     log("$method: ${e.message}")
                     steps.put(JSONObject().put("method", method).put("ok", false).put("reason", e.message))
@@ -717,7 +718,9 @@ window.__M = M; })();"""
             if (Regex("success|successfully|تم.{0,20}(بنجاح|الاشتراك)|نجاح").containsMatchIn(body)) return Pair("اتشحنت من الرصيد", shot())
             Thread.sleep(2000)
         }
-        throw FlowError("دست Confirm ومظهرش لا نجاح ولا فشل خلال 40 ثانية — السيرفر هيتأكد من الجيجات")
+        log("بعد Confirm الصفحة فيها: " + jsStr("((__M.anyDialog() || document.body).innerText || '').slice(0, 200)").replace("\n", " | "))
+        // بعد Confirm: النتيجة مش واضحة = ممكن يكون اشترى — ممنوع نجرب أي طريقة تانية (ماندفعش مرتين)
+        throw Uncertain("دست Confirm ومظهرش نجاح ولا فشل واضح خلال 40 ثانية — غالبًا اشترى. السيرفر هيتأكد من الجيجات")
     }
 
     // ------------------------------------------------------------------ شحن الرصيد بكارت مسجل

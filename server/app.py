@@ -4663,6 +4663,7 @@ class AgentReportIn(BaseModel):
     screenshot: Optional[str] = None      # data:image/...;base64
     error: Optional[str] = None
     log: Optional[str] = None             # آخر سطور سجل موبايل الشحن (من غير بيانات سرية)
+    maybe: Optional[bool] = None          # داس Confirm والنتيجة مش واضحة — السيرفر يتأكد من الجيجات
 
 
 def _ag_send_log(body):
@@ -4718,6 +4719,11 @@ def agent_report(body: AgentReportIn):
             _tg_send(cap)
         before = (st.get("last_quota") or {}).get("rem")
         threading.Thread(target=_ag_verify, args=(j["id"], before), daemon=True).start()
+    elif body.maybe:
+        _tg_send("⚠️ موبايل الشحن داس Confirm بس الموقع ماوضّحش النتيجة — بتأكد من حساب WE دلوقتي"
+                 + ("\n" + lines if lines else ""))
+        before = (st.get("last_quota") or {}).get("rem")
+        threading.Thread(target=_ag_verify, args=(j["id"], before), daemon=True).start()
     else:
         _ag_alert("critical", "كل طرق الشحن فشلت",
                   (lines + "\n" if lines else "") + (body.error or "") +
@@ -4736,6 +4742,7 @@ def _ag_verify(job_id, before):
             rem = r.get("remaining_gb")
             if rem is not None and (before is None or rem > float(before) + 100):
                 _tg_send(f"✓ اتأكدت من حساب WE: الجيجات المتبقية دلوقتي {rem:g}")
+                _ag_clear_alert(("كل طرق الشحن فشلت",))
                 st = _ag_state()
                 for p in st.get("purchases") or []:
                     if p.get("job") == job_id:
