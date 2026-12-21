@@ -117,7 +117,8 @@ for g in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")
             t += ('\ndependencies {\n    implementation("androidx.core:core-ktx:1.13.1")\n'
                   '    implementation("androidx.preference:preference-ktx:1.2.1")\n'
                   '    implementation("androidx.documentfile:documentfile:1.0.1")\n'
-                  '    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")\n}\n')
+                  '    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")\n'
+                  '    implementation("androidx.webkit:webkit:1.11.0")\n}\n')
         g.write_text(t, encoding="utf-8")
         break
 

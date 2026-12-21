@@ -124,6 +124,12 @@ class ChargeActivity : Activity() {
         web.settings.displayZoomControls = false
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        // هيدرز جلسة الموقع: WebView مابيورّيش هيدرز طلبات fetch/XHR، فبنسجّلها من جوه الصفحة وقت ما الموقع نفسه
+        // بيبعتها لـ api-my (من غير ما نغيّر أي طلب)
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, HEADER_HOOK, setOf("https://my.te.eg"))
+        } catch (e: Exception) { }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
@@ -134,6 +140,7 @@ class ChargeActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                view.evaluateJavascript(HEADER_HOOK, null)   // احتياطي لو الإضافة من أول الصفحة مش مدعومة
                 desktopViewport(view)
             }
 
@@ -209,6 +216,20 @@ class ChargeActivity : Activity() {
         super.onDestroy()
     }
 }
+
+const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__wehook = 1;
+  var keep = ['csrftoken','channelid','isselfcare','iscoporate','ismobile','languagecode','accept'];
+  function save(url, h) { try { if (String(url).indexOf('api-my.te.eg') < 0) return; var o = {};
+    Object.keys(h || {}).forEach(function(k){ var l = k.toLowerCase(); if (keep.indexOf(l) >= 0) o[l] = String(h[k]); });
+    if (o.csrftoken) window.__weh = o; } catch (e) {} }
+  var op = XMLHttpRequest.prototype.open, sh = XMLHttpRequest.prototype.setRequestHeader, sd = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; this.__h = {}; return op.apply(this, arguments); };
+  XMLHttpRequest.prototype.setRequestHeader = function(k, v) { try { this.__h[k] = v; } catch (e) {} return sh.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function() { save(this.__u, this.__h); return sd.apply(this, arguments); };
+  if (window.fetch) { var f = window.fetch; window.fetch = function(u, o) { try { var h = (o && o.headers) || {};
+    if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; }
+    save(typeof u === 'string' ? u : (u && u.url), h); } catch (e) {} return f.apply(this, arguments); }; }
+})();"""
 
 class FlowError(msg: String) : Exception(msg)
 class StopFlow(msg: String) : Exception(msg)
@@ -661,10 +682,30 @@ window.__M = M; })();"""
     }
 
     // ------------------------------------------------------------------ شحن الرصيد بكارت مسجل
+    /** هيدرز الجلسة اللي الموقع نفسه بيبعتها (من الصفحة، أو من الطلبات لو WebView ورّاها) */
+    private fun sessionHeaders(): Map<String, String> {
+        fun read(): Map<String, String> {
+            val v = jsStr("JSON.stringify(window.__weh || {})")
+            val o = try { JSONObject(v) } catch (e: Exception) { JSONObject() }
+            val m = HashMap<String, String>()
+            o.keys().forEach { m[it] = o.optString(it) }
+            return if (!m["csrftoken"].isNullOrEmpty()) m else a.csrfHeaders
+        }
+        var h = read()
+        if (h["csrftoken"].isNullOrEmpty()) {
+            // نخلّي الموقع يعمل طلباته العادية بعد ما التسجيل اشتغل (تنقّل جوه الموقع من غير تحميل)
+            log("بستنى الموقع يبعت طلب لـ api-my عشان آخد الجلسة")
+            js("(location.hash = '#/home', 1)")
+            waitFor(30000) { read()["csrftoken"].isNullOrEmpty().not() }
+            h = read()
+            if (h["csrftoken"].isNullOrEmpty()) { load(ADDONS); waitFor(30000) { read()["csrftoken"].isNullOrEmpty().not() }; h = read() }
+        }
+        return h
+    }
+
     /** نفس طلب الموقع (paymentWithSavedCard) من جوه الصفحة بجلسته. الـ CVV بيروح لـ WE بس. */
     private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String): String {
-        if (a.csrfHeaders["csrftoken"].isNullOrEmpty()) load(HOME)
-        val h = a.csrfHeaders
+        val h = sessionHeaders()
         if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — سجّل الدخول تاني")
         val headers = JSONObject(); h.forEach { (k, v) -> headers.put(k, v) }; headers.put("content-type", "application/json")
         val n = if (number.startsWith("0")) number.substring(1) else number
