@@ -75,6 +75,23 @@ PAY_INFO = {
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("topup")
 
+
+class _HideTokens(logging.Filter):
+    """توكن بوت تيليجرام مايظهرش في اللوج (رسايل الأخطاء بتحتوي على رابط فيه التوكن)"""
+    _re = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+            if "bot" in msg:
+                record.msg, record.args = self._re.sub("bot***", msg), ()
+        except Exception:  # noqa
+            pass
+        return True
+
+
+log.addFilter(_HideTokens())
+
 sas_admin = SasAdmin(SAS_HOST, os.getenv("SAS_ADMIN_USER", ""), os.getenv("SAS_ADMIN_PASS", ""),
                      os.getenv("SAS_DEPOSIT_ENDPOINT", "user/deposit"))
 sas_users = SasUserVerifier(SAS_HOST)
