@@ -466,7 +466,8 @@ window.__M = M; })();"""
                     val info = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000)
                     val bal = info.optDouble("balance", 0.0)
                     if (method == "balance") {
-                        if (bal < price && !test) throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
+                        // التجربة بتمشي زي الحقيقي: لو الرصيد مش كفاية بتكمّل على الكروت (من غير دفع)
+                        if (bal < price) throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
                         val (msg, s) = buyAddon(name, price, test)
                         shotData = s
                         steps.put(JSONObject().put("method", "balance").put("ok", true).put("reason", msg))
