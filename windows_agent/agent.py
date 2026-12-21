@@ -55,7 +55,12 @@ class Server:
 
 def ask_captcha_factory(srv):
     def ask(image, wrong):
-        c = srv.call("POST", "/api/agent/captcha", json={"image": image, "wrong": bool(wrong)})
+        if ask.last_id and wrong:
+            try:
+                srv.call("POST", f"/api/agent/captcha/{ask.last_id}/result", json={"ok": False}, timeout=60)
+            except Exception:  # noqa
+                pass
+        c = srv.call("POST", "/api/agent/captcha", json={"image": image, "wrong": bool(wrong)}, timeout=90)
         cid = c.get("id")
         log(f"الكابتشا اتبعتت على تيليجرام ({c.get('sent_to')} شات) — مستني الرد")
         deadline = time.time() + 30 * 60
@@ -206,7 +211,19 @@ def main_loop():
             if not job:
                 continue
             log(f"أمر شحن جديد ({'تجربة' if job.get('test') else job.get('kind')})")
-            rep = run_job(cfg, srv, job)
+            busy = threading.Event()
+
+            def beat():   # «أنا موجود» للسيرفر كل 45 ثانية وأنا شغال في الأمر
+                while not busy.wait(45):
+                    try:
+                        srv.call("POST", "/api/agent/ping", json={"job_id": job["id"]}, timeout=20)
+                    except Exception:  # noqa
+                        pass
+            threading.Thread(target=beat, daemon=True).start()
+            try:
+                rep = run_job(cfg, srv, job)
+            finally:
+                busy.set()
             rep["job_id"] = job["id"]
             rep["test"] = bool(job.get("test"))
             rep["method"] = rep.get("method")

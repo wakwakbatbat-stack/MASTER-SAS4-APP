@@ -4509,6 +4509,17 @@ def agent_poll(wait: int = 25):
             _ag_cond.wait(timeout=min(left, 5))
 
 
+class AgentPingIn(BaseModel):
+    job_id: Optional[str] = None
+
+
+@app.post("/api/agent/ping", dependencies=[Depends(agent_auth)])
+def agent_ping(body: AgentPingIn):
+    """الكمبيوتر شغال في أمر — لسه موجود"""
+    _ag_seen()
+    return {"ok": True}
+
+
 @app.post("/api/agent/we-refresh", dependencies=[Depends(agent_auth)])
 def agent_we_refresh():
     """البرنامج عايز الرصيد والجيجات دلوقتي (من جلسة السيرفر)"""
@@ -4529,12 +4540,23 @@ def agent_captcha(body: AgentCaptchaIn):
         raise HTTPException(400, "صورة غير صالحة")
     st = _ag_state()
     cid = _secrets.token_hex(4)
-    if body.wrong:
-        _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
-    msgs = _tg_broadcast_photo(body.image, _CAP_CAPTION)
-    st["captcha"] = {"id": cid, "msgs": msgs, "answer": None, "status": "waiting", "at": now()}
+    st["captcha"] = {"id": cid, "msgs": {}, "answer": None, "status": "waiting", "at": now()}
     _ag_save(st)
-    return {"id": cid, "sent_to": len(msgs)}
+
+    def send():   # تيليجرام في الخلفية — الكمبيوتر مايستناش
+        if body.wrong:
+            _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
+        msgs = _tg_broadcast_photo(body.image, _CAP_CAPTION)
+        s2 = _ag_state()
+        c = s2.get("captcha") or {}
+        if c.get("id") == cid:
+            c["msgs"] = msgs
+            s2["captcha"] = c
+            _ag_save(s2)
+        if not msgs:
+            log.warning("agent captcha: telegram send failed")
+    threading.Thread(target=send, daemon=True).start()
+    return {"id": cid, "sent_to": len(_tg_targets())}
 
 
 @app.get("/api/agent/captcha/{cid}", dependencies=[Depends(agent_auth)])

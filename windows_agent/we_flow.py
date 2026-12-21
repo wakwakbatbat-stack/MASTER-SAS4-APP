@@ -194,13 +194,15 @@ class WeBrowser:
             return True
 
     def login(self, number, password, ask_captcha):
-        """ask_captcha(image_data_url, wrong) → الكود اللي الإنسان كتبه (من تيليجرام)"""
+        """ask_captcha(image_data_url, wrong) → الكود اللي الإنسان كتبه (من تيليجرام).
+        موقع WE: بعد Sign In بتظهر نافذة «Verification» فيها صورة الكود + «Enter Code» + زرار Ok."""
         if self.logged_in():
             return
         p = self.page
-        wrong = False
-        for attempt in range(6):
-            self.settle(1)
+        # فرصة كاملة لصفحة الدخول تفتح (لحد دقيقتين)
+        self.ready(p.locator("#login_loginid_input_01"), timeout=120000)
+        self.settle(3)
+        for attempt in range(3):
             self.ready(p.locator("#login_loginid_input_01")).fill(number)
             t = self.ready(p.locator("#login_input_type_01"))
             try:
@@ -208,34 +210,94 @@ class WeBrowser:
                     t.select_option(label="Internet")
                 else:
                     t.click()
-                    p.get_by_text("Internet", exact=True).first.click()
+                    time.sleep(1)
+                    p.get_by_text("Internet", exact=True).last.click()
             except Exception as e:  # noqa
                 self.log(f"نوع الخدمة: {str(e).splitlines()[0][:150]}")
+            time.sleep(1)
             self.ready(p.locator("#login_password_input_01")).fill(password)
-            img = p.locator("img[src^='data:image']").first
-            has_cap = False
-            try:   # صورة الكابتشا بتاخد وقت تتحمّل من captcha.te.eg
-                img.wait_for(state="visible", timeout=10000)
-                has_cap = True
-            except Exception:  # noqa
-                pass
-            if has_cap:
-                data = "data:image/png;base64," + base64.b64encode(img.screenshot()).decode()
-                code = ask_captcha(data, wrong)
-                if not code:
-                    raise FlowError("محدش رد على الكابتشا")
-                box = self._captcha_input()
-                box.fill(code)
+            time.sleep(1)
             self.ready(p.locator("#login-withecare")).click()
-            try:
-                p.locator("#login_loginid_input_01").wait_for(state="hidden", timeout=45000)
-                self.settle()
+            if self._after_signin(ask_captcha):
+                self.settle(3)
                 self.log("اتسجل الدخول ✓")
                 return
-            except Exception:  # noqa
-                wrong = has_cap
-                self.log("الدخول مانجحش — بحاول تاني")
+            self.log("الدخول مانجحش — بحاول تاني")
+            self.goto(ADDONS)
         raise FlowError("مقدرتش أسجل الدخول على WE بعد كذا محاولة")
+
+    def _verify_dialog(self):
+        return self.page.locator(".ant-modal-content, .ant-modal, [role=dialog]").filter(
+            has_text=re.compile(r"verification|enter code|ادخل الكود|التحقق", re.I)).last
+
+    def _after_signin(self, ask_captcha):
+        """بعد Sign In: يا إما الدخول نجح، يا إما نافذة الكابتشا ظهرت (نبعتها تيليجرام ونكتب الرد)"""
+        p = self.page
+        wrong = False
+        for round_ in range(6):
+            deadline = time.time() + 90
+            dialog = None
+            while time.time() < deadline:
+                try:
+                    if not p.locator("#login_loginid_input_01").is_visible():
+                        return True
+                except Exception:  # noqa
+                    pass
+                d = self._verify_dialog()
+                try:
+                    if d.is_visible():
+                        dialog = d
+                        break
+                except Exception:  # noqa
+                    pass
+                time.sleep(1)
+            if dialog is None:
+                return False
+            img = dialog.locator("img, canvas").first
+            try:
+                img.wait_for(state="visible", timeout=30000)
+                time.sleep(1.5)            # الصورة تكمل تحميل
+            except Exception:  # noqa
+                raise FlowError("نافذة الكابتشا ظهرت بس الصورة ماحمّلتش")
+            data = "data:image/png;base64," + base64.b64encode(img.screenshot()).decode()
+            self.log("الكابتشا ظهرت — بعتها على تيليجرام" + (" (الكود اللي فات كان غلط)" if wrong else ""))
+            code = ask_captcha(data, wrong)
+            if not code:
+                raise FlowError("محدش رد على الكابتشا")
+            box = dialog.locator("input").first
+            self.ready(box, timeout=20000).fill(code)
+            time.sleep(0.5)
+            okb = dialog.get_by_role("button", name=re.compile(r"^\s*(ok|موافق|تأكيد)\s*$", re.I)).last
+            try:
+                self.ready(okb, timeout=10000).click()
+            except Exception:  # noqa
+                box.press("Enter")
+            # الكود صح = النافذة تقفل والدخول يكمّل. غلط = النافذة تفضل (أو صورة جديدة)
+            ok_deadline = time.time() + 60
+            while time.time() < ok_deadline:
+                try:
+                    if not p.locator("#login_loginid_input_01").is_visible():
+                        return True
+                except Exception:  # noqa
+                    pass
+                try:
+                    if not self._verify_dialog().is_visible():
+                        break      # النافذة قفلت — نستنى الدخول في اللفة الجاية
+                except Exception:  # noqa
+                    break
+                time.sleep(1)
+            try:
+                still = self._verify_dialog().is_visible()
+            except Exception:  # noqa
+                still = False
+            if still:
+                wrong = True
+                try:    # صورة جديدة من زرار التحديث جنب الصورة لو الموقع ماغيّرهاش
+                    self._verify_dialog().locator("button, [class*=reload], [class*=refresh], svg").nth(0).click(timeout=3000)
+                    time.sleep(2)
+                except Exception:  # noqa
+                    pass
+        return False
 
     def _captcha_input(self):
         p = self.page
