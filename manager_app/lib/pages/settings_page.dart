@@ -252,7 +252,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.bolt, color: kAccent),
           title: const Text('الشحن الآلي لـ WE'),
-          subtitle: const Text('كمبيوتر ويندوز بيشحن الباقة الإضافية لوحده — ترتيب الدفع، الحدود، جروبات الكابتشا'),
+          subtitle: const Text('موبايل الشحن بيشحن الباقة الإضافية لوحده — ترتيب الدفع، الحدود، جروبات الكابتشا'),
           trailing: const Icon(Icons.chevron_left),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentPage())),
         ),

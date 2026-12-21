@@ -1,0 +1,625 @@
+package com.master.manager
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.util.Base64
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.View
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * شاشة الشحن: موقع WE الحقيقي جوه البرنامج، بتظهر فوق شاشة القفل (من غير فتح الموبايل)،
+ * وبتمشي نفس خطوات المدير: دخول ← (كابتشا) ← صفحة الإضافات ← Subscribe ← Confirm.
+ * فيها زرار «وقف الشحن» على طول، وخانة كود الكابتشا لما تظهر.
+ */
+class ChargeActivity : Activity() {
+    lateinit var web: WebView
+    private lateinit var status: TextView
+    private lateinit var capPanel: LinearLayout
+    private lateinit var capImg: ImageView
+    private lateinit var capInput: EditText
+    val ui = Handler(Looper.getMainLooper())
+    val localCode = LinkedBlockingQueue<String>()
+    @Volatile var csrfHeaders: Map<String, String> = emptyMap()
+    @Volatile var offsite = false
+    private var flowThread: Thread? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // فوق شاشة القفل + الشاشة منورة طول الشحن
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        try { (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).let { if (!it.isKeyguardSecure && Build.VERSION.SDK_INT >= 26) it.requestDismissKeyguard(this, null) } } catch (e: Exception) { }
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(16, 16, 16, 8); gravity = Gravity.CENTER_VERTICAL }
+        status = TextView(this).apply { text = "بجهّز الشحن…"; textSize = 13f; maxLines = 3 }
+        val stopBtn = Button(this).apply {
+            text = "وقف الشحن"
+            setOnClickListener { askStop() }
+        }
+        bar.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(stopBtn)
+        root.addView(bar)
+
+        capPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(16, 8, 16, 8); visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#FFF3E0"))
+        }
+        capPanel.addView(TextView(this).apply { text = "من فضلك ادخل بيانات الصورة التى امامك بدقة"; textSize = 14f })
+        capImg = ImageView(this).apply { adjustViewBounds = true; minimumHeight = 120 }
+        capPanel.addView(capImg)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        capInput = EditText(this).apply { hint = "الكود"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; isSingleLine = true }
+        val send = Button(this).apply {
+            text = "إرسال"
+            setOnClickListener {
+                val c = capInput.text.toString().trim()
+                if (c.isNotEmpty()) { localCode.offer(c); capInput.setText(""); capPanel.visibility = View.GONE }
+            }
+        }
+        row.addView(capInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(send)
+        capPanel.addView(row)
+        root.addView(capPanel)
+
+        web = WebView(this)
+        root.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        @Suppress("DEPRECATION")
+        web.settings.databaseEnabled = true
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                if (WeFlow.hostOk(request.url.host)) return false
+                offsite = true
+                log("الصفحة كانت رايحة لموقع برة WE (${request.url.host}) — منعتها")
+                return true
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // مابنعدّلش أي طلب — بس بناخد هيدرز جلسة الموقع (csrftoken) اللي الموقع نفسه بيبعتها لـ api-my
+                if ((request.url.host ?: "") == "api-my.te.eg") {
+                    val h = request.requestHeaders.mapKeys { it.key.lowercase() }
+                    if (!h["csrftoken"].isNullOrEmpty()) {
+                        csrfHeaders = h.filterKeys { it in setOf("csrftoken", "channelid", "isselfcare", "iscoporate", "ismobile", "languagecode", "accept") }
+                    }
+                }
+                return null
+            }
+        }
+
+        ChargeJob.started.countDown()
+        try { (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ChargeService.RUN_ID) } catch (e: Exception) { }
+        ChargeStore.onLog = { line -> ui.post { status.text = line.substringAfter(' ').substringAfter(' ') } }
+        val job = ChargeJob.job
+        if (job == null || ChargeJob.finished()) { finish(); return }
+        flowThread = Thread({
+            val rep = try { WeFlow(this, job).run() } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("steps", JSONArray()).put("error", "حصل خطأ في شاشة الشحن (${e.javaClass.simpleName})")
+            }
+            ChargeJob.finish(rep)
+            ui.postDelayed({ finish() }, 4000)
+        }, "charge-flow").also { it.start() }
+    }
+
+    private fun askStop() {
+        android.app.AlertDialog.Builder(this).setTitle("وقف الشحن؟")
+            .setMessage("الشحن هيقف قبل أي دفع. لو كان دفع خلاص، العملية دي مش هتتلغي.")
+            .setPositiveButton("وقف") { _, _ ->
+                ChargeJob.stop("المدير وقف الشحن من الموبايل")
+                localCode.offer("")
+                Thread {   // السيرفر كمان يعرف (عشان مايبعتش تنبيه فشل)
+                    try {
+                        Forwarder.send(applicationContext, getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE),
+                            "/api/manager/agent/cancel", JSONObject())
+                    } catch (e: Exception) { }
+                }.start()
+            }.setNegativeButton("لأ", null).show()
+    }
+
+    fun log(msg: String) = ChargeStore.log(applicationContext, msg)
+
+    fun showCaptcha(png: ByteArray?) {
+        ui.post {
+            if (png == null) { capPanel.visibility = View.GONE; return@post }
+            capImg.setImageBitmap(BitmapFactory.decodeByteArray(png, 0, png.size))
+            capPanel.visibility = View.VISIBLE
+            capInput.requestFocus()
+        }
+    }
+
+    override fun onBackPressed() { askStop() }
+
+    override fun onDestroy() {
+        ChargeStore.onLog = null
+        if (!ChargeJob.finished()) ChargeJob.stop("شاشة الشحن اتقفلت")
+        try { web.destroy() } catch (e: Exception) { }
+        super.onDestroy()
+    }
+}
+
+class FlowError(msg: String) : Exception(msg)
+class StopFlow(msg: String) : Exception(msg)
+
+/** خطوات الشحن على موقع WE — بتشتغل في thread لوحدها وبتكلم الصفحة على الـ UI thread */
+class WeFlow(private val a: ChargeActivity, private val job: JSONObject) {
+    private val ctx = a.applicationContext
+    private val test = job.optBoolean("test")
+
+    companion object {
+        const val HOME = "https://my.te.eg/echannel/#/home"
+        const val ADDONS = "https://my.te.eg/echannel/#/tomoreaddon"
+        const val API = "https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice"
+        fun hostOk(h: String?): Boolean { val x = (h ?: "").lowercase(); return x == "te.eg" || x.endsWith(".te.eg") }
+
+        // مساعدات جوه الصفحة (بتتحط مرة في كل صفحة)
+        private const val HELPERS = """(function(){ if (window.__M) return; const M = {};
+M.vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+  return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0'; };
+M.loading = () => Array.from(document.querySelectorAll('.spinner,.loader,.loading,[class*=spinner],.loading-pulse,.adm-toast-mask,.adm-toast-main,.adm-mask,[class*=loading]')).some(M.vis);
+M.q = s => { const e = document.querySelector(s); return M.vis(e) ? e : null; };
+M.dialog = () => { const d = Array.from(document.querySelectorAll('.ant-modal-content,.ant-modal,[role=dialog],.adm-modal,.adm-center-popup-body'))
+  .filter(x => M.vis(x) && /verification|enter code|ادخل الكود|التحقق/i.test(x.innerText || '')); return d[d.length - 1] || null; };
+M.anyDialog = () => { const d = Array.from(document.querySelectorAll('[role=dialog],.ant-modal-content,.adm-modal,.adm-center-popup-body,.modal')).filter(M.vis); return d[d.length - 1] || null; };
+M.btn = (root, re) => { const b = Array.from((root || document).querySelectorAll('button,[role=button],.ant-btn,.adm-button'))
+  .filter(x => M.vis(x) && re.test((x.innerText || x.value || '').trim())); return b[b.length - 1] || null; };
+M.offer = name => { let best = null, bl = 1e9; for (const el of document.querySelectorAll('div,li,section,article')) {
+  const t = el.innerText || ''; if (t.length >= bl || t.indexOf(name) < 0) continue; if (!M.btn(el, /subscribe|اشترك/i)) continue; best = el; bl = t.length; } return best; };
+M.set = (el, v) => { el.focus(); const p = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true})); return el.value === v; };
+M.rect = el => { if (!el) return null; el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, t: r.top, w: r.width, h: r.height, iw: window.innerWidth}; };
+window.__M = M; })();"""
+    }
+
+    private fun log(m: String) = a.log(m)
+
+    // ------------------------------------------------------------------ أدوات
+    private fun checkStop() { ChargeJob.stopReason?.let { throw StopFlow(it) } }
+
+    private fun pause(ms: Long) {
+        var left = ms
+        while (left > 0) { checkStop(); Thread.sleep(minOf(left, 500L)); left -= 500 }
+    }
+
+    /** JS على الـ UI thread — بيرجّع النتيجة كـ JSON نصي */
+    private fun js(code: String, timeoutMs: Long = 15000): String? {
+        val out = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        a.ui.post {
+            try {
+                a.web.evaluateJavascript("$HELPERS\n(function(){ try { return ($code); } catch (e) { return null; } })()") { v ->
+                    out.set(v); latch.countDown()
+                }
+            } catch (e: Exception) { latch.countDown() }
+        }
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        val v = out.get()
+        return if (v == null || v == "null") null else v
+    }
+
+    private fun jsBool(code: String) = js("!!($code)") == "true"
+
+    private fun jsStr(code: String): String {
+        val v = js("String($code)") ?: return ""
+        return try { JSONArray("[$v]").getString(0) } catch (e: Exception) { "" }
+    }
+
+    private fun q(s: String) = JSONObject.quote(s)
+
+    private fun waitFor(timeoutMs: Long, cond: () -> Boolean): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < end) {
+            checkStop()
+            if (cond()) return true
+            Thread.sleep(700)
+        }
+        return false
+    }
+
+    private fun load(url: String) {
+        if (a.offsite) a.offsite = false
+        a.ui.post { a.web.loadUrl(url) }
+        pause(1500)
+        settle()
+    }
+
+    /** تحميل كامل: الصفحة خلصت + علامة التحميل بتاعة الموقع اختفت */
+    private fun settle(extra: Long = 2000) {
+        waitFor(60000) { jsStr("document.readyState") == "complete" }
+        if (!waitFor(60000) { js("__M.loading()") == "false" }) log("شاشة التحميل بتاعة الموقع فضلت ظاهرة أكتر من دقيقة")
+        pause(extra)
+        val host = jsStr("location.hostname")
+        if (a.offsite || (host.isNotEmpty() && !hostOk(host))) throw FlowError("الصفحة مش على موقع WE — مش هكمّل")
+    }
+
+    /** لمسة حقيقية على العنصر (زي صباع المدير) */
+    private fun tap(el: String, what: String) {
+        checkStop()
+        if (!waitFor(30000) { jsBool("__M.vis($el)") }) throw FlowError("مش لاقي $what في الصفحة")
+        js("JSON.stringify(__M.rect($el))")
+        pause(400)
+        val r = js("__M.rect($el)") ?: throw FlowError("مش لاقي $what في الصفحة")
+        val o = JSONObject(r)
+        val done = CountDownLatch(1)
+        a.ui.post {
+            try {
+                val scale = a.web.width.toFloat() / o.optDouble("iw", 1.0).toFloat().coerceAtLeast(1f)
+                val x = o.optDouble("x").toFloat() * scale
+                val y = o.optDouble("y").toFloat() * scale
+                val t = SystemClock.uptimeMillis()
+                val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+                val up = MotionEvent.obtain(t, t + 90, MotionEvent.ACTION_UP, x, y, 0)
+                a.web.dispatchTouchEvent(down)
+                a.web.dispatchTouchEvent(up)
+                down.recycle(); up.recycle()
+            } finally { done.countDown() }
+        }
+        done.await(5, TimeUnit.SECONDS)
+        pause(700)
+    }
+
+    private fun type(el: String, value: String, what: String) {
+        tap(el, what)
+        if (js("__M.set($el, ${q(value)})") != "true") {
+            pause(500)
+            js("__M.set($el, ${q(value)})")
+        }
+        pause(500)
+    }
+
+    /** صورة جزء من الشاشة (إحداثيات الصفحة) أو الصفحة كلها */
+    private fun capture(rect: JSONObject?, margin: Int = 0, maxW: Int = 0): ByteArray? {
+        val latch = CountDownLatch(1)
+        val out = AtomicReference<ByteArray?>(null)
+        a.ui.post {
+            try {
+                val loc = IntArray(2); a.web.getLocationInWindow(loc)
+                val src = if (rect == null) Rect(loc[0], loc[1], loc[0] + a.web.width, loc[1] + a.web.height) else {
+                    val s = a.web.width.toFloat() / rect.optDouble("iw", 1.0).toFloat().coerceAtLeast(1f)
+                    Rect((loc[0] + rect.optDouble("l") * s - margin).toInt().coerceAtLeast(loc[0]),
+                        (loc[1] + rect.optDouble("t") * s - margin).toInt().coerceAtLeast(loc[1]),
+                        (loc[0] + (rect.optDouble("l") + rect.optDouble("w")) * s + margin).toInt().coerceAtMost(loc[0] + a.web.width),
+                        (loc[1] + (rect.optDouble("t") + rect.optDouble("h")) * s + margin).toInt().coerceAtMost(loc[1] + a.web.height))
+                }
+                if (src.width() <= 0 || src.height() <= 0) { latch.countDown(); return@post }
+                val bmp = Bitmap.createBitmap(src.width(), src.height(), Bitmap.Config.ARGB_8888)
+                val done = { b: Bitmap ->
+                    var bb = b
+                    if (maxW > 0 && bb.width > maxW) bb = Bitmap.createScaledBitmap(bb, maxW, bb.height * maxW / bb.width, true)
+                    val os = ByteArrayOutputStream()
+                    if (rect == null) bb.compress(Bitmap.CompressFormat.JPEG, 70, os) else bb.compress(Bitmap.CompressFormat.PNG, 100, os)
+                    out.set(os.toByteArray())
+                    latch.countDown()
+                }
+                if (Build.VERSION.SDK_INT >= 26) {
+                    PixelCopy.request(a.window, src, bmp, { res ->
+                        if (res == PixelCopy.SUCCESS) done(bmp) else latch.countDown()
+                    }, a.ui)
+                } else {
+                    val full = Bitmap.createBitmap(a.web.width, a.web.height, Bitmap.Config.ARGB_8888)
+                    a.web.draw(android.graphics.Canvas(full))
+                    done(Bitmap.createBitmap(full, src.left - loc[0], src.top - loc[1], src.width(), src.height()))
+                }
+            } catch (e: Exception) { latch.countDown() }
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        return out.get()
+    }
+
+    private fun shot(): String? = capture(null, 0, 720)?.let { "data:image/jpeg;base64," + Base64.encodeToString(it, Base64.NO_WRAP) }
+
+    // ------------------------------------------------------------------ الشحن بالترتيب
+    fun run(): JSONObject {
+        val steps = JSONArray()
+        val topups = JSONArray()
+        var shotData: String? = null
+        val name = job.optString("offer_name")
+        val price = job.optDouble("offer_price", 0.0)
+        val number = job.optString("we_number")
+        try {
+            if (job.optBoolean("stop")) throw StopFlow("المدير وقف الشحن")
+            if (number.isEmpty()) throw FlowError("رقم خط WE مش متسجل على السيرفر")
+            val pass = ChargeStore.wePassword(ctx)
+            if (pass.isEmpty()) throw FlowError("باسورد حساب WE مش متسجل على موبايل الشحن")
+            val cap = Captcha()
+            login(number, pass, cap)
+            cap.done(true)
+            val order = job.optJSONArray("pay_order") ?: JSONArray().put("balance")
+            for (i in 0 until order.length()) {
+                val method = order.optString(i)
+                try {
+                    checkStop()
+                    val info = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000)
+                    val bal = info.optDouble("balance", 0.0)
+                    if (method == "balance") {
+                        if (bal < price && !test) throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
+                        val (msg, s) = buyAddon(name, price, test)
+                        shotData = s
+                        steps.put(JSONObject().put("method", "balance").put("ok", true).put("reason", msg))
+                        return JSONObject().put("ok", true).put("method", "balance").put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
+                    }
+                    val card = ChargeStore.card(ctx, method) ?: throw FlowError("الكارت ده مش متسجل على موبايل الشحن")
+                    val need = maxOf(0.0, price - bal)
+                    val gross = if (need > 0) Math.ceil(need * 1.14) + 1 else 0.0
+                    val allow = job.optJSONObject("card_allow")?.let { if (it.has(method) && !it.isNull(method)) it.optDouble(method) else null }
+                    if (allow != null && gross > allow) throw FlowError("المبلغ المطلوب ${fmt(gross)} جنيه أكبر من المسموح للكارت ده الشهر ده (${fmt(allow)})")
+                    if (gross > 0) {
+                        val lst = ChargeApi.call(ctx, "GET", "/api/agent/cards", null, 60000).optJSONArray("cards") ?: JSONArray()
+                        var tokId: String? = null
+                        for (k in 0 until lst.length()) {
+                            val c = lst.getJSONObject(k)
+                            if (c.optString("last4") == card.optString("last4") && !c.optBoolean("expired")) { tokId = c.optString("id"); break }
+                        }
+                        if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
+                        if (test) {
+                            steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "تجربة: كان هيشحن ${fmt(gross)} جنيه من الكارت ده (مادفعش)"))
+                            val (_, s) = buyAddon(name, price, true)
+                            return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", s)
+                        }
+                        val cvv = ChargeStore.cvv(ctx, method)
+                        if (cvv.isEmpty()) throw FlowError("الـ CVV بتاع الكارت ده مش متسجل على الموبايل")
+                        checkStop()
+                        val tx = cardTopup(number, tokId, gross, cvv)
+                        topups.put(JSONObject().put("slot", method).put("amount", gross))
+                        log("اتشحن الرصيد ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
+                        var arrived = false
+                        for (w in 0 until 12) {
+                            pause(15000)
+                            if (ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", 0.0) >= price) { arrived = true; break }
+                        }
+                        if (!arrived) throw FlowError("الكارت اتخصم منه بس الرصيد ماوصلش لسعر الباقة خلال 3 دقايق")
+                    }
+                    val (_, s) = buyAddon(name, price, false)
+                    shotData = s
+                    steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "اتشحن الرصيد ${fmt(gross)} جنيه واتشحنت الباقة"))
+                    return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
+                } catch (e: FlowError) {
+                    log("$method: ${e.message}")
+                    steps.put(JSONObject().put("method", method).put("ok", false).put("reason", e.message))
+                    shotData = shot()
+                }
+            }
+            return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("screenshot", shotData).put("error", "كل طرق الدفع فشلت")
+        } catch (e: StopFlow) {
+            log("اتوقف: ${e.message}")
+            return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("error", "اتوقف: ${e.message}")
+        } catch (e: Exception) {
+            log("خطأ: ${e.message ?: e.javaClass.simpleName}")
+            return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("screenshot", shot())
+                .put("error", if (e is FlowError) e.message else "حصل خطأ في الشحن على الموبايل (${e.message ?: e.javaClass.simpleName})")
+        }
+    }
+
+    private fun fmt(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else String.format(java.util.Locale.US, "%.2f", d)
+
+    // ------------------------------------------------------------------ الكابتشا: الشاشة + تيليجرام (أول رد)
+    inner class Captcha {
+        private var lastId: String? = null
+
+        fun ask(png: ByteArray, wrong: Boolean): String {
+            lastId?.let { if (wrong) try { ChargeApi.call(ctx, "POST", "/api/agent/captcha/$it/result", JSONObject().put("ok", false), 60000) } catch (e: Exception) { } }
+            a.showCaptcha(png)
+            a.localCode.clear()
+            val data = "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP)
+            val cid = try {
+                ChargeApi.call(ctx, "POST", "/api/agent/captcha", JSONObject().put("image", data).put("wrong", wrong), 90000).optString("id")
+            } catch (e: Exception) { log("مقدرتش أبعت الكابتشا على تيليجرام: ${e.message} — اكتبها على الشاشة"); "" }
+            lastId = cid.ifEmpty { null }
+            log("الكابتشا ظهرت — اكتب الكود على الشاشة أو رد على تيليجرام")
+            val poller = if (cid.isEmpty()) null else Thread {
+                while (!Thread.currentThread().isInterrupted) {
+                    try {
+                        val r = ChargeApi.call(ctx, "GET", "/api/agent/captcha/$cid?wait=25", null, 40000)
+                        when (r.optString("status")) {
+                            "answered" -> { a.localCode.offer(r.optString("code")); return@Thread }
+                            "gone" -> return@Thread
+                        }
+                    } catch (e: Exception) { try { Thread.sleep(10000) } catch (x: InterruptedException) { return@Thread } }
+                }
+            }.also { it.start() }
+            try {
+                val end = SystemClock.elapsedRealtime() + 30 * 60_000L
+                while (SystemClock.elapsedRealtime() < end) {
+                    checkStop()
+                    val c = a.localCode.poll(1, TimeUnit.SECONDS) ?: continue
+                    if (c.isNotBlank()) { a.showCaptcha(null); return c.trim() }
+                }
+                throw FlowError("محدش كتب كود الكابتشا خلال 30 دقيقة")
+            } finally {
+                poller?.interrupt()
+            }
+        }
+
+        fun done(ok: Boolean) {
+            lastId?.let { try { ChargeApi.call(ctx, "POST", "/api/agent/captcha/$it/result", JSONObject().put("ok", ok), 60000) } catch (e: Exception) { } }
+            lastId = null
+        }
+    }
+
+    // ------------------------------------------------------------------ تسجيل الدخول
+    private val LOGIN = "__M.q('#login_loginid_input_01')"
+
+    private fun login(number: String, pass: String, cap: Captcha) {
+        load(ADDONS)
+        if (!waitFor(15000) { jsBool(LOGIN) }) { log("الجلسة لسه شغالة ✓"); return }
+        waitFor(120000) { jsBool(LOGIN) }
+        settle(3000)
+        for (attempt in 0 until 3) {
+            type(LOGIN, number, "خانة الرقم")
+            try {
+                tap("document.querySelector('#login_input_type_01')", "نوع الخدمة")
+                val opt = "Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]')).filter(e => __M.vis(e) && (e.innerText || '').trim() === 'Internet').pop()"
+                tap(opt, "اختيار Internet")
+            } catch (e: FlowError) { log("نوع الخدمة: ${e.message}") }
+            type("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
+            tap("__M.q('#login-withecare')", "زرار الدخول")
+            if (afterSignin(cap)) { settle(3000); log("اتسجل الدخول ✓"); return }
+            log("الدخول مانجحش — بحاول تاني")
+            load(ADDONS)
+        }
+        throw FlowError("مقدرتش أسجل الدخول على WE بعد كذا محاولة")
+    }
+
+    private fun afterSignin(cap: Captcha): Boolean {
+        var wrong = false
+        for (round in 0 until 6) {
+            var dialog = false
+            val got = waitFor(90000) {
+                if (!jsBool(LOGIN)) true else { dialog = jsBool("__M.dialog()"); dialog }
+            }
+            if (!got) return false
+            if (!dialog) return true
+            val img = "(__M.dialog() && Array.from(__M.dialog().querySelectorAll('img,canvas')).filter(__M.vis)[0])"
+            if (!waitFor(30000) { jsBool(img) }) throw FlowError("نافذة الكابتشا ظهرت بس الصورة ماحمّلتش")
+            pause(1500)
+            val rect = js("__M.rect($img)")?.let { JSONObject(it) } ?: throw FlowError("مش لاقي صورة الكابتشا")
+            pause(300)
+            val png = capture(rect, 14) ?: throw FlowError("مقدرتش آخد صورة الكابتشا")
+            val code = cap.ask(png, wrong)
+            log("وصل كود الكابتشا (${code.length} حروف) — بكتبه")
+            val box = "(__M.dialog() && Array.from(__M.dialog().querySelectorAll('input:not([type=hidden]):not([readonly])')).filter(__M.vis).pop())"
+            type(box, code, "خانة الكود")
+            if (jsStr("($box || {}).value || ''").trim() != code) { log("الكود ماتكتبش صح — بكتبه تاني"); type(box, code, "خانة الكود") }
+            val ok = "__M.btn(__M.dialog(), /^\\s*(ok|موافق|تأكيد)\\s*$/i)"
+            if (jsBool(ok)) tap(ok, "زرار Ok") else {
+                a.ui.post { a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)) }
+                pause(700)
+            }
+            waitFor(60000) { !jsBool(LOGIN) || !jsBool("__M.dialog()") }
+            if (!jsBool(LOGIN)) return true
+            if (jsBool("__M.dialog()")) {
+                wrong = true
+                val refresh = "(__M.dialog() && Array.from(__M.dialog().querySelectorAll('[class*=reload],[class*=refresh]')).filter(__M.vis)[0])"
+                if (jsBool(refresh)) try { tap(refresh, "تحديث الصورة"); pause(2000) } catch (e: FlowError) { }
+            }
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------ شراء الباقة من الرصيد
+    private fun priceOk(text: String, price: Double): Boolean {
+        val p = fmt(price)
+        val alt = if (price == Math.floor(price)) String.format(java.util.Locale.US, "%,d", price.toLong()) else p
+        val num = "(?:${Regex.escape(p)}|${Regex.escape(alt)})(?:\\.0+)?"
+        val cur = "(?:EGP|LE|L\\.E|جنيه|ج\\.م|ج)"
+        return Regex("$num\\s*$cur", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+            Regex("$cur\\s*$num", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    }
+
+    private fun buyAddon(name: String, price: Double, test: Boolean): Pair<String, String?> {
+        load(ADDONS)
+        if (!waitFor(60000) { jsBool("(document.body.innerText || '').indexOf(${q(name)}) >= 0") }) throw FlowError("مش لاقي باقة «$name» في صفحة الإضافات")
+        settle(1000)
+        val offer = "__M.offer(${q(name)})"
+        val text = jsStr("($offer || {}).innerText || ''")
+        if (text.isEmpty()) throw FlowError("مش لاقي كارت باقة «$name» وفيه زرار Subscribe")
+        if (!priceOk(text, price)) throw FlowError("سعر الباقة في الصفحة مش ${fmt(price)} جنيه — مش هشتري (اللي مكتوب: ${text.take(120)})")
+        tap("__M.btn($offer, /subscribe|اشترك/i)", "زرار Subscribe")
+        val confirm = "__M.btn(null, /^\\s*(confirm|تأكيد)\\s*$/i)"
+        if (!waitFor(30000) { jsBool(confirm) }) throw FlowError("نافذة التأكيد ماظهرتش بعد Subscribe")
+        pause(1500)
+        val dlg = jsStr("(__M.anyDialog() || {}).innerText || ''")
+        if (dlg.isNotEmpty() && !dlg.lowercase().contains(name.split(" - ")[0].lowercase()) && !priceOk(dlg, price))
+            throw FlowError("نافذة التأكيد مش بتاعة الباقة المطلوبة — مش هدوس Confirm")
+        if (test) {
+            val s = shot()
+            val cancel = "__M.btn(null, /^\\s*(cancel|إلغاء)\\s*$/i)"
+            try { tap(cancel, "زرار Cancel") } catch (e: FlowError) { }
+            return Pair("تجربة: وصلت لزرار Confirm ومادستش", s)
+        }
+        checkStop()
+        tap(confirm, "زرار Confirm")
+        val end = SystemClock.elapsedRealtime() + 40000
+        while (SystemClock.elapsedRealtime() < end) {
+            val body = jsStr("document.body.innerText || ''").lowercase()
+            if (Regex("insufficient|not enough|رصيد.{0,15}(غير كاف|لا يكفي)").containsMatchIn(body)) throw FlowError("WE قال الرصيد مش كفاية")
+            if (Regex("success|successfully|تم.{0,20}(بنجاح|الاشتراك)|نجاح").containsMatchIn(body)) return Pair("اتشحنت من الرصيد", shot())
+            Thread.sleep(2000)
+        }
+        throw FlowError("دست Confirm ومظهرش لا نجاح ولا فشل خلال 40 ثانية — السيرفر هيتأكد من الجيجات")
+    }
+
+    // ------------------------------------------------------------------ شحن الرصيد بكارت مسجل
+    /** نفس طلب الموقع (paymentWithSavedCard) من جوه الصفحة بجلسته. الـ CVV بيروح لـ WE بس. */
+    private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String): String {
+        if (a.csrfHeaders["csrftoken"].isNullOrEmpty()) load(HOME)
+        val h = a.csrfHeaders
+        if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — سجّل الدخول تاني")
+        val headers = JSONObject(); h.forEach { (k, v) -> headers.put(k, v) }; headers.put("content-type", "application/json")
+        val n = if (number.startsWith("0")) number.substring(1) else number
+        val body = JSONObject().put("serviceNumber", n).put("customerTokenId", tokenId).put("numberServiceType", "FBB")
+            .put("amount", Math.round(amount * 10000).toString()).put("cvv", cvv).put("payOrRechargeTo", "currentNumber")
+        val id = "p" + System.currentTimeMillis()
+        js("""(function(){ window.__mr = window.__mr || {}; window.__mr['$id'] = null;
+            fetch(${q("$API/cz/v1/pay/paymentWithSavedCard")}, {method: 'POST', credentials: 'include', headers: $headers, body: ${q(body.toString())}})
+              .then(r => r.text().then(t => { window.__mr['$id'] = JSON.stringify({status: r.status, t: t}); }))
+              .catch(e => { window.__mr['$id'] = JSON.stringify({status: 0, t: String(e)}); }); return 1; })()""")
+        var res: JSONObject? = null
+        waitFor(90000) {
+            val v = jsStr("(window.__mr && window.__mr['$id']) || ''")
+            if (v.isNotEmpty()) { res = JSONObject(v); true } else false
+        }
+        js("(window.__mr && delete window.__mr['$id'], 1)")
+        val r = res ?: throw FlowError("طلب الشحن بالكارت مارجعش رد خلال دقيقة ونص — راجع حساب WE قبل ما تجرب تاني")
+        val j = try { JSONObject(r.optString("t")) } catch (e: Exception) { JSONObject() }
+        val hd = j.optJSONObject("header") ?: JSONObject()
+        if (hd.optString("retCode") != "0") {
+            val msg = hd.optString("retMsg")
+            throw FlowError("الكارت اترفض" + (if (msg.isNotEmpty() && !msg.all { it.isDigit() }) ": $msg" else "") +
+                " (كود ${hd.optString("errorNo").ifEmpty { hd.optString("retCode").ifEmpty { r.optInt("status").toString() } }})")
+        }
+        val b = j.optJSONObject("body") ?: JSONObject()
+        if (b.optBoolean("needValidateFlag")) throw FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
+        return b.optString("transactionId")
+    }
+}

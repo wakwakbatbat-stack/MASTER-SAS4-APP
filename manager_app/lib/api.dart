@@ -56,6 +56,14 @@ class Settings {
 
 class Native {
   static const _ch = MethodChannel('manager/native');
+  // موبايل الشحن (موقع WE جوه البرنامج — بأمر السيرفر)
+  static Future<Map> chargeGet() async => (await _ch.invokeMethod<Map>('chargeGet')) ?? {};
+  static Future<void> chargeEnable(bool on, {String? key}) => _ch.invokeMethod('chargeEnable', {'on': on, 'key': key});
+  static Future<void> chargeSetPassword(String p) => _ch.invokeMethod('chargeSetPassword', {'password': p});
+  static Future<void> chargeSetCards(List<Map<String, dynamic>> cards) => _ch.invokeMethod('chargeSetCards', {'cards': cards});
+  static Future<String> chargeFetchCards() async => (await _ch.invokeMethod<String>('chargeFetchCards')) ?? '[]';
+  static Future<String> chargeLog() async => (await _ch.invokeMethod<String>('chargeLog')) ?? '';
+  static Future<void> openOverlaySettings() => _ch.invokeMethod('openOverlaySettings');
   static Future<void> checkAlerts() => _ch.invokeMethod('checkAlerts').catchError((_) => null);
   static Future<bool> hasNotifAccess() async => (await _ch.invokeMethod<bool>('hasNotifAccess')) ?? false;
   static Future<void> openNotifAccess() => _ch.invokeMethod('openNotifAccess');

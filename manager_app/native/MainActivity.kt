@@ -54,7 +54,7 @@ class MainActivity : FlutterActivity() {
             requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9)
         }
         // المراقبة في الخلفية (منبّه + خدمة مستمرة)
-        try { Watcher.schedule(applicationContext); KeepAlive.start(applicationContext) } catch (e: Exception) { }
+        try { Watcher.schedule(applicationContext); KeepAlive.start(applicationContext); ChargeService.ensure(applicationContext) } catch (e: Exception) { }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "manager/native").setMethodCallHandler { call, result ->
             when (call.method) {
                 "sstpSave" -> {
@@ -148,6 +148,55 @@ class MainActivity : FlutterActivity() {
                 }
                 "openAppSettings" -> {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(null)
+                }
+                // ---------------- موبايل الشحن
+                "chargeGet" -> {
+                    val pm = getSystemService(POWER_SERVICE) as PowerManager
+                    result.success(mapOf(
+                        "enabled" to ChargeStore.enabled(applicationContext),
+                        "paired" to ChargeStore.agentKey(applicationContext).isNotEmpty(),
+                        "has_password" to ChargeStore.wePassword(applicationContext).isNotEmpty(),
+                        "cards" to ChargeStore.publicCards(applicationContext).toString(),
+                        "overlay" to ChargeService.canOpenScreen(applicationContext),
+                        "battery_ok" to (Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(packageName)),
+                        "secure_lock" to ((getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure)))
+                }
+                "chargeEnable" -> {
+                    val on = call.argument<Boolean>("on") ?: false
+                    call.argument<String>("key")?.let { if (it.isNotEmpty()) ChargeStore.setAgentKey(applicationContext, it) }
+                    ChargeStore.setEnabled(applicationContext, on)
+                    if (on) ChargeService.ensure(applicationContext) else ChargeService.stop(applicationContext)
+                    ChargeStore.log(applicationContext, if (on) "موبايل الشحن اتفعّل" else "موبايل الشحن اتقفل")
+                    result.success(null)
+                }
+                "chargeSetPassword" -> {
+                    ChargeStore.setWePassword(applicationContext, call.argument<String>("password") ?: "")
+                    result.success(null)
+                }
+                "chargeSetCards" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    ChargeStore.setCards(applicationContext, (call.argument<List<Any?>>("cards") ?: emptyList()).filterIsInstance<Map<*, *>>())
+                    Thread { try { ChargeApi.call(applicationContext, "POST", "/api/agent/hello", org.json.JSONObject()
+                        .put("version", "android").put("machine", (Build.MANUFACTURER + " " + Build.MODEL).take(40))
+                        .put("cards", ChargeStore.publicCards(applicationContext))) } catch (e: Exception) { } }.start()
+                    result.success(null)
+                }
+                "chargeFetchCards" -> {
+                    Thread {
+                        try {
+                            val r = ChargeApi.call(applicationContext, "GET", "/api/agent/cards", null, 60000)
+                            runOnUiThread { result.success(r.optJSONArray("cards")?.toString() ?: "[]") }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("cards", e.message, null) }
+                        }
+                    }.start()
+                }
+                "chargeLog" -> result.success(ChargeStore.logTail(applicationContext))
+                "openOverlaySettings" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    } catch (e: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
                     result.success(null)
                 }
                 else -> result.notImplemented()

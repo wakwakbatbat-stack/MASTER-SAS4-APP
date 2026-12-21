@@ -4395,15 +4395,15 @@ def _ag_on_quota(rem, bal):
                   "تقدر تشحن بإيدك بـ /charge force", 6 * 60)
         return
     if not _ag_online(st):
-        _ag_alert("critical", "كمبيوتر الشحن مش متصل",
-                  f"فاضل {rem:g} جيجا والمفروض يشحن، بس برنامج الويندوز مابيردش من {_ago_ar(st.get('last_seen'))}.", 30)
+        _ag_alert("critical", "موبايل الشحن مش متصل",
+                  f"فاضل {rem:g} جيجا والمفروض يشحن، بس موبايل الشحن مابيردش من {_ago_ar(st.get('last_seen'))}.", 30)
         return
     job, err = _ag_new_job("auto")
     if job:
         st = _ag_state()
         st["dip"] = {"at": now(), "job": job["id"]}
         _ag_save(st)
-        _tg_send(f"⏳ الجيجات قربت تخلص (فاضل {rem:g}) — بعت أمر شحن {cfg['ag_offer_name']} لكمبيوتر الشحن")
+        _tg_send(f"⏳ الجيجات قربت تخلص (فاضل {rem:g}) — بعت أمر شحن {cfg['ag_offer_name']} لموبايل الشحن")
 
 
 def _ago_ar(t):
@@ -4428,17 +4428,17 @@ def _ag_watch():
             st = _ag_state()
             if cfg.get("ag_key_hash"):
                 if not _ag_online(st) and int(st.get("last_seen") or 0) and now() - int(st["last_seen"]) > 300:
-                    _ag_alert("critical", "كمبيوتر الشحن مش متصل",
-                              f"برنامج الشحن على الويندوز مابيردش من {_ago_ar(st.get('last_seen'))}. "
-                              "اتأكد إن الكمبيوتر شغال والنت فيه.", 6 * 60)
+                    _ag_alert("critical", "موبايل الشحن مش متصل",
+                              f"برنامج المدير على موبايل الشحن مابيردش من {_ago_ar(st.get('last_seen'))}. "
+                              "اتأكد إن الموبايل شغال وعلى الشاحن والنت فيه.", 6 * 60)
                 elif _ag_online(st):
-                    _ag_clear_alert(("كمبيوتر الشحن مش متصل",))
+                    _ag_clear_alert(("موبايل الشحن مش متصل",))
             j = st.get("job") or {}
             if j.get("status") == "pending" and now() - int(j.get("created_at") or 0) > 15 * 60:
                 j.update(status="failed", error="البرنامج مااستلمش الأمر خلال 15 دقيقة")
                 st["job"] = j
                 _ag_save(st)
-                _ag_alert("critical", "كل طرق الشحن فشلت", "أمر الشحن ماوصلش لكمبيوتر الشحن خلال 15 دقيقة.", 30)
+                _ag_alert("critical", "كل طرق الشحن فشلت", "أمر الشحن ماوصلش لموبايل الشحن خلال 15 دقيقة.", 30)
             if j.get("status") == "running" and now() - int(j.get("started_at") or 0) > 20 * 60:
                 j.update(status="failed", error="البرنامج بدأ الشحن ومارجعش بنتيجة خلال 20 دقيقة")
                 st["job"] = j
@@ -4491,6 +4491,7 @@ def _ag_job_payload(job):
         allow[slot] = None if lim <= 0 else max(0.0, lim - spend.get(slot, 0.0))
     lq = st.get("last_quota") or {}
     return {"id": job["id"], "kind": job["kind"], "test": job["test"], "offer_name": cfg["ag_offer_name"],
+            "we_number": (_we_get().get("we_number") or ""), "stop": bool(job.get("stop")),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
@@ -4516,7 +4517,7 @@ def agent_hello(body: AgentHelloIn):
     st.update(version=(body.version or "")[:20], machine=(body.machine or "")[:40], cards=cards, hello_at=now())
     _ag_save(st)
     if first:
-        _tg_send("🖥️ كمبيوتر الشحن اتربط بالسيرفر ✓")
+        _tg_send("📱 موبايل الشحن اتربط بالسيرفر ✓")
     return {"ok": True, "server_time": now()}
 
 
@@ -4546,9 +4547,10 @@ class AgentPingIn(BaseModel):
 
 @app.post("/api/agent/ping", dependencies=[Depends(agent_auth)])
 def agent_ping(body: AgentPingIn):
-    """الكمبيوتر شغال في أمر — لسه موجود"""
+    """موبايل الشحن شغال في أمر — لسه موجود. stop=True لو المدير وقف الشحن (يوقف قبل أي دفع)"""
     _ag_seen()
-    return {"ok": True}
+    j = _ag_state().get("job") or {}
+    return {"ok": True, "stop": bool(j.get("stop")) and (not body.job_id or j.get("id") == body.job_id)}
 
 
 @app.post("/api/agent/we-refresh", dependencies=[Depends(agent_auth)])
@@ -4660,6 +4662,9 @@ def agent_report(body: AgentReportIn):
         names[c.get("slot")] = c.get("label") or c.get("slot")
     lines = "\n".join(("✓ " if s.get("ok") else "✗ ") + names.get(s.get("method"), s.get("method") or "")
                       + (f": {s.get('reason')}" if s.get("reason") else "") for s in steps)
+    if j.get("stop") and not body.ok:
+        _tg_send("⏹️ الشحن اتوقف بأمر المدير" + ("\n" + lines if lines else ""))
+        return {"ok": True}
     if body.test or j.get("test"):
         cap = "🧪 تجربة الشحن الآلي " + ("نجحت ✓ (وقف قبل Confirm)" if body.ok else "فشلت ✗") + ("\n" + lines if lines else "")
         if body.error:
@@ -4837,22 +4842,35 @@ def manager_agent_run(body: AgentRunIn):
 
 @app.post("/api/manager/agent/cancel", dependencies=[Depends(manager_auth)])
 def manager_agent_cancel():
-    st = _ag_state()
-    j = st.get("job") or {}
-    if j.get("status") == "pending":
-        j.update(status="failed", error="اتلغى من المدير")
+    _ag_stop("برنامج المدير")
+    return _ag_view()
+
+
+def _ag_stop(by):
+    """وقف الشحن: الأمر المستني يتلغي، والشغال يوقف عند أول نقطة قبل أي دفع"""
+    with _ag_rw:
+        st = _ag_state()
+        j = st.get("job") or {}
+        if j.get("status") == "pending":
+            j.update(status="failed", error=f"اتلغى ({by})")
+        elif j.get("status") == "running":
+            j["stop"] = True
+        else:
+            return False
         st["job"] = j
         _ag_save(st)
-    return _ag_view()
+    with _ag_cond:
+        _ag_cond.notify_all()
+    return True
 
 
 def _ag_manual(test=False, force=False, by="تيليجرام"):
     cfg = _ag_cfg()
     st = _ag_state()
     if not cfg.get("ag_key_hash"):
-        return False, "كمبيوتر الشحن لسه مااتربطش"
+        return False, "موبايل الشحن لسه مااتربطش"
     if not _ag_online(st):
-        return False, f"كمبيوتر الشحن مش متصل (آخر اتصال من {_ago_ar(st.get('last_seen'))})"
+        return False, f"موبايل الشحن مش متصل (آخر اتصال من {_ago_ar(st.get('last_seen'))})"
     if not test and cfg["ag_test"] != "1" and not force:
         d, m, _ = _ag_counts(st)
         if d >= _ag_int(cfg, "ag_day_max") or m >= _ag_int(cfg, "ag_month_max"):
@@ -4861,7 +4879,7 @@ def _ag_manual(test=False, force=False, by="تيليجرام"):
     job, err = _ag_new_job("test" if test else "manual", force=force, by=by)
     if not job:
         return False, err
-    return True, ("🧪 بعت أمر تجربة" if job["test"] else "⏳ بعت أمر الشحن") + " لكمبيوتر الشحن"
+    return True, ("🧪 بعت أمر تجربة" if job["test"] else "⏳ بعت أمر الشحن") + " لموبايل الشحن"
 
 
 def _ag_status_text():
@@ -4869,10 +4887,10 @@ def _ag_status_text():
     s, a = v["settings"], v["agent"]
     lq = v.get("last_quota") or {}
     j = v.get("job") or {}
-    jt = {"pending": "مستني الكمبيوتر يستلمه", "running": "شغال دلوقتي", "done": "نجح", "failed": "فشل"}
+    jt = {"pending": "مستني الموبايل يستلمه", "running": "شغال دلوقتي", "done": "نجح", "failed": "فشل"}
     lines = [
         "📊 حالة الشحن الآلي",
-        "الكمبيوتر: " + ("متصل ✓" if a["online"] else f"مش متصل ✗ (آخر اتصال من {_ago_ar(a.get('last_seen'))})"),
+        "موبايل الشحن: " + ("متصل ✓" if a["online"] else f"مش متصل ✗ (آخر اتصال من {_ago_ar(a.get('last_seen'))})"),
         "الشحن الآلي: " + ("موقوف بـ /stop" if s["paused"] else ("شغال" if s["enabled"] else "مقفول")) +
         (" — وضع تجربة" if s["test"] else ""),
         f"الجيجات المتبقية: {lq.get('rem', '—')}  •  الرصيد: {lq.get('bal', '—')} جنيه",
@@ -4918,7 +4936,9 @@ def _tg_handle_owner(text):
         return True
     if low == "/stop":
         _we_set(ag_paused="1")
-        _tg_send("⏸️ الشحن الآلي وقف — ابعت /start عشان يرجع")
+        running = _ag_stop("تيليجرام")
+        _tg_send("⏸️ الشحن الآلي وقف" + (" — والشحن اللي كان شغال هيقف قبل أي دفع" if running else "")
+                 + " — ابعت /start عشان يرجع")
         return True
     if low == "/start":
         _we_set(ag_paused="0")

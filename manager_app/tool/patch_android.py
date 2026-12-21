@@ -17,6 +17,8 @@ shutil.copy("native/NotifListener.kt", target / "NotifListener.kt")
 shutil.copy("native/Alerts.kt", target / "Alerts.kt")
 shutil.copy("native/Watcher.kt", target / "Watcher.kt")
 shutil.copy("native/Sstp.kt", target / "Sstp.kt")
+shutil.copy("native/Charge.kt", target / "Charge.kt")
+shutil.copy("native/ChargeActivity.kt", target / "ChargeActivity.kt")
 # محرك SSTP (Open SSTP Client، رخصة MIT) — بنفس الباكدج بتاعه
 osc = Path("android/app/src/main/kotlin/kittoku/osc")
 if osc.exists():
@@ -28,7 +30,7 @@ mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
 perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS",
          "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
-         "SCHEDULE_EXACT_ALARM"]
+         "SCHEDULE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW", "USE_FULL_SCREEN_INTENT"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -77,6 +79,19 @@ vpn = """
     </application>"""
 if "SstpVpnService" not in s:
     s = s.replace("</application>", vpn, 1)
+# موبايل الشحن: خدمة مستنية أمر السيرفر + شاشة الشحن (موقع WE) فوق شاشة القفل
+charge = """
+        <service android:name=".ChargeService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Waiting for the owner's server to request a top-up of the owner's own internet line"/>
+        </service>
+        <activity android:name=".ChargeActivity" android:exported="false" android:showWhenLocked="true"
+            android:turnScreenOn="true" android:launchMode="singleTop" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
+    </application>"""
+if "ChargeService" not in s:
+    s = s.replace("</application>", charge, 1)
 # علشان نقدر نعرض قايمة البرامج المتسطبة ونختار منها
 launcher = """
         <intent>

@@ -29,6 +29,7 @@ object Checker {
             try { Forwarder.flush(context, prefs) } catch (e: Exception) { }
             try { Alerts.check(context) } catch (e: Exception) { }
             try { ListenerGuard.check(context) } catch (e: Exception) { }
+            try { ChargeService.ensure(context) } catch (e: Exception) { }   // موبايل الشحن يفضل شغال
         } finally {
             running = false
         }
