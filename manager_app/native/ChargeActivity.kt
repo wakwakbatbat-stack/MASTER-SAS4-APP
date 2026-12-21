@@ -224,7 +224,8 @@ const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__we
     if (window.__wel.length > 12) window.__wel.shift(); var o = {};
     Object.keys(h || {}).forEach(function(k){ var l = k.toLowerCase(); if (keep.indexOf(l) >= 0) o[l] = String(h[k]); });
     if (o.csrftoken) window.__weh = o; } catch (e) {} }
-  function tok(url, j) { try { if (String(url).indexOf('userAuthenticate') >= 0 && j && j.body && j.body.token) { window.__wet = String(j.body.token); try { sessionStorage.setItem('__wet', window.__wet); } catch (e) {} } } catch (e) {} }
+  function tok(url, j) { try { if (String(url).indexOf('userAuthenticate') >= 0 && j && j.body && j.body.token) { window.__wet = String(j.body.token); var ac = (j.body.account && j.body.account.acctId) || (j.body.subscriber && j.body.subscriber.accountId) || '';
+    try { sessionStorage.setItem('__wet', window.__wet); sessionStorage.setItem('__wea', String(ac)); } catch (e) {} } } catch (e) {} }
   var op = XMLHttpRequest.prototype.open, sh = XMLHttpRequest.prototype.setRequestHeader, sd = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; this.__h = {}; return op.apply(this, arguments); };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) { try { this.__h[k] = v; } catch (e) {} return sh.apply(this, arguments); };
@@ -486,8 +487,8 @@ window.__M = M; })();"""
                         if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
                         if (test) {
                             // التجربة كمان بتتأكد إن جلسة الدفع جاهزة (من غير ما تدفع)
-                            if (sessionHeaders()["csrftoken"].isNullOrEmpty()) throw FlowError("تجربة: مش لاقي جلسة الموقع (csrftoken) — الدفع بالكارت مش هيشتغل")
-                            log("تجربة: جلسة الدفع جاهزة ✓")
+                            checkPayPath()
+                            log("تجربة: جلسة الدفع جاهزة ✓ (اختبار قايمة الكروت نجح)")
                             steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "تجربة: كان هيشحن ${fmt(gross)} جنيه من الكارت ده (مادفعش)"))
                             val (_, s) = buyAddon(name, price, true)
                             return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", s)
@@ -509,6 +510,11 @@ window.__M = M; })();"""
                     shotData = s
                     steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "اتشحن الرصيد ${fmt(gross)} جنيه واتشحنت الباقة"))
                     return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
+                } catch (e: Uncertain) {
+                    log("$method: ${e.message}")
+                    steps.put(JSONObject().put("method", method).put("ok", false).put("reason", e.message))
+                    return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("screenshot", shot())
+                        .put("error", "⚠️ " + e.message + " — وقفت ومجربتش أي كارت تاني")
                 } catch (e: FlowError) {
                     log("$method: ${e.message}")
                     steps.put(JSONObject().put("method", method).put("ok", false).put("reason", e.message))
@@ -723,17 +729,14 @@ window.__M = M; })();"""
         return h
     }
 
-    /** نفس طلب الموقع (paymentWithSavedCard) من جوه الصفحة بجلسته. الـ CVV بيروح لـ WE بس. */
-    private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String): String {
-        val h = sessionHeaders()
-        if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — سجّل الدخول تاني")
+    class Uncertain(msg: String) : Exception(msg)
+
+    /** طلب من جوه الصفحة بجلسة الموقع — بيرجّع (status, نص الرد أو الخطأ) */
+    private fun pageFetch(path: String, body: JSONObject, h: Map<String, String>, cred: String): Pair<Int, String> {
         val headers = JSONObject(); h.forEach { (k, v) -> headers.put(k, v) }; headers.put("content-type", "application/json")
-        val n = if (number.startsWith("0")) number.substring(1) else number
-        val body = JSONObject().put("serviceNumber", n).put("customerTokenId", tokenId).put("numberServiceType", "FBB")
-            .put("amount", Math.round(amount * 10000).toString()).put("cvv", cvv).put("payOrRechargeTo", "currentNumber")
-        val id = "p" + System.currentTimeMillis()
+        val id = "p" + System.nanoTime()
         js("""(function(){ window.__mr = window.__mr || {}; window.__mr['$id'] = null;
-            fetch(${q("$API/cz/v1/pay/paymentWithSavedCard")}, {method: 'POST', credentials: 'include', headers: $headers, body: ${q(body.toString())}})
+            fetch(${q("$API$path")}, {method: 'POST', credentials: '$cred', headers: $headers, body: ${q(body.toString())}})
               .then(r => r.text().then(t => { window.__mr['$id'] = JSON.stringify({status: r.status, t: t}); }))
               .catch(e => { window.__mr['$id'] = JSON.stringify({status: 0, t: String(e)}); }); return 1; })()""")
         var res: JSONObject? = null
@@ -742,15 +745,52 @@ window.__M = M; })();"""
             if (v.isNotEmpty()) { res = JSONObject(v); true } else false
         }
         js("(window.__mr && delete window.__mr['$id'], 1)")
-        val r = res ?: throw FlowError("طلب الشحن بالكارت مارجعش رد خلال دقيقة ونص — راجع حساب WE قبل ما تجرب تاني")
-        val j = try { JSONObject(r.optString("t")) } catch (e: Exception) { JSONObject() }
-        val hd = j.optJSONObject("header") ?: JSONObject()
+        val r = res ?: return Pair(-1, "مفيش رد خلال دقيقة ونص")
+        return Pair(r.optInt("status"), r.optString("t"))
+    }
+
+    @Volatile private var credMode: String? = null
+
+    /** اختبار من غير دفع: قايمة الكروت (طلب قراية بس) بنفس طريقة طلب الدفع — بيحدد طريقة الجلسة اللي شغالة */
+    private fun probe(h: Map<String, String>): String {
+        credMode?.let { return it }
+        val acct = jsStr("sessionStorage.getItem('__wea') || ''")
+        for (cred in listOf("include", "omit")) {
+            val (st, t) = pageFetch("/cz/v1/pay/getCustomerTokens", JSONObject().put("acctId", acct).put("isFmc", false), h, cred)
+            val ret = try { JSONObject(t).optJSONObject("header")?.optString("retCode") } catch (e: Exception) { null }
+            log("اختبار جلسة الدفع ($cred): status=$st retCode=${ret ?: "-"}" + if (st <= 0) " (${t.take(80)})" else "")
+            if (st in 200..299 && ret == "0") { credMode = cred; return cred }
+        }
+        throw FlowError("طلبات الدفع من جوه الصفحة مش شغالة (اختبار قايمة الكروت فشل) — مادفعتش حاجة")
+    }
+
+    fun checkPayPath() {
+        val h = sessionHeaders()
+        if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — مادفعتش حاجة")
+        probe(h)
+    }
+
+    /** نفس طلب الموقع (paymentWithSavedCard) من جوه الصفحة بجلسته. الـ CVV بيروح لـ WE بس.
+     *  أي رد مش واضح (مفيش رد / مش JSON) = مش عارفين الدفع حصل ولا لأ → بنوقف كل الكروت التانية. */
+    private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String): String {
+        val h = sessionHeaders()
+        if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — مادفعتش حاجة")
+        val cred = probe(h)
+        val n = if (number.startsWith("0")) number.substring(1) else number
+        val body = JSONObject().put("serviceNumber", n).put("customerTokenId", tokenId).put("numberServiceType", "FBB")
+            .put("amount", Math.round(amount * 10000).toString()).put("cvv", cvv).put("payOrRechargeTo", "currentNumber")
+        checkStop()
+        val (st, t) = pageFetch("/cz/v1/pay/paymentWithSavedCard", body, h, cred)
+        val j = try { JSONObject(t) } catch (e: Exception) { null }
+        val hd = j?.optJSONObject("header")
+        if (st !in 200..299 || hd == null)
+            throw Uncertain("طلب الدفع بالكارت مارجعش رد واضح (status $st) — مش متأكد اتخصم ولا لأ. راجع رسايل البنك ورصيد WE قبل أي محاولة تانية")
         if (hd.optString("retCode") != "0") {
             val msg = hd.optString("retMsg")
             throw FlowError("الكارت اترفض" + (if (msg.isNotEmpty() && !msg.all { it.isDigit() }) ": $msg" else "") +
-                " (كود ${hd.optString("errorNo").ifEmpty { hd.optString("retCode").ifEmpty { r.optInt("status").toString() } }})")
+                " (كود ${hd.optString("errorNo").ifEmpty { hd.optString("retCode") }})")
         }
-        val b = j.optJSONObject("body") ?: JSONObject()
+        val b = j?.optJSONObject("body") ?: JSONObject()
         if (b.optBoolean("needValidateFlag")) throw FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
         return b.optString("transactionId")
     }
