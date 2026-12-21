@@ -516,17 +516,39 @@ window.__M = M; })();"""
                         val cvv = ChargeStore.cvv(ctx, method)
                         if (cvv.isEmpty()) throw FlowError("الـ CVV بتاع الكارت ده مش متسجل على الموبايل")
                         checkStop()
-                        val tx = cardTopup(number, tokId, gross, cvv)
-                        topups.put(JSONObject().put("slot", method).put("amount", gross))
-                        log("اتشحن الرصيد ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
-                        var arrived = false
-                        for (w in 0 until 12) {
-                            pause(15000)
-                            if (ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", 0.0) >= price) { arrived = true; break }
+                        // محاولة واحدة بس للكارت ده — وبعدها (نجحت أو فشلت) نتأكد من الرصيد على حساب WE نفسه
+                        var payErr: String? = null
+                        var clearReject = false
+                        try {
+                            val tx = cardTopup(number, tokId, gross, cvv)
+                            log("طلب الدفع اتقبل: ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
+                        } catch (e: Uncertain) {
+                            payErr = e.message; log("$method: ${e.message}")
+                        } catch (e: FlowError) {
+                            payErr = e.message; clearReject = true; log("$method: ${e.message}")
                         }
-                        if (!arrived) throw FlowError("الكارت اتخصم منه بس الرصيد ماوصلش لسعر الباقة خلال 3 دقايق")
+                        val polls = if (clearReject) 2 else 12          // رفض واضح: 30 ثانية — غير كده: 3 دقايق
+                        var now = bal
+                        for (w in 0 until polls) {
+                            pause(15000)
+                            now = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", bal)
+                            if (now > bal + 0.5 && (now >= price || payErr != null)) break
+                        }
+                        if (now <= bal + 0.5) {
+                            // الرصيد ماتغيرش = الكارت ده ماخصمش → الكارت اللي بعده في الترتيب
+                            throw FlowError((payErr ?: "الدفع اتقبل بس الرصيد مازادش خلال 3 دقايق") + " — الرصيد ماتغيرش (${fmt(now)}) فهجرب الكارت اللي بعده")
+                        }
+                        topups.put(JSONObject().put("slot", method).put("amount", gross))
+                        log("الرصيد زاد من ${fmt(bal)} لـ ${fmt(now)} ✓")
+                        if (now < price) {
+                            // اتخصم بس الرصيد لسه ناقص — الكارت اللي بعده يكمّل الفرق بس
+                            throw FlowError("الكارت اتخصم والرصيد بقى ${fmt(now)} — لسه ناقص ${fmt(price - now)}، هكمّل من الكارت اللي بعده")
+                        }
                     }
-                    val (_, s) = buyAddon(name, price, false)
+                    val s = try { buyAddon(name, price, false).second } catch (e: FlowError) {
+                        // الرصيد بقى كفاية — مفيش لازمة لأي كارت تاني؛ نوقف ونبلّغ
+                        throw Uncertain("الرصيد بقى كفاية بس شراء الباقة ماكملش: ${e.message}")
+                    }
                     shotData = s
                     steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "اتشحن الرصيد ${fmt(gross)} جنيه واتشحنت الباقة"))
                     return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
