@@ -485,6 +485,9 @@ window.__M = M; })();"""
                         }
                         if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
                         if (test) {
+                            // التجربة كمان بتتأكد إن جلسة الدفع جاهزة (من غير ما تدفع)
+                            if (sessionHeaders()["csrftoken"].isNullOrEmpty()) throw FlowError("تجربة: مش لاقي جلسة الموقع (csrftoken) — الدفع بالكارت مش هيشتغل")
+                            log("تجربة: جلسة الدفع جاهزة ✓")
                             steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "تجربة: كان هيشحن ${fmt(gross)} جنيه من الكارت ده (مادفعش)"))
                             val (_, s) = buyAddon(name, price, true)
                             return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", s)
