@@ -1,0 +1,136 @@
+# CLAUDE.md — Project handoff: Master / SAS4 ISP system
+
+> Read this whole file before touching anything. It is the context a new assistant (Claude Code,
+> another AI, or a developer) needs to continue the work exactly where it stopped.
+> Generic AI tools: give them this file first, then point them at the code.
+
+## 1. Who / how to work with the owner
+- Owner: an Egyptian ISP owner. **Always reply in Egyptian Arabic.** Short, practical answers; give ready-to-paste commands.
+- **"انا مش عايز تخمن" — never guess payloads/fields.** Every SAS4 or WE request in this repo was taken from a real
+  source (panel JS, decrypted payloads, DB schema, or a request captured from the official website while the owner
+  was logged in). If a field is unknown: capture it from the real site/panel first (browser DevTools / extension),
+  don't invent it. Comments in the code say where each payload came from — keep that habit.
+- After any UI change, send a preview image of the screen (owner's standing preference).
+- The owner deploys himself. Give him: which GitHub Actions run to use, which artifact, and the exact commands.
+
+## 2. Repo layout
+```
+server/        FastAPI top-up/management server (Python 3.11 venv) — the hub between the apps, SAS4 and WE
+  app.py         everything server-side (~3.3k lines): API, matching engine, WE monitor, alerts
+  sas_client.py  SAS4 Admin API client (CryptoJS-AES {"payload": ...} requests)
+  we_client.py   Telecom Egypt "WE" (my.te.eg) client — login/quota/balance/add-ons/cards/pay
+  sms_parser.py, notif_ai.py   parse wallet SMS / app notifications (Vodafone Cash, InstaPay…)
+  portal/        built Flutter web portal (iPhone clients) — CI commits it "[skip ci]"
+  install.sh, install-offline.sh, migrate-export.sh, migrate-import.sh, master-https.sh, master-portal.sh
+master_app/    «Master» subscriber app (Flutter, Android + web portal)
+manager_app/   «المدير» manager app (Flutter, Android) + native Kotlin in manager_app/native/
+.github/workflows/build.yml   CI: builds both APKs, web portal, and the Offline-Update bundle
+```
+Not in git (by design): `.env`, `*.db`, `server/proofs/`, `server/releases/`, signing keystore. Never commit them.
+
+## 3. Production environment
+- Server: Ubuntu, service `master-topup`, code in `/opt/master-topup`, venv `/opt/master-topup/venv` (Python 3.11 —
+  system python3 on these boxes is old: 3.6 on the SAS box, so **all server code must parse under Python 3.8**:
+  check with `ast.parse(src, feature_version=(3,8))`; no walrus/match, `typing.List/Optional`).
+- Port 8090 = API for the apps; 8443 = HTTPS browser portal (owner's own cert). External DDNS host is set in the apps.
+- SAS4 runs on the same LAN. SAS DB: MySQL `sas4` (creds in `/opt/sas4/site/*/backend/.env`).
+- Deploy = owner downloads `Offline-Update` artifact (master-update.zip: server + portal + both APKs +
+  `install-offline.sh`) and runs it; it compile-checks with the venv python, backs up, copies, restarts, rolls back on failure.
+- Publish APKs to clients: `POST /api/manager/app/upload` with header `X-Manager-Key`, `app=client|manager`.
+- Full offline migration to a new box: `migrate-export.sh` / `migrate-import.sh` (bundles standalone Python, wheels,
+  data, .env, DB, certs, services).
+
+## 4. CI (GitHub Actions)
+- Repo is **public** (to get free minutes). Workflow builds only when `master_app/**`, `manager_app/**` or
+  `.github/workflows/**` change. **Server-only changes don't trigger a build** → run it manually
+  (`gh workflow run build.yml --ref main`) so a fresh Offline-Update artifact exists.
+- Jobs: build matrix (Master, Manager) → web → offline (artifact `Offline-Update`); smoke (emulator) only on demand
+  (`workflow_dispatch smoke=true` or `[smoke]` in the commit message).
+- CI pushes "web portal build [skip ci]" commits → always `git fetch` + rebase before pushing.
+- Occasional Gradle/Maven network flakes → just rerun failed jobs.
+
+## 5. SAS4 facts (verified)
+- Admin API base `/admin/api/index.php/api/`, body `{"payload": CryptoJS.AES(json)}` (see sas_client.py, decrypt_payload.py).
+- Profile fields (from `sas_profiles`): `daily_traffic_limit`, `daily_next_profile_id`, `quota_next_profile_id`,
+  `expired_next_profile_id`, `carry_over`, `reset_expiration_on_activation`, `available_ucp` (visible to client),
+  `extension_allowed_profiles`, `limit_traffic`, `traffic_amount` (MB). Daily limit = upload+download.
+- User list extra columns: `available_traffic`, `debt_days`. Unlimited profiles (`limit_traffic` false) must never be
+  counted as "traffic expired".
+- Subscriber portal renew: `POST user/activate {uuid: <uuid4>, current_password}` (from the portal's main JS).
+- Past incident: subscribers kicked = MikroTik CHR wrong clock → stale `radacct` sessions → `exceeded_max_sessions`.
+  Fixed clock + closed stale sessions. A later periodic Disconnect-Request came from a non-official licence emulator on
+  the SAS box — **we do not help install/repair licence bypasses**; recommended a real licence.
+
+## 6. Top-up flow (core business)
+1. Client transfers via Vodafone Cash / InstaPay, opens «شحن رصيد بالتحويل», enters sender number + amount.
+2. Manager app's NotificationListener (Kotlin, `native/NotifListener.kt`) forwards wallet notifications to
+   `POST /api/manager/notification`; server parses & matches amount/phone within a time window → deposits in SAS.
+   Listener splits grouped notifications (MessagingStyle/InboxStyle/BigText), dedups per message, and every 30 s
+   re-scans `activeNotifications` (Android drops callbacks when many arrive). Server dedups by package+body+minute.
+3. No notification in time → client uploads proof image → shows in manager «قيد المراجعة».
+   Auto-proof: if a proof image exists and the manager hasn't reviewed within N min (default 1, setting
+   `auto_proof_minutes`) the server credits automatically; manager later marks ok/suspect (suspect can withdraw/disable).
+   A late notification confirms an auto-credited request.
+4. Max amount per method (default 20000) editable from manager settings.
+
+## 7. WE (Telecom Egypt) line monitor — `we_client.py` + WE section of `app.py`
+All requests captured from https://my.te.eg (Angular app → `https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice`).
+Headers: `channelId: 702`, `isSelfcare: true`, `csrftoken: <token from login>`, Origin/Referer `https://my.te.eg`.
+- **Login** = captcha first: `POST https://captcha.te.eg/api/Captcha/GenerateCaptcha
+  {merchantName:"E-Care", serviceName:"Login", identifier:<number>}` → `{status, token, requireInteraction, captcha}`.
+  `captcha` is a `data:image/jpeg;base64,…`. If `requireInteraction=false` (captcha null) login with `imgCode:""`.
+  `status:"Blocked"` = too many attempts, wait. Then `POST /v1/auth/userAuthenticate
+  {acctId:"FBB"+number-without-0, password, appLocale:"en-US", isSelfcare:"Y", isMobile:"N", imgCacheKey:<token>,
+  imgCode, isConvergent:"0"}`. Captcha can't be solved automatically → manager app shows the image, owner types it.
+  Session (cookies+token) is saved in settings `we_session` and kept alive every 4 min.
+- **Units (verified against the site):** balance `cbs/ar/queryBalance{acctId}.totalAmount / 10000` = EGP;
+  offering prices `/ 10000` (Elite plan 35000000 = 3500 EGP; Giga tank 2000 GB = 20000000 = 2000 EGP);
+  card payment `amount` = EGP × 10000 (WE deducts VAT from it).
+- Quota: `cz/cbs/bb/queryFreeUnit`. Optional manager setting «الكمية الكلية» (`we_total_gb`): percent = remaining / total.
+- Subscribed offerings: `cz/v1/auth/getSubscribedOfferings {msisdn, numberServiceType, groupId}` → main plan is the item
+  with `main:true, addOn:false` (`renewalDate` ms, `remainingDaysForRenewal`, `price`).
+- Available add-ons to buy: `cz/v1/offering/queryChangeAddonList {accessNumber:"FBB…", numberServiceType:"FBB",
+  groupId:"", currentMainId:"", locale:"en-US", paidType:"", channelId:"WEB_APP", businessCode:""}` →
+  `availableAddOnOfferingsList[].childGroups[].availableAddOnOfferingList[] {offerId, offerEnName, price, subType}`
+  ("WE Top UP / One time" holds the 2000 GB tank).
+- Buy add-on (paid from account balance): `cz/v1/business/orderCommitForSupplementaryOffer
+  {businessCode:"ChangeOffering", subscriberId, ownerType:"S", orderInfo:null, subsProductBeanList:[{subscriberId,
+  offeringId:<offerId>, prodName:"", operType:"1", effectType:"2", quantity:1, primaryFlag:"N"}], locale:"en-US"}`.
+  Insufficient balance → `body.retCode == "60107472035"`.
+- Saved cards: `cz/v1/pay/getCustomerTokens {acctId, isFmc:false}` → `[{customerTokenId, number(masked), brand, month,
+  year, cardHolderName}]`. Pay: `cz/v1/pay/paymentWithSavedCard {serviceNumber:<number without 0>, customerTokenId,
+  numberServiceType:"FBB", amount, cvv, payOrRechargeTo:"currentNumber"}` → `{transactionId, needValidateFlag}`.
+- Behaviour: auto-buys the selected add-on once per dip below threshold (from balance only); alerts (manager app via
+  pending-count, Telegram, e-mail) for low quota, insufficient balance (critical, repeats), low balance early warning
+  (< N add-on prices), captcha needed, and **main-plan renewal reminder** (X days before; required balance = plan price
+  + reserved add-on price; daily; on/off switch). **Main plan is never renewed automatically.**
+
+## 8. Hard rules / decisions already made (don't reopen without the owner)
+- **CVV is never stored, logged or automated.** Card top-up is manual only: owner picks the card + types CVV each time
+  in the manager app; server forwards it to WE in the same request and drops it. No scheduled card charging.
+- WE password, Telegram bot token, mail app-password live server-side only; API never returns them.
+- Settings/admin credentials never exposed to client apps. Don't commit `.env`, DB, keystore, proofs.
+- Don't set GitHub secrets via tooling — the owner adds them.
+- No help with SAS licence bypass/emulator.
+
+## 9. Manager app map (manager_app/lib/pages)
+users (filters: debt / expired days / expired traffic / negative balance), user_detail, profiles + profile_edit
+(visibility, allowed extensions, FUP next-profiles, daily limit, MB/GB/TB units), requests (auto-credited badge,
+ok/suspect), sms, messages, tickets, cards (voucher series/designs), journal, settings (card shading 0–90 % with off
+switch, auto-proof minutes, max amounts, notification-app picker + diagnostics), sstp_page (multiple SSTP accounts to
+MikroTik, Open SSTP Client MIT code in native/osc), we_page (WE monitor, captcha login, add-on picker, main plan card,
+pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH must use http.put/patch (a past bug sent them as GET).
+
+## 10. Open items / ideas not done yet
+- **With the next change the owner asks for:** remove the one-shot "no-CVV payment test" (button «تجربة: دفع 5 ج من غير CVV»
+  in we_page.dart `_noCvvTest`, endpoint `POST /api/manager/we/pay-test-no-cvv`, `WE.pay_card_no_cvv_test`).
+  Result of the test: WE **rejected** payment without CVV → card auto-charge is not possible; keep balance-based auto add-on.
+- Verify on the real line: captcha-less login path, plan reminder texts, first real auto add-on purchase.
+- MikroTik multi-router management (WinBox-like via RouterOS API) — requested once, never scoped.
+- SAS NAS hygiene: an unregistered NAS was sending to SAS; all NAS share a weak secret — advised to change.
+
+## 11. How to continue in a new tool
+1. Clone `https://github.com/wakwakbatbat-stack/MASTER-SAS4-APP` (public).
+2. Give the assistant this file first. Claude Code reads `CLAUDE.md` automatically when opened in the repo.
+3. For anything touching SAS4/WE: capture the real request first (section 1), then code, then mock-test, then push,
+   then tell the owner which Actions run/artifact to deploy.

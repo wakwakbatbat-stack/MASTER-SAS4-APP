@@ -2810,6 +2810,33 @@ def _we_login_code(key, code):
     return True, "اتسجل الدخول ✓"
 
 
+_TG_OFF = {"v": None}
+_AR_DIG = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _tg_norm(t):
+    """الكود زي ما اتكتب: من غير مسافات/علامات مخفية، والأرقام العربي تبقى إنجليزي"""
+    t = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", t).strip().translate(_AR_DIG)
+    return t.replace(" ", "") if _TG_CODE_RE.match(t.replace(" ", "")) else t
+
+
+def _tg_offset_get():
+    """رقم آخر رسالة تيليجرام اتعالجت — في مفتاح لوحده (كان جوه we_state ومتابعة WE بتكتب فوقه فيرجع صفر)"""
+    if _TG_OFF["v"] is None:
+        r = q("SELECT value FROM settings WHERE key='tg_offset'", one=True)
+        try:
+            _TG_OFF["v"] = int(r["value"]) if r and r["value"] else int(_we_state().get("tg_offset") or 0)
+        except (TypeError, ValueError):
+            _TG_OFF["v"] = 0
+    return _TG_OFF["v"]
+
+
+def _tg_offset_set(v):
+    _TG_OFF["v"] = v
+    q("INSERT INTO settings(key, value, updated_at) VALUES('tg_offset', ?, ?) "
+      "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", (str(v), now()), commit=True)
+
+
 def _tg_loop():
     """بيستقبل ردود تيليجرام (getUpdates) — من الشات المتظبط بس."""
     time.sleep(30)
@@ -2820,7 +2847,7 @@ def _tg_loop():
             time.sleep(60)
             continue
         try:
-            off = int(_we_state().get("tg_offset") or 0)
+            off = _tg_offset_get()
             r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates",
                              params={"offset": off, "timeout": 25, "allowed_updates": '["message"]'}, timeout=40)
             j = r.json() if r.content else {}
@@ -2828,12 +2855,10 @@ def _tg_loop():
                 time.sleep(60)
                 continue
             for u in j.get("result") or []:
-                st = _we_state()
-                st["tg_offset"] = int(u.get("update_id", 0)) + 1
-                _we_set(we_state=_json.dumps(st, ensure_ascii=False))
+                _tg_offset_set(int(u.get("update_id", 0)) + 1)
                 m = u.get("message") or {}
                 mchat = str((m.get("chat") or {}).get("id"))
-                text = (m.get("text") or "").strip()
+                text = _tg_norm(m.get("text") or "")
                 if mchat != chat:
                     # جروبات الكابتشا: رد (Reply) على صورة الكابتشا بس — أي حاجة تانية بتتجاهل
                     _tg_group_msg(mchat, m, text)
@@ -4219,6 +4244,9 @@ def _ag_save(st):
     _we_set(ag_state=_json.dumps(st, ensure_ascii=False))
 
 
+_ag_rw = threading.RLock()   # قراءة/تعديل/حفظ ag_state من أكتر من thread — من غيره رد الكابتشا كان بيتمسح
+
+
 def _ag_int(cfg, k):
     try:
         return int(float(cfg.get(k) or 0))
@@ -4277,7 +4305,7 @@ def _tg_to(chat, method, data=None, files=None):
         return None
 
 
-def _tg_broadcast_photo(image_data_url, caption):
+def _tg_broadcast_photo(image_data_url, caption, on_sent=None):
     """صورة الكابتشا للمدير ولكل جروبات الكابتشا — بيرجّع {chat: message_id}."""
     import base64
     try:
@@ -4289,6 +4317,8 @@ def _tg_broadcast_photo(image_data_url, caption):
         mid = _tg_to(chat, "sendPhoto", {"caption": caption}, {"photo": ("captcha.jpg", raw, "image/jpeg")})
         if mid:
             out[chat] = mid
+            if on_sent:
+                on_sent(chat, mid)
     return out
 
 
@@ -4441,9 +4471,10 @@ def agent_auth(x_agent_key: str = Header(default="")):
 
 def _ag_seen():
     """«متصل» = البرنامج الأساسي بيسأل على أوامر (مش شاشة الإعداد)"""
-    st = _ag_state()
-    st["last_seen"] = now()
-    _ag_save(st)
+    with _ag_rw:
+        st = _ag_state()
+        st["last_seen"] = now()
+        _ag_save(st)
 
 
 def _ag_job_payload(job):
@@ -4546,13 +4577,15 @@ def agent_captcha(body: AgentCaptchaIn):
     def send():   # تيليجرام في الخلفية — الكمبيوتر مايستناش
         if body.wrong:
             _tg_broadcast_text("❌ الكود غلط — دي صورة جديدة")
-        msgs = _tg_broadcast_photo(body.image, _CAP_CAPTION)
-        s2 = _ag_state()
-        c = s2.get("captcha") or {}
-        if c.get("id") == cid:
-            c["msgs"] = msgs
-            s2["captcha"] = c
-            _ag_save(s2)
+        def got(chat, mid):   # كل شات أول ما الصورة توصله (من غير مايستنى باقي الجروبات)
+            with _ag_rw:
+                s2 = _ag_state()
+                c = s2.get("captcha") or {}
+                if c.get("id") == cid:
+                    c.setdefault("msgs", {})[str(chat)] = mid
+                    s2["captcha"] = c
+                    _ag_save(s2)
+        msgs = _tg_broadcast_photo(body.image, _CAP_CAPTION, got)
         if not msgs:
             log.warning("agent captcha: telegram send failed")
     threading.Thread(target=send, daemon=True).start()
@@ -4896,15 +4929,20 @@ def _tg_handle_owner(text):
 
 def _tg_captcha_answer(code, chat, reply_to, who):
     """رد على كابتشا (من المدير أو من جروب). بيرجّع True لو اتاخد."""
-    st = _ag_state()
-    c = st.get("captcha") or {}
-    if c.get("id") and not c.get("answer") and c.get("status") in ("waiting", "wrong"):
-        msgs = {str(k): v for k, v in (c.get("msgs") or {}).items()}
-        if str(chat) in msgs and (reply_to is None or msgs.get(str(chat)) == reply_to):
-            c.update(answer=code, by=who, status="answered")
-            st["captcha"] = c
-            _ag_save(st)
-            return "agent"
+    with _ag_rw:
+        st = _ag_state()
+        c = st.get("captcha") or {}
+        if c.get("id") and not c.get("answer") and c.get("status") in ("waiting", "wrong"):
+            msgs = {str(k): v for k, v in (c.get("msgs") or {}).items()}
+            # الشات لازم يكون المدير أو جروب كابتشا — لو الصورة لسه مااتسجلتش (النت بطيء) بنقبل الرد برضه
+            known = str(chat) in msgs or str(chat) in _tg_targets()
+            match = reply_to is None or str(chat) not in msgs or str(msgs.get(str(chat))) == str(reply_to)
+            if known and match:
+                c.update(answer=code, by=who, status="answered")
+                st["captcha"] = c
+                _ag_save(st)
+                return "agent"
+    log.info("tg captcha answer ignored: chat=%s reply_to=%s", chat, reply_to)
     return None
 
 
