@@ -277,6 +277,7 @@ window.__M = M; })();"""
 
     private fun load(url: String) {
         if (a.offsite) a.offsite = false
+        log("بفتح ${url.substringAfter("://").take(80)}")
         a.ui.post { a.web.loadUrl(url) }
         pause(1500)
         settle()
@@ -323,7 +324,11 @@ window.__M = M; })();"""
         }
         done.await(5, TimeUnit.SECONDS)
         pause(700)
+        log("دست $what ← ${here()}")
     }
+
+    /** مكان الصفحة دلوقتي (من غير query) — للسجل */
+    private fun here(): String = jsStr("location.hostname + location.pathname + location.hash").take(90)
 
     private fun hideKeyboard() {
         val l = CountDownLatch(1)
@@ -606,7 +611,11 @@ window.__M = M; })();"""
         val text = jsStr("($offer || {}).innerText || ''")
         if (text.isEmpty()) throw FlowError("مش لاقي كارت باقة «$name» وفيه زرار Subscribe")
         if (!priceOk(text, price)) throw FlowError("سعر الباقة في الصفحة مش ${fmt(price)} جنيه — مش هشتري (اللي مكتوب: ${text.take(120)})")
+        log("كارت الباقة: " + text.replace("\n", " | ").take(160))
+        log("زرار الاشتراك: " + jsStr("(function(b){ return b ? (b.tagName + ' «' + (b.innerText || '').trim().slice(0, 30) + '» ' + (b.getAttribute('href') || '')) : 'مش موجود'; })(__M.btn($offer, /subscribe|اشترك/i))"))
         tap("__M.btn($offer, /subscribe|اشترك/i)", "زرار Subscribe")
+        if (Regex("404|could not be found", RegexOption.IGNORE_CASE).containsMatchIn(jsStr("(document.body.innerText || '').slice(0, 400)")))
+            throw FlowError("بعد Subscribe الموقع فتح صفحة 404 (${here()}) — مادفعتش حاجة")
         val confirm = "__M.btn(null, /^\\s*(confirm|تأكيد)\\s*$/i)"
         if (!waitFor(30000) { jsBool(confirm) }) throw FlowError("نافذة التأكيد ماظهرتش بعد Subscribe")
         pause(1500)

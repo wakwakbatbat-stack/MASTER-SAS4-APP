@@ -4653,6 +4653,13 @@ class AgentReportIn(BaseModel):
     card_topups: Optional[list] = None    # [{slot, amount}]
     screenshot: Optional[str] = None      # data:image/...;base64
     error: Optional[str] = None
+    log: Optional[str] = None             # آخر سطور سجل موبايل الشحن (من غير بيانات سرية)
+
+
+def _ag_send_log(body):
+    t = (body.log or "").strip()
+    if t and (not body.ok or body.test):
+        _tg_send("🧾 سجل موبايل الشحن (آخر الخطوات):\n" + t[-3500:])
 
 
 @app.post("/api/agent/report", dependencies=[Depends(agent_auth)])
@@ -4679,6 +4686,7 @@ def agent_report(body: AgentReportIn):
         names[c.get("slot")] = c.get("label") or c.get("slot")
     lines = "\n".join(("✓ " if s.get("ok") else "✗ ") + names.get(s.get("method"), s.get("method") or "")
                       + (f": {s.get('reason')}" if s.get("reason") else "") for s in steps)
+    _ag_send_log(body)
     if j.get("stop") and not body.ok:
         _tg_send("⏹️ الشحن اتوقف بأمر المدير" + ("\n" + lines if lines else ""))
         return {"ok": True}

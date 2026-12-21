@@ -309,6 +309,8 @@ class ChargeService : Service() {
         beat.interrupt()
         val rep = ChargeJob.report ?: JSONObject().put("ok", false).put("error", "مفيش نتيجة")
         rep.put("job_id", job.optString("id")).put("test", job.optBoolean("test"))
+        // آخر الخطوات بتتبعت مع النتيجة (تيليجرام وقت الفشل/التجربة) — عشان التشخيص من غير ما تفتح الموبايل
+        rep.put("log", ChargeStore.logTail(this, 40).lines().filter { it.isNotBlank() }.takeLast(30).joinToString("\n"))
         for (i in 0 until 5) {
             try {
                 ChargeApi.call(this, "POST", "/api/agent/report", rep, 60000)
