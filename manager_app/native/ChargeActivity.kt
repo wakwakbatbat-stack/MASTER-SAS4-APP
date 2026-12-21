@@ -217,18 +217,25 @@ class ChargeActivity : Activity() {
     }
 }
 
-const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__wehook = 1;
+const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__wehook = 1; window.__wel = window.__wel || [];
   var keep = ['csrftoken','channelid','isselfcare','iscoporate','ismobile','languagecode','accept'];
-  function save(url, h) { try { if (String(url).indexOf('api-my.te.eg') < 0) return; var o = {};
+  function seen(url, h) { try { var u = String(url); if (u.indexOf('api-my.te.eg') < 0) return;
+    var p = u.split('?')[0].split('/busiservice').pop(); window.__wel.push(p.slice(-50) + ' [' + Object.keys(h || {}).join(',') + ']');
+    if (window.__wel.length > 12) window.__wel.shift(); var o = {};
     Object.keys(h || {}).forEach(function(k){ var l = k.toLowerCase(); if (keep.indexOf(l) >= 0) o[l] = String(h[k]); });
     if (o.csrftoken) window.__weh = o; } catch (e) {} }
+  function tok(url, j) { try { if (String(url).indexOf('userAuthenticate') >= 0 && j && j.body && j.body.token) { window.__wet = String(j.body.token); try { sessionStorage.setItem('__wet', window.__wet); } catch (e) {} } } catch (e) {} }
   var op = XMLHttpRequest.prototype.open, sh = XMLHttpRequest.prototype.setRequestHeader, sd = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; this.__h = {}; return op.apply(this, arguments); };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) { try { this.__h[k] = v; } catch (e) {} return sh.apply(this, arguments); };
-  XMLHttpRequest.prototype.send = function() { save(this.__u, this.__h); return sd.apply(this, arguments); };
-  if (window.fetch) { var f = window.fetch; window.fetch = function(u, o) { try { var h = (o && o.headers) || {};
-    if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; }
-    save(typeof u === 'string' ? u : (u && u.url), h); } catch (e) {} return f.apply(this, arguments); }; }
+  XMLHttpRequest.prototype.send = function() { var x = this; seen(x.__u, x.__h);
+    try { x.addEventListener('load', function(){ try { tok(x.__u, x.responseType === 'json' ? x.response : JSON.parse(x.responseText)); } catch (e) {} }); } catch (e) {}
+    return sd.apply(this, arguments); };
+  if (window.fetch) { var f = window.fetch; window.fetch = function(u, o) { var url = typeof u === 'string' ? u : (u && u.url);
+    try { var h = (o && o.headers) || {}; if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; } seen(url, h); } catch (e) {}
+    var p = f.apply(this, arguments);
+    try { p.then(function(r){ if (String(url).indexOf('userAuthenticate') >= 0) r.clone().json().then(function(j){ tok(url, j); }).catch(function(){}); }).catch(function(){}); } catch (e) {}
+    return p; }; }
 })();"""
 
 class FlowError(msg: String) : Exception(msg)
@@ -689,7 +696,13 @@ window.__M = M; })();"""
             val o = try { JSONObject(v) } catch (e: Exception) { JSONObject() }
             val m = HashMap<String, String>()
             o.keys().forEach { m[it] = o.optString(it) }
-            return if (!m["csrftoken"].isNullOrEmpty()) m else a.csrfHeaders
+            if (!m["csrftoken"].isNullOrEmpty()) return m
+            if (!a.csrfHeaders["csrftoken"].isNullOrEmpty()) return a.csrfHeaders
+            // التوكن من رد تسجيل الدخول نفسه (body.token) + هيدرز الموقع الثابتة (متسجلة من الموقع الحقيقي — we_client.py)
+            val t = jsStr("window.__wet || sessionStorage.getItem('__wet') || ''")
+            if (t.isNotEmpty()) return mapOf("csrftoken" to t, "channelid" to "702", "isselfcare" to "true", "iscoporate" to "false",
+                "ismobile" to "false", "languagecode" to "en-US", "accept" to "application/json, text/plain, */*")
+            return emptyMap()
         }
         var h = read()
         if (h["csrftoken"].isNullOrEmpty()) {
@@ -698,7 +711,11 @@ window.__M = M; })();"""
             js("(location.hash = '#/home', 1)")
             waitFor(30000) { read()["csrftoken"].isNullOrEmpty().not() }
             h = read()
-            if (h["csrftoken"].isNullOrEmpty()) { load(ADDONS); waitFor(30000) { read()["csrftoken"].isNullOrEmpty().not() }; h = read() }
+            if (h["csrftoken"].isNullOrEmpty()) { load(ADDONS); waitFor(30000) { read()["csrftoken"].isNullOrEmpty().not() }; h = read() }        }
+        if (h["csrftoken"].isNullOrEmpty()) {
+            val ds = try { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT) } catch (e: Exception) { false }
+            log("تشخيص الجلسة: hook=${jsStr("window.__wehook ? 'ok' : 'no'")} start=$ds طلبات api-my: ${jsStr("(window.__wel || []).join(' | ')").take(600)}")
+            log("مفاتيح التخزين: ${jsStr("Object.keys(sessionStorage).concat(Object.keys(localStorage)).join(',')").take(300)}")
         }
         return h
     }
