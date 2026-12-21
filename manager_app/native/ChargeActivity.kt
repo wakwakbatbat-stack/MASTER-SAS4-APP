@@ -105,6 +105,10 @@ class ChargeActivity : Activity() {
 
         web = WebView(this)
         root.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (Build.VERSION.SDK_INT >= 26) {
+            root.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
         setContentView(root)
 
         // من غير «Google Password Manager» والاقتراحات — بتغطي الصفحة وتبلع اللمسات
@@ -219,8 +223,10 @@ class ChargeActivity : Activity() {
 
 const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__wehook = 1; window.__wel = window.__wel || [];
   var keep = ['csrftoken','channelid','isselfcare','iscoporate','ismobile','languagecode','accept'];
-  function seen(url, h) { try { var u = String(url); if (u.indexOf('api-my.te.eg') < 0) return;
-    var p = u.split('?')[0].split('/busiservice').pop(); window.__wel.push(p.slice(-50) + ' [' + Object.keys(h || {}).join(',') + ']');
+  function seen(url, h) { try { var u = new URL(String(url), location.href).href;
+    if (!/busiservice|\/rest\//.test(u) || !/te\.eg$/.test(new URL(u).hostname)) return;
+    var i = u.indexOf('/busiservice'); if (i > 0) window.__web = u.slice(0, i + 12);
+    var x = new URL(u); window.__wel.push(x.hostname + x.pathname.slice(-60) + ' [' + Object.keys(h || {}).join(',') + ']');
     if (window.__wel.length > 12) window.__wel.shift(); var o = {};
     Object.keys(h || {}).forEach(function(k){ var l = k.toLowerCase(); if (keep.indexOf(l) >= 0) o[l] = String(h[k]); });
     if (o.csrftoken) window.__weh = o; } catch (e) {} }
@@ -266,6 +272,9 @@ M.btn = (root, re) => { const b = Array.from((root || document).querySelectorAll
   .filter(x => M.vis(x) && re.test((x.innerText || x.value || '').trim())); return b[b.length - 1] || null; };
 M.offer = name => { let best = null, bl = 1e9; for (const el of document.querySelectorAll('div,li,section,article')) {
   const t = el.innerText || ''; if (t.length >= bl || t.indexOf(name) < 0) continue; if (!M.btn(el, /subscribe|اشترك/i)) continue; best = el; bl = t.length; } return best; };
+M.setq = (el, v) => { const p = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true})); el.dispatchEvent(new Event('blur', {bubbles: true})); return el.value === v; };
 M.set = (el, v) => { el.focus(); const p = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true})); return el.value === v; };
@@ -390,6 +399,16 @@ window.__M = M; })();"""
         }
         l.await(3, TimeUnit.SECONDS)
         pause(500)
+    }
+
+    /** كتابة من غير لمس الخانة — اقتراحات الباسوردات المحفوظة بتطلع مع اللمسة/التركيز */
+    private fun fill(el: String, value: String, what: String) {
+        checkStop()
+        if (!waitFor(30000) { jsBool("__M.vis($el)") }) throw FlowError("مش لاقي $what في الصفحة")
+        if (js("__M.setq($el, ${q(value)})") != "true") { pause(500); js("__M.setq($el, ${q(value)})") }
+        pause(500)
+        if (jsStr("($el || {}).value || ''") != value) { log("$what: الكتابة من غير لمس ماتسجلتش — بكتب باللمس"); type(el, value, what) }
+        else log("كتبت $what ← ${here()}")
     }
 
     private fun type(el: String, value: String, what: String) {
@@ -583,19 +602,22 @@ window.__M = M; })();"""
     private val LOGIN = "__M.q('#login_loginid_input_01')"
 
     private fun login(number: String, pass: String, cap: Captcha) {
+        // كل أمر يبدأ من صفحة فاضية (مش آخر صفحة كانت مفتوحة)
+        a.ui.post { a.web.loadUrl("about:blank") }
+        pause(800)
         load(ADDONS)
         if (!waitFor(15000) { jsBool(LOGIN) }) { log("الجلسة لسه شغالة ✓"); return }
         waitFor(120000) { jsBool(LOGIN) }
         settle(3000)
         for (attempt in 0 until 3) {
-            type(LOGIN, number, "خانة الرقم")
+            fill(LOGIN, number, "خانة الرقم")
             try {
                 pause(1500)   // خانة نوع الخدمة بتظهر بعد كتابة الرقم
                 tap("__M.typeSel()", "نوع الخدمة")
                 val opt = "Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]')).filter(e => __M.vis(e) && (e.innerText || '').trim() === 'Internet').pop()"
                 tap(opt, "اختيار Internet")
             } catch (e: FlowError) { log("نوع الخدمة: ${e.message}") }
-            type("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
+            fill("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
             val loginBtn = "(__M.q('#login-withecare') || __M.btn(null, /^\\s*(login|sign in|تسجيل الدخول|دخول)\\s*$/i))"
             if (!waitFor(15000) { jsBool("$loginBtn && !__M.rect($loginBtn).dis") }) {
                 log("زرار الدخول لسه مقفول — نوع الخدمة غالبًا مااتختارش")
@@ -737,7 +759,7 @@ window.__M = M; })();"""
         val headers = JSONObject(); h.forEach { (k, v) -> headers.put(k, v) }; headers.put("content-type", "application/json")
         val id = "p" + System.nanoTime()
         js("""(function(){ window.__mr = window.__mr || {}; window.__mr['$id'] = null;
-            fetch(${q("$API$path")}, {method: 'POST', credentials: '$cred', headers: $headers, body: ${q(body.toString())}})
+            fetch(${q(apiBase() + path)}, {method: 'POST', credentials: '$cred', headers: $headers, body: ${q(body.toString())}})
               .then(r => r.text().then(t => { window.__mr['$id'] = JSON.stringify({status: r.status, t: t}); }))
               .catch(e => { window.__mr['$id'] = JSON.stringify({status: 0, t: String(e)}); }); return 1; })()""")
         var res: JSONObject? = null
@@ -752,6 +774,13 @@ window.__M = M; })();"""
 
     @Volatile private var credMode: String? = null
 
+    /** عنوان سيرفر WE اللي الموقع نفسه بيستخدمه (من طلباته) — غير كده العنوان المتسجل من الكمبيوتر */
+    private fun apiBase(): String {
+        val b = jsStr("window.__web || ''")
+        if (b.isNotEmpty() && hostOk(android.net.Uri.parse(b).host)) { return b }
+        return API
+    }
+
     /** اختبار من غير دفع: قايمة الكروت (طلب قراية بس) بنفس طريقة طلب الدفع — بيحدد طريقة الجلسة اللي شغالة */
     private fun probe(h: Map<String, String>): String {
         credMode?.let { return it }
@@ -759,7 +788,7 @@ window.__M = M; })();"""
         for (cred in listOf("include", "omit")) {
             val (st, t) = pageFetch("/cz/v1/pay/getCustomerTokens", JSONObject().put("acctId", acct).put("isFmc", false), h, cred)
             val ret = try { JSONObject(t).optJSONObject("header")?.optString("retCode") } catch (e: Exception) { null }
-            log("اختبار جلسة الدفع ($cred): status=$st retCode=${ret ?: "-"}" + if (st <= 0) " (${t.take(80)})" else "")
+            log("اختبار جلسة الدفع ($cred) على ${android.net.Uri.parse(apiBase()).host}: status=$st retCode=${ret ?: "-"}" + if (st <= 0) " (${t.take(80)})" else "")
             if (st in 200..299 && ret == "0") { credMode = cred; return cred }
         }
         throw FlowError("طلبات الدفع من جوه الصفحة مش شغالة (اختبار قايمة الكروت فشل) — مادفعتش حاجة")
