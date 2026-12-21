@@ -259,19 +259,42 @@ class WeBrowser:
                 time.sleep(1.5)            # الصورة تكمل تحميل
             except Exception:  # noqa
                 raise FlowError("نافذة الكابتشا ظهرت بس الصورة ماحمّلتش")
-            data = "data:image/png;base64," + base64.b64encode(img.screenshot()).decode()
+            # الصورة كاملة بهامش حواليها (عشان أول وآخر حرف مايتقصوش)
+            try:
+                bb = img.bounding_box()
+                clip = {"x": max(0, bb["x"] - 12), "y": max(0, bb["y"] - 8),
+                        "width": bb["width"] + 24, "height": bb["height"] + 16}
+                raw = p.screenshot(clip=clip)
+            except Exception:  # noqa
+                raw = img.screenshot()
+            data = "data:image/png;base64," + base64.b64encode(raw).decode()
             self.log("الكابتشا ظهرت — بعتها على تيليجرام" + (" (الكود اللي فات كان غلط)" if wrong else ""))
             code = ask_captcha(data, wrong)
             if not code:
                 raise FlowError("محدش رد على الكابتشا")
-            box = dialog.locator("input").first
-            self.ready(box, timeout=20000).fill(code)
-            time.sleep(0.5)
+            self.log(f"وصل كود الكابتشا ({len(code)} حروف) — بكتبه")
+            dialog = self._verify_dialog()
+            # خانة «Enter Code»: الخانة الظاهرة اللي بيتكتب فيها جوه النافذة (مش مخفية)
+            box = dialog.locator("input:visible:not([type=hidden]):not([readonly])").last
+            try:
+                box.wait_for(state="visible", timeout=15000)
+            except Exception:  # noqa
+                box = self._captcha_input()
+            box.click()
+            box.fill("")
+            box.type(code, delay=80)          # زي الكتابة العادية حرف حرف
+            time.sleep(0.8)
+            if (box.input_value() or "").strip() != code:
+                self.log("الكود ماتكتبش صح في الخانة — بحاول تاني")
+                box.fill(code)
             okb = dialog.get_by_role("button", name=re.compile(r"^\s*(ok|موافق|تأكيد)\s*$", re.I)).last
             try:
-                self.ready(okb, timeout=10000).click()
+                okb.wait_for(state="visible", timeout=10000)
+                okb.click(timeout=10000)
+                self.log("دست Ok")
             except Exception:  # noqa
                 box.press("Enter")
+                self.log("دست Enter")
             # الكود صح = النافذة تقفل والدخول يكمّل. غلط = النافذة تفضل (أو صورة جديدة)
             ok_deadline = time.time() + 60
             while time.time() < ok_deadline:
