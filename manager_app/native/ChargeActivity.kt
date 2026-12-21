@@ -117,6 +117,11 @@ class ChargeActivity : Activity() {
         web.settings.databaseEnabled = true
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        // «عرض الكمبيوتر» زي Desktop site في كروم: نفس شكل الموقع اللي خطوات الشحن اتاخدت منه
+        web.settings.userAgentString = android.webkit.WebSettings.getDefaultUserAgent(this)
+            .replace(Regex("\\(Linux; Android[^)]*\\)"), "(X11; Linux x86_64)").replace(" Mobile", "")
+        web.settings.builtInZoomControls = true
+        web.settings.displayZoomControls = false
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = object : WebViewClient() {
@@ -126,6 +131,14 @@ class ChargeActivity : Activity() {
                 offsite = true
                 log("الصفحة كانت رايحة لموقع برة WE (${request.url.host}) — منعتها")
                 return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                desktopViewport(view)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                desktopViewport(view)   // الموقع بيغيّر الصفحة من غير تحميل (#/...)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -152,6 +165,13 @@ class ChargeActivity : Activity() {
             ChargeJob.finish(rep)
             ui.postDelayed({ finish() }, 4000)
         }, "charge-flow").also { it.start() }
+    }
+
+    /** عرض الصفحة بعرض كمبيوتر (1280) — بيتصغّر على قد الشاشة */
+    fun desktopViewport(v: WebView) {
+        v.evaluateJavascript("""(function(){ var m = document.querySelector('meta[name=viewport]');
+            if (!m) { m = document.createElement('meta'); m.name = 'viewport'; (document.head || document.documentElement).appendChild(m); }
+            if (m.content !== 'width=1280') m.content = 'width=1280'; })()""", null)
     }
 
     private fun askStop() {
