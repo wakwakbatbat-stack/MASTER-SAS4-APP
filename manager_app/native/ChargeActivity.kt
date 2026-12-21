@@ -605,7 +605,7 @@ window.__M = M; })();"""
         // كل أمر يبدأ من صفحة فاضية (مش آخر صفحة كانت مفتوحة)
         a.ui.post { a.web.loadUrl("about:blank") }
         pause(800)
-        load(ADDONS)
+        load(HOME)
         if (!waitFor(15000) { jsBool(LOGIN) }) { log("الجلسة لسه شغالة ✓"); return }
         waitFor(120000) { jsBool(LOGIN) }
         settle(3000)
@@ -621,18 +621,18 @@ window.__M = M; })();"""
             val loginBtn = "(__M.q('#login-withecare') || __M.btn(null, /^\\s*(login|sign in|تسجيل الدخول|دخول)\\s*$/i))"
             if (!waitFor(15000) { jsBool("$loginBtn && !__M.rect($loginBtn).dis") }) {
                 log("زرار الدخول لسه مقفول — نوع الخدمة غالبًا مااتختارش")
-                load(ADDONS); continue
+                load(HOME); continue
             }
             if (Regex("register|sign ?up|تسجيل جديد", RegexOption.IGNORE_CASE).containsMatchIn(jsStr("($loginBtn).innerText || ''")))
                 throw FlowError("الزرار اللي لقيته مش زرار الدخول — مش هدوس")
             tap(loginBtn, "زرار الدخول")
             if (jsStr("location.href").lowercase().contains("signup")) {
                 log("الصفحة راحت لصفحة التسجيل بالغلط — برجع")
-                load(ADDONS); continue
+                load(HOME); continue
             }
             if (afterSignin(cap)) { settle(3000); log("اتسجل الدخول ✓"); return }
             log("الدخول مانجحش — بحاول تاني")
-            load(ADDONS)
+            load(HOME)
         }
         throw FlowError("مقدرتش أسجل الدخول على WE بعد كذا محاولة")
     }
