@@ -151,6 +151,32 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 // ---------------- موبايل الشحن
+                // ---------------- تحديث برنامج المدير من السيرفر
+                "appInfo" -> {
+                    val pi = packageManager.getPackageInfo(packageName, 0)
+                    val code: Long = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {
+                        @Suppress("DEPRECATION")
+                        pi.versionCode.toLong()
+                    }
+                    result.success(mapOf("package" to packageName, "versionCode" to code, "versionName" to (pi.versionName ?: "")))
+                }
+                "updatesDir" -> {
+                    val d = java.io.File(cacheDir, "updates")
+                    d.mkdirs()
+                    result.success(d.absolutePath)
+                }
+                "canInstall" -> result.success(Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
+                "openInstallSettings" -> {
+                    if (Build.VERSION.SDK_INT >= 26) startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    result.success(null)
+                }
+                "installApk" -> {
+                    val f = java.io.File(call.argument<String>("path")!!)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", f)
+                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+                    result.success(true)
+                }
                 "chargeGet" -> {
                     val pm = getSystemService(POWER_SERVICE) as PowerManager
                     result.success(mapOf(

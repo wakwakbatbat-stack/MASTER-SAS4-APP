@@ -30,7 +30,7 @@ mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
 perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS",
          "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
-         "SCHEDULE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW", "USE_FULL_SCREEN_INTENT"]
+         "SCHEDULE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW", "USE_FULL_SCREEN_INTENT", "REQUEST_INSTALL_PACKAGES"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -90,6 +90,16 @@ charge = """
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
     </application>"""
+if "FileProvider" not in s:
+    s = s.replace("</application>", """
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>
+        </provider>
+    </application>""", 1)
+_x = Path("android/app/src/main/res/xml/update_paths.xml")
+_x.parent.mkdir(parents=True, exist_ok=True)
+_x.write_text('<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="updates" path="updates/"/>\n</paths>\n', encoding="utf-8")
 if "ChargeService" not in s:
     s = s.replace("</application>", charge, 1)
 # علشان نقدر نعرض قايمة البرامج المتسطبة ونختار منها

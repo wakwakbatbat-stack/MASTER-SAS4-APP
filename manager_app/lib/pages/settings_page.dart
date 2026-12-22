@@ -9,6 +9,7 @@ import 'agent_page.dart';
 import 'backup_page.dart';
 import 'sstp_page.dart';
 import 'updates_page.dart';
+import '../update_service.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -269,6 +270,12 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       ),
       CardBox(
         child: ListTile(
+          leading: const Icon(Icons.download_for_offline_outlined, color: kAccent),
+          title: const Text('تحديث برنامج المدير'),
+          subtitle: const Text('يتأكد من السيرفر لو فيه نسخة أحدث وينزّلها'),
+          onTap: () => ManagerUpdate.check(context, manual: true),
+        ),
+        ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.system_update, color: kAccent),
           title: const Text('تحديثات تطبيق العميل'),

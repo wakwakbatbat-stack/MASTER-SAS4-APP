@@ -54,6 +54,20 @@ else
   exit 1
 fi
 
+# برنامج المدير: ننشره على السيرفر علشان الموبايلات تسحب التحديث لوحدها (برنامج العميل بيتنشر من اللوحة زي ما هو)
+if [ -f "$HERE/apk/Manager.apk" ]; then
+  MK=$(grep -E '^MANAGER_KEY=' "$APP/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"' \r')
+  if [ -n "$MK" ]; then
+    sleep 2
+    if curl -s -m 120 -o /dev/null -w "%{http_code}" -H "X-Manager-Key: $MK" -F app=manager \
+        -F "notes=تحديث $STAMP" -F "file=@$HERE/apk/Manager.apk" http://127.0.0.1:8090/api/manager/app/upload | grep -q 200; then
+      echo "برنامج المدير اتنشر ✓ — الموبايلات هتلاقي التحديث لوحدها"
+    else
+      echo "مقدرتش أنشر برنامج المدير على السيرفر — سطّبه يدوي"
+    fi
+  fi
+fi
+
 if ls "$HERE"/apk/*.apk >/dev/null 2>&1; then
   echo
   echo "برامج الموبايل موجودة في مجلد apk — انقلها للموبايل وسطّبها:"
