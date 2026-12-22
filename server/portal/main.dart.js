@@ -99259,7 +99259,11 @@ o=o==null?k:J.bB(o)
 if(o==null)o=$.Ux
 m=t.p
 q=A.bP(A.a([new A.pg("\u0627\u0644\u0627\u0633\u0645",p,B.m7,k),new A.pg("\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645",o,B.Kl,k),new A.pg("\u0627\u0644\u0645\u0648\u0628\u0627\u064a\u0644",r.$1(A.a(["phone","mobile"],q)),B.L1,k),new A.pg("\u0627\u0644\u0628\u0631\u064a\u062f",r.$1(A.a(["email"],q)),B.KW,k),new A.pg("\u0627\u0644\u0639\u0646\u0648\u0627\u0646",r.$1(A.a(["address","city"],q)),B.KZ,k)],m),B.v,B.o,B.q)
-r=A.a([l.CG(B.qR,"\u062a\u0639\u062f\u064a\u0644 \u0628\u064a\u0627\u0646\u0627\u062a\u064a",new A.auz(l,a,s)),B.fC,l.CG(B.qN,"\u0627\u0644\u062f\u0639\u0645 \u0627\u0644\u0641\u0646\u064a",new A.auA(a)),B.fC,l.CG(B.L9,"\u062a\u063a\u064a\u064a\u0631 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",new A.auB(a))],m)
+r=A.a([l.CG(B.qR,"\u062a\u0639\u062f\u064a\u0644 \u0628\u064a\u0627\u0646\u0627\u062a\u064a",new A.auz(l,a,s))],m)
+r.push(B.fC)
+r.push(l.CG(B.qN,"\u0627\u0644\u062f\u0639\u0645 \u0627\u0644\u0641\u0646\u064a",new A.auA(a)))
+r.push(B.fC)
+r.push(l.CG(B.L9,"\u062a\u063a\u064a\u064a\u0631 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631",new A.auB(a)))
 r.push(B.fC)
 r.push(new A.ko($.aKL(),new A.auC(),k,k,t.x_))
 r.push(B.fC)
