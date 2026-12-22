@@ -403,6 +403,25 @@ window.__M = M; })();"""
         pause(500)
     }
 
+    /** كتابة حقيقية حرف حرف (زي الكيبورد) — صفحات البنك بتفعّل زرار التأكيد مع كل حرف */
+    private fun typeKeys(el: String, text: String) {
+        tap(el, "خانة كود البنك")
+        js("(function(e){ if (e) { e.focus(); e.value = ''; } return 1; })($el)")
+        for (ch in text) {
+            val kc = if (ch in '0'..'9') KeyEvent.KEYCODE_0 + (ch - '0') else continue
+            val l = CountDownLatch(1)
+            a.ui.post {
+                a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, kc))
+                a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, kc))
+                l.countDown()
+            }
+            l.await(2, TimeUnit.SECONDS)
+            Thread.sleep(150)
+        }
+        pause(600)
+        hideKeyboard()
+    }
+
     /** كتابة من غير لمس الخانة — اقتراحات الباسوردات المحفوظة بتطلع مع اللمسة/التركيز */
     private fun fill(el: String, value: String, what: String) {
         checkStop()
@@ -886,15 +905,25 @@ window.__M = M; })();"""
             } finally { poller.interrupt(); a.showCaptcha(null) }
             if (code == null) throw Uncertain("كود OTP ماوصلش خلال 5 دقايق")
             log("وصل كود OTP (${code!!.length} أرقام) — بكتبه")
-            type(box, code!!, "خانة كود البنك")
-            val btn = "__M.btn(null, /^\\s*(submit|confirm|continue|verify|pay|ok|تأكيد|إرسال|ارسال|متابعة|دفع)\\s*$/i) || Array.from(document.querySelectorAll('input[type=submit],button[type=submit]')).filter(__M.vis).pop()"
+            // شكل صفحة البنك (للسجل): الأزرار والخانات الظاهرة
+            log("صفحة البنك فيها: " + jsStr("Array.from(document.querySelectorAll('button,input,a[role=button]')).filter(__M.vis).map(e => e.tagName + (e.type ? ':' + e.type : '') + '«' + ((e.innerText || e.value || e.placeholder || e.name || '') + '').trim().slice(0, 20) + '»').join(' ')").take(400))
+            typeKeys(box, code!!)
+            if (jsStr("($box || {}).value || ''") != code) { log("الكتابة بالكيبورد ماتسجلتش — بكتب بالطريقة التانية"); type(box, code!!, "خانة كود البنك") }
+            val btn = "(function(){ var bad = /resend|cancel|back|إلغاء|الغاء|إعادة|اعادة|رجوع/i;" +
+                " var c = Array.from(document.querySelectorAll('input[type=submit],button,input[type=button],a[role=button]')).filter(e => __M.vis(e) && !bad.test((e.innerText || e.value || '') + ''));" +
+                " return c.filter(e => /submit|confirm|continue|verify|pay|ok|authenticate|تأكيد|تاكيد|إرسال|ارسال|متابعة|دفع/i.test((e.innerText || e.value || '') + '')).pop()" +
+                " || c.filter(e => e.type === 'submit').pop() || null; })()"
+            log("هدوس: " + jsStr("(function(e){ return e ? e.tagName + '«' + ((e.innerText || e.value || '') + '').trim().slice(0, 25) + '»' : 'مفيش'; })($btn)"))
             if (jsBool(btn)) tap(btn, "زرار تأكيد البنك") else {
                 a.ui.post { a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)) }
                 log("مالقيتش زرار تأكيد — دست Enter")
             }
+            pause(8000)
+            log("صفحة البنك بعد التأكيد: " + jsStr("(document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 250)"))
             // نستنى البنك يرجّعنا لموقع WE (أو يخلص) — النتيجة من الرصيد بعدها
             waitFor(90000) { hostOk(jsStr("location.hostname")) }
             log("بعد تأكيد البنك: ${here()}")
+            if (!hostOk(jsStr("location.hostname"))) log("صفحة البنك لسه فيها: " + jsStr("(document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 250)"))
         } finally {
             a.otpMode = false
         }

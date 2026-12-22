@@ -5125,6 +5125,7 @@ def manager_otp(body: OtpSmsIn):
         return {"ok": False, "reason": "مش لاقي كود OTP في الرسالة"}
     if not p["we"]:
         return {"ok": False, "reason": "الرسالة مش لدفع WE"}
+    log.info("otp sms: amount=%s last4=%s wait=%s/%s", p["amount"], p["last4"], w.get("amount"), w.get("last4"))
     if p["amount"] is None or abs(p["amount"] - float(w.get("amount") or 0)) > 0.01:
         _tg_send(f"⚠️ رسالة OTP وصلت بمبلغ {p['amount']} بس الشحن مستني {w.get('amount')} — الكود ماتستخدمش")
         return {"ok": False, "reason": "المبلغ مش مطابق"}
