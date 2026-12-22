@@ -5055,6 +5055,7 @@ _OTP_RE = re.compile(r"OTP\s*[:：]?\s*(\d{4,8})", re.I)
 _OTP_AMT_RE = re.compile(r"EGP\s*([\d,]+(?:\.\d+)?)", re.I)
 _OTP_CARD_RE = re.compile(r"x{4}[-\s]?x{4}[-\s]?x{4}[-\s]?(\d{4})", re.I)
 _OTP_MEM = {"code": None, "at": 0.0}
+_OTP_EARLY = []   # رسايل OTP وصلت قبل ما موبايل الشحن يقول إنه مستني (البنك بيبعت أول ما صفحته تفتح) — ذاكرة بس، 3 دقايق
 _otp_cond = threading.Condition()
 
 
@@ -5085,10 +5086,27 @@ def agent_otp_wait(body: OtpWaitIn):
         _OTP_MEM.update(code=None, at=0.0)
     with _ag_rw:
         st = _ag_state()
-        st["otp_wait"] = {"job": (st.get("job") or {}).get("id"), "amount": round(body.amount, 2),
-                          "last4": (body.last4 or "")[-4:], "since": time.time()}
+        w = {"job": (st.get("job") or {}).get("id"), "amount": round(body.amount, 2),
+             "last4": (body.last4 or "")[-4:], "since": time.time()}
+        st["otp_wait"] = w
         _ag_save(st)
+    # رسالة وصلت قبل الطلب بشوية؟ (آخر واحدة مطابقة في آخر 3 دقايق)
+    with _otp_cond:
+        tnow = time.time()
+        _OTP_EARLY[:] = [e for e in _OTP_EARLY if tnow - e["at"] < 180]
+        for e in reversed(_OTP_EARLY):
+            if _otp_match(e, w):
+                _OTP_MEM.update(code=e["code"], at=tnow)
+                _OTP_EARLY.remove(e)
+                _otp_cond.notify_all()
+                break
     return {"ok": True}
+
+
+def _otp_match(p, w):
+    if p.get("amount") is None or abs(p["amount"] - float(w.get("amount") or 0)) > 0.01:
+        return False
+    return not (w.get("last4") and p.get("last4") and p["last4"] != w["last4"])
 
 
 @app.get("/api/agent/otp", dependencies=[Depends(agent_auth)])
@@ -5117,14 +5135,21 @@ class OtpSmsIn(BaseModel):
 @app.post("/api/manager/otp", dependencies=[Depends(manager_auth)])
 def manager_otp(body: OtpSmsIn):
     """تليفون المدير (فيه الشريحة): نص رسالة OTP من البنك — بيتقبل بس لو فيه شحن مستني"""
-    w = _ag_state().get("otp_wait") or {}
-    if not w or time.time() - float(w.get("since") or 0) > 330:
-        return {"ok": False, "reason": "مفيش شحن مستني OTP دلوقتي"}
     p = _otp_parse(body.text)
     if not p:
         return {"ok": False, "reason": "مش لاقي كود OTP في الرسالة"}
     if not p["we"]:
         return {"ok": False, "reason": "الرسالة مش لدفع WE"}
+    w = _ag_state().get("otp_wait") or {}
+    if not w or time.time() - float(w.get("since") or 0) > 330:
+        job = _ag_state().get("job") or {}
+        if job.get("status") == "running":        # الشحن شغال والموبايل لسه مابلّغش إنه مستني — نحتفظ بيها 3 دقايق
+            with _otp_cond:
+                _OTP_EARLY.append({"code": p["code"], "amount": p["amount"], "last4": p["last4"], "at": time.time()})
+                del _OTP_EARLY[:-5]
+            log.info("otp sms early: amount=%s last4=%s", p["amount"], p["last4"])
+            return {"ok": True, "early": True}
+        return {"ok": False, "reason": "مفيش شحن مستني OTP دلوقتي"}
     log.info("otp sms: amount=%s last4=%s wait=%s/%s", p["amount"], p["last4"], w.get("amount"), w.get("last4"))
     if p["amount"] is None or abs(p["amount"] - float(w.get("amount") or 0)) > 0.01:
         _tg_send(f"⚠️ رسالة OTP وصلت بمبلغ {p['amount']} بس الشحن مستني {w.get('amount')} — الكود ماتستخدمش")

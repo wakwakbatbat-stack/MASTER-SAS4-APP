@@ -868,6 +868,8 @@ window.__M = M; })();"""
             if (v is String && html == null && v.contains("<form", true)) html = v
         }
         if (url == null && html == null) throw FlowError("البنك طلب OTP بس WE مارجعش صفحة التأكيد — مادفعتش")
+        // نبلّغ السيرفر إننا مستنيين OTP قبل ما صفحة البنك تفتح (البنك بيبعت الرسالة أول ما صفحته تفتح)
+        try { ChargeApi.call(ctx, "POST", "/api/agent/otp-wait", JSONObject().put("amount", amount).put("last4", last4), 30000) } catch (e: Exception) { }
         a.otpMode = true
         try {
             a.ui.post {
@@ -881,7 +883,6 @@ window.__M = M; })();"""
             val box = "Array.from(document.querySelectorAll('input:not([type=hidden]):not([readonly]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])')).filter(__M.vis).pop()"
             if (!waitFor(60000) { jsBool(box) }) throw Uncertain("صفحة تأكيد البنك فتحت بس مش لاقي خانة الكود — مش متأكد الدفع حصل ولا لأ")
             // نستنى الكود: من السيرفر (رسالة البنك) أو من الشاشة
-            ChargeApi.call(ctx, "POST", "/api/agent/otp-wait", JSONObject().put("amount", amount).put("last4", last4), 30000)
             log("مستني كود OTP من رسالة البنك (5 دقايق) — أو اكتبه على الشاشة")
             a.showCaptcha(capture(null, 0, 720))
             a.localCode.clear()
