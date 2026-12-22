@@ -270,12 +270,15 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       ),
       CardBox(
         child: ListTile(
+          contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.download_for_offline_outlined, color: kAccent),
           title: const Text('تحديث برنامج المدير'),
           subtitle: const Text('يتأكد من السيرفر لو فيه نسخة أحدث وينزّلها'),
           onTap: () => ManagerUpdate.check(context, manual: true),
         ),
-        ListTile(
+      ),
+      CardBox(
+        child: ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.system_update, color: kAccent),
           title: const Text('تحديثات تطبيق العميل'),
