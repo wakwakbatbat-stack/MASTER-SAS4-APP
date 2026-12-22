@@ -847,7 +847,22 @@ window.__M = M; })();"""
                 " (كود ${hd.optString("errorNo").ifEmpty { hd.optString("retCode") }})")
         }
         val b = j?.optJSONObject("body") ?: JSONObject()
-        if (b.optBoolean("needValidateFlag")) throw FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
+        if (b.optBoolean("needValidateFlag")) {
+            // تشخيص لشاشة OTP البنك (أسماء الحقول + عناوين المواقع بس — من غير أي قيم)
+            val parts = mutableListOf<String>()
+            b.keys().forEach { k ->
+                val v = b.opt(k)
+                parts.add(when {
+                    v is String && Regex("^https?://").containsMatchIn(v) -> "$k=url(${android.net.Uri.parse(v).host}${android.net.Uri.parse(v).path?.take(40)})"
+                    v is String && v.contains("<form", true) -> "$k=html(${v.length}, action=${Regex("action=[\"']?https?://([^/\"' ]+)", RegexOption.IGNORE_CASE).find(v)?.groupValues?.get(1) ?: "?"})"
+                    v is String -> "$k=str(${v.length})"
+                    v is JSONObject -> "$k={${v.keys().asSequence().joinToString(",")}}"
+                    else -> "$k=${v?.javaClass?.simpleName}"
+                })
+            }
+            log("رد WE وقت طلب OTP: " + parts.joinToString(" ").take(500))
+            throw FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
+        }
         return b.optString("transactionId")
     }
 }
