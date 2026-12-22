@@ -479,6 +479,7 @@ window.__M = M; })();"""
             val cap = Captcha()
             login(number, pass, cap)
             cap.done(true)
+            job.optJSONObject("topup")?.let { return runTopup(number, it, steps) }
             val order = job.optJSONArray("pay_order") ?: JSONArray().put("balance")
             for (i in 0 until order.length()) {
                 val method = order.optString(i)
@@ -575,6 +576,42 @@ window.__M = M; })();"""
             return JSONObject().put("ok", false).put("steps", steps).put("card_topups", topups).put("screenshot", shot())
                 .put("error", if (e is FlowError) e.message else "حصل خطأ في الشحن على الموبايل (${e.message ?: e.javaClass.simpleName})")
         }
+    }
+
+    /** «اشحن الرصيد بالفيزا» من برنامج المدير: مبلغ محدد من كارت محدد — والنتيجة من رصيد WE نفسه */
+    private fun runTopup(number: String, t: JSONObject, steps: JSONArray): JSONObject {
+        val amount = t.optDouble("amount", 0.0)
+        val slot = t.optString("slot")
+        val card = ChargeStore.card(ctx, slot) ?: throw FlowError("الكارت ده مش متسجل على موبايل الشحن")
+        val label = card.optString("label").ifEmpty { slot }
+        val lst = ChargeApi.call(ctx, "GET", "/api/agent/cards", null, 60000).optJSONArray("cards") ?: JSONArray()
+        var tokId: String? = null
+        for (k in 0 until lst.length()) {
+            val c = lst.getJSONObject(k)
+            if (c.optString("last4") == card.optString("last4") && !c.optBoolean("expired")) { tokId = c.optString("id"); break }
+        }
+        if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في كروت WE")
+        val cvv = ChargeStore.cvv(ctx, slot)
+        if (cvv.isEmpty()) throw FlowError("الـ CVV بتاع الكارت ده مش متسجل على الموبايل")
+        val bal = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", 0.0)
+        log("شحن رصيد ${fmt(amount)} جنيه من $label (الرصيد دلوقتي ${fmt(bal)})")
+        var payErr: String? = null
+        try { cardTopup(number, tokId, amount, cvv, card.optString("last4")) }
+        catch (e: Uncertain) { payErr = e.message } catch (e: FlowError) { payErr = e.message }
+        var now = bal
+        for (w in 0 until 12) {
+            pause(15000)
+            now = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", bal)
+            if (now > bal + 0.5) break
+        }
+        if (now > bal + 0.5) {
+            steps.put(JSONObject().put("method", slot).put("ok", true).put("reason", "الرصيد زاد من ${fmt(bal)} لـ ${fmt(now)}"))
+            return JSONObject().put("ok", true).put("method", slot).put("steps", steps)
+                .put("card_topups", JSONArray().put(JSONObject().put("slot", slot).put("amount", amount)))
+        }
+        steps.put(JSONObject().put("method", slot).put("ok", false).put("reason", (payErr ?: "الدفع اتبعت") + " — الرصيد ماتغيرش (${fmt(now)})"))
+        return JSONObject().put("ok", false).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", shot())
+            .put("error", "الرصيد ماتغيرش — مفيش خصم غالبًا")
     }
 
     private fun fmt(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else String.format(java.util.Locale.US, "%.2f", d)

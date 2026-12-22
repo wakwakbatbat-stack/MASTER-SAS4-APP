@@ -205,7 +205,94 @@ class _WePageState extends State<WePage> {
     );
   }
 
+  /// لو موبايل الشحن متصل وعليه كروت: هو اللي يدفع (وبيكمّل OTP البنك). غير كده: الطريقة القديمة (CVV من هنا)
   Future<void> _payDialog() async {
+    Map? ag;
+    setState(() => _busy = true);
+    try {
+      ag = await Api.req('GET', '/api/manager/agent') as Map;
+    } on ApiError catch (_) {
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    final agent = (ag?['agent'] as Map?) ?? {};
+    final pcards = ((agent['cards'] as List?) ?? const []).whereType<Map>().where((c) => c['has_cvv'] == true).toList();
+    if (!mounted) return;
+    if (agent['online'] == true && pcards.isNotEmpty) {
+      await _phonePay(pcards);
+      return;
+    }
+    if (agent['online'] != true && pcards.isNotEmpty) {
+      snack(context, 'موبايل الشحن مش متصل — هتدفع من السيرفر (المبالغ اللي بتطلب OTP مش هتكمّل)', error: true);
+    }
+    await _serverPay();
+  }
+
+  Future<void> _phonePay(List<Map> cards) async {
+    String sel = '${cards.first['slot']}';
+    final amount = TextEditingController();
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('شحن رصيد WE بالفيزا'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('📱 موبايل الشحن هو اللي هيدفع، ولو البنك طلب OTP هيكمّله من رسالة البنك.',
+                  style: TextStyle(fontSize: 12.5, color: kMuted)),
+              for (final c in cards)
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: '${c['slot']}',
+                  groupValue: sel,
+                  onChanged: (v) => setD(() => sel = v ?? sel),
+                  title: Text('${'${c['label'] ?? ''}'.isEmpty ? c['slot'] : c['label']} •••• ${c['last4']}', textDirection: TextDirection.ltr),
+                ),
+              TextField(
+                controller: amount,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(labelText: 'المبلغ (ج.م)', helperText: 'WE بيخصم الضريبة من المبلغ ده (المبلغ ÷ 1.14 = اللي هيوصل)'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ادفع')),
+          ],
+        ),
+      ),
+    );
+    final amt = double.tryParse(amount.text.trim());
+    amount.dispose();
+    if (go != true || !mounted) return;
+    if (amt == null || amt <= 0) {
+      snack(context, 'اكتب المبلغ', error: true);
+      return;
+    }
+    final card = cards.firstWhere((c) => '${c['slot']}' == sel);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد الدفع'),
+        content: Text('موبايل الشحن هيدفع ${_n(amt)} ج.م من ${card['label'] ?? card['slot']} •••• ${card['last4']} لشحن رصيد خط WE. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لأ')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('أيوه ادفع')),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    try {
+      await Api.req('POST', '/api/manager/agent/topup', {'amount': amt, 'slot': sel});
+      if (mounted) snack(context, 'اتبعت لموبايل الشحن ✓ — النتيجة هتوصلك على تيليجرام');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _serverPay() async {
     List<Map> cards;
     setState(() => _busy = true);
     try {

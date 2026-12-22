@@ -4285,6 +4285,11 @@ def _ag_counts(st, t=None):
         if not p.get("ok") or p.get("test"):
             continue
         pd = _cairo_day(int(p.get("at") or 0))
+        if p.get("kind") == "topup":          # شحن رصيد بس — مش شراء باقة
+            if pd[:7] == month:
+                for c in p.get("card_topups") or []:
+                    spend[c.get("slot")] = spend.get(c.get("slot"), 0) + float(c.get("amount") or 0)
+            continue
         if pd == day:
             d += 1
         if pd[:7] == month:
@@ -4371,17 +4376,19 @@ def _ag_clear_alert(titles=None):
         _ag_save(st)
 
 
-def _ag_new_job(kind, force=False, by="auto"):
-    """أمر شحن جديد للبرنامج. kind: auto | manual | test"""
+def _ag_new_job(kind, force=False, by="auto", extra=None):
+    """أمر شحن جديد للبرنامج. kind: auto | manual | test | topup (شحن رصيد بس بمبلغ من المدير)"""
     with _ag_cond:
         st = _ag_state()
         j = st.get("job") or {}
         if j.get("status") in ("pending", "running"):
             return None, "فيه عملية شحن شغالة بالفعل"
         cfg = _ag_cfg()
-        test = kind == "test" or cfg["ag_test"] == "1"
+        test = kind == "test" or (cfg["ag_test"] == "1" and kind != "topup")   # شحن الرصيد اليدوي أمر صريح من المدير
         job = {"id": _secrets.token_hex(6), "kind": kind, "test": test, "force": bool(force), "by": by,
                "status": "pending", "created_at": now()}
+        if extra:
+            job.update(extra)
         st["job"] = job
         _ag_save(st)
         _ag_cond.notify_all()
@@ -4518,6 +4525,7 @@ def _ag_job_payload(job):
     lq = st.get("last_quota") or {}
     return {"id": job["id"], "kind": job["kind"], "test": job["test"], "offer_name": cfg["ag_offer_name"],
             "we_number": (_we_get().get("we_number") or ""), "we_acct": _we_acct_id(), "stop": bool(job.get("stop")),
+            "topup": ({"amount": job.get("amount"), "slot": job.get("slot")} if job.get("kind") == "topup" else None),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
@@ -4697,6 +4705,10 @@ def agent_report(body: AgentReportIn):
     lines = "\n".join(("✓ " if s.get("ok") else "✗ ") + names.get(s.get("method"), s.get("method") or "")
                       + (f": {s.get('reason')}" if s.get("reason") else "") for s in steps)
     _ag_send_log(body)
+    if j.get("kind") == "topup":
+        _tg_send(("✅ اتشحن رصيد WE من موبايل الشحن" if body.ok else "✗ شحن رصيد WE من موبايل الشحن مانجحش")
+                 + ("\n" + lines if lines else "") + (("\n" + body.error) if body.error and not body.ok else ""))
+        return {"ok": True}
     if j.get("stop") and not body.ok:
         _tg_send("⏹️ الشحن اتوقف بأمر المدير" + ("\n" + lines if lines else ""))
         return {"ok": True}
@@ -5121,3 +5133,25 @@ def manager_otp(body: OtpSmsIn):
         _OTP_MEM.update(code=p["code"], at=time.time())
         _otp_cond.notify_all()
     return {"ok": True}
+
+
+
+class AgentTopupIn(BaseModel):
+    amount: float
+    slot: str
+
+
+@app.post("/api/manager/agent/topup", dependencies=[Depends(manager_auth)])
+def manager_agent_topup(body: AgentTopupIn):
+    """زرار «اشحن الرصيد بالفيزا»: موبايل الشحن يدفع المبلغ ده من الكارت ده ويكمّل OTP البنك"""
+    st = _ag_state()
+    if not _ag_online(st):
+        raise HTTPException(400, "موبايل الشحن مش متصل")
+    if not (0 < body.amount <= 20000):
+        raise HTTPException(400, "المبلغ لازم يكون بين 1 و 20000 جنيه")
+    if body.slot not in {c.get("slot") for c in st.get("cards") or []}:
+        raise HTTPException(400, "الكارت ده مش متسجل على موبايل الشحن")
+    job, err = _ag_new_job("topup", by="manager", extra={"amount": round(body.amount, 2), "slot": body.slot})
+    if not job:
+        raise HTTPException(409, err)
+    return _ag_view()
