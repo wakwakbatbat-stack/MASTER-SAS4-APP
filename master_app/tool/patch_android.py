@@ -13,6 +13,8 @@ if acts:
     m = re.search(r"^package\s+([\w.]+)", act.read_text(encoding="utf-8"), re.M)
     pkg = m.group(1)
     act.write_text(Path("native/MainActivity.kt").read_text(encoding="utf-8").replace("__PACKAGE__", pkg), encoding="utf-8")
+    (act.parent / "LanScanner.kt").write_text(
+        Path("native/LanScanner.kt").read_text(encoding="utf-8").replace("__PACKAGE__", pkg), encoding="utf-8")
     (act.parent / "AlertsWorker.kt").write_text(
         Path("native/AlertsWorker.kt").read_text(encoding="utf-8").replace("__PACKAGE__", pkg), encoding="utf-8")
     print("MainActivity ->", act, pkg)
@@ -20,7 +22,8 @@ if acts:
 # 2) المانيفست
 mf = main / "AndroidManifest.xml"
 s = mf.read_text(encoding="utf-8")
-for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"):
+for p in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED",
+          "ACCESS_NETWORK_STATE", "ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"):
     if f"android.permission.{p}" not in s:
         s = s.replace("<application", f'<uses-permission android:name="android.permission.{p}"/>\n    <application', 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)

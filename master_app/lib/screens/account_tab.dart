@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'accounts_screen.dart';
+import 'devices_screen.dart';
 import 'tickets_tab.dart';
 
 import '../api/sas_api.dart';
@@ -75,6 +78,12 @@ class _AccountTabState extends State<AccountTab> {
                   .push<bool>(MaterialPageRoute(builder: (_) => EditProfileScreen(user: u)));
               if (changed == true) _load();
             }),
+            if (!kIsWeb) ...[
+              const Divider(height: 1),
+              _tile(Icons.router_outlined, 'الأجهزة المتصلة بالراوتر', () {
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DevicesScreen()));
+              }),
+            ],
             const Divider(height: 1),
             _tile(Icons.support_agent, 'الدعم الفني', () {
               Navigator.of(context).push(MaterialPageRoute(

@@ -22,6 +22,10 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "master/native").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    // الأجهزة المتصلة بالراوتر (فحص الشبكة المحلية)
+                    "lanInfo" -> result.success(LanScanner.netInfo(applicationContext).toString())
+                    "lanStart" -> result.success(LanScanner.start(applicationContext))
+                    "lanStatus" -> result.success(LanScanner.status().toString())
                     "checkAlerts" -> {
                         AlertsWorker.runNow(applicationContext)
                         result.success(null)
