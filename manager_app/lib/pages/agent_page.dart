@@ -50,6 +50,7 @@ class _AgentPageState extends State<AgentPage> {
   List<Map> _groups = [];
   Map _ph = {};   // حالة موبايل الشحن على الجهاز ده
   bool _otpReader = false;   // التليفون ده بيقرا OTP البنك من الرسايل
+  bool _smsOk = false;
 
   @override
   void initState() {
@@ -61,6 +62,7 @@ class _AgentPageState extends State<AgentPage> {
     try {
       final p = await SharedPreferences.getInstance();
       _otpReader = p.getBool('otp_reader') ?? false;
+      _smsOk = await Native.hasSms();
     } catch (_) {}
     try {
       final m = await Native.chargeGet();
@@ -601,9 +603,24 @@ class _AgentPageState extends State<AgentPage> {
             final p = await SharedPreferences.getInstance();
             await p.setBool('otp_reader', v);
             setState(() => _otpReader = v);
-            if (mounted) snack(context, v ? 'قراءة OTP اتفعّلت — لازم «قراية الإشعارات» تكون شغالة على التليفون ده' : 'قراءة OTP اتقفلت');
+            if (v && !_smsOk) await Native.requestSms();
+            await Future.delayed(const Duration(seconds: 2));
+            _loadPhone();
+            if (mounted) snack(context, v ? 'قراءة OTP اتفعّلت' : 'قراءة OTP اتقفلت');
           },
         ),
+        if (_otpReader)
+          Row(children: [
+            Icon(_smsOk ? Icons.check_circle : Icons.warning_amber, size: 18, color: _smsOk ? kStGreen : kStYellow),
+            const SizedBox(width: 6),
+            Expanded(child: Text(_smsOk ? 'صلاحية قراية الرسايل (SMS) ✓' : 'لازم تسمح للبرنامج يقرا الرسايل (SMS)', style: const TextStyle(fontSize: 12.5))),
+            if (!_smsOk)
+              TextButton(onPressed: () async {
+                await Native.requestSms();
+                await Future.delayed(const Duration(seconds: 3));
+                _loadPhone();
+              }, child: const Text('اسمح')),
+          ]),
         const Text('الكود بيتقبل بس وموبايل الشحن مستني OTP، والمبلغ وآخر 4 أرقام الكارت مطابقين. مابيتحفظش ومابيروحش تيليجرام.',
             style: TextStyle(fontSize: 12, color: kMuted)),
       ]),

@@ -166,6 +166,12 @@ class MainActivity : FlutterActivity() {
                     result.success(d.absolutePath)
                 }
                 "canInstall" -> result.success(Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
+                "hasSms" -> result.success(Build.VERSION.SDK_INT < 23 ||
+                    checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                "requestSms" -> {
+                    if (Build.VERSION.SDK_INT >= 23) requestPermissions(arrayOf(android.Manifest.permission.RECEIVE_SMS), 77)
+                    result.success(null)
+                }
                 "openInstallSettings" -> {
                     if (Build.VERSION.SDK_INT >= 26) startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                     result.success(null)

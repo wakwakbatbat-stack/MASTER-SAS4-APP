@@ -18,6 +18,7 @@ shutil.copy("native/Alerts.kt", target / "Alerts.kt")
 shutil.copy("native/Watcher.kt", target / "Watcher.kt")
 shutil.copy("native/Sstp.kt", target / "Sstp.kt")
 shutil.copy("native/Charge.kt", target / "Charge.kt")
+shutil.copy("native/SmsOtp.kt", target / "SmsOtp.kt")
 shutil.copy("native/ChargeActivity.kt", target / "ChargeActivity.kt")
 # محرك SSTP (Open SSTP Client، رخصة MIT) — بنفس الباكدج بتاعه
 osc = Path("android/app/src/main/kotlin/kittoku/osc")
@@ -30,7 +31,7 @@ mf = Path("android/app/src/main/AndroidManifest.xml")
 s = mf.read_text(encoding="utf-8")
 perms = ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS",
          "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
-         "SCHEDULE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW", "USE_FULL_SCREEN_INTENT", "REQUEST_INSTALL_PACKAGES"]
+         "SCHEDULE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW", "USE_FULL_SCREEN_INTENT", "REQUEST_INSTALL_PACKAGES", "RECEIVE_SMS"]
 lines = "".join(f'    <uses-permission android:name="android.permission.{p}"/>\n' for p in perms if p not in s)
 s = s.replace("<application", lines + "    <application", 1)
 s = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', s, count=1)
@@ -90,6 +91,12 @@ charge = """
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
     </application>"""
+if "SmsOtp" not in s:
+    s = s.replace("</application>", """
+        <receiver android:name=".SmsOtp" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999"><action android:name="android.provider.Telephony.SMS_RECEIVED"/></intent-filter>
+        </receiver>
+    </application>""", 1)
 if "FileProvider" not in s:
     s = s.replace("</application>", """
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates"
