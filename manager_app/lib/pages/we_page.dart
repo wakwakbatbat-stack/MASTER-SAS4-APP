@@ -216,14 +216,16 @@ class _WePageState extends State<WePage> {
       if (mounted) setState(() => _busy = false);
     }
     final agent = (ag?['agent'] as Map?) ?? {};
-    final pcards = ((agent['cards'] as List?) ?? const []).whereType<Map>().where((c) => c['has_cvv'] == true).toList();
+    final pcards = ((agent['cards'] as List?) ?? const []).whereType<Map>().where((c) => c['has_cvv'] != false).toList();
     if (!mounted) return;
     if (agent['online'] == true && pcards.isNotEmpty) {
       await _phonePay(pcards);
       return;
     }
-    if (agent['online'] != true && pcards.isNotEmpty) {
-      snack(context, 'موبايل الشحن مش متصل — هتدفع من السيرفر (المبالغ اللي بتطلب OTP مش هتكمّل)', error: true);
+    if (pcards.isNotEmpty || agent['online'] == true) {
+      snack(context, agent['online'] != true
+          ? 'موبايل الشحن مش متصل — هتدفع من السيرفر (المبالغ اللي بتطلب OTP مش هتكمّل)'
+          : 'مفيش كروت عليها CVV على موبايل الشحن — هتدفع من السيرفر', error: true);
     }
     await _serverPay();
   }

@@ -4546,7 +4546,8 @@ def agent_hello(body: AgentHelloIn):
     for c in body.cards or []:
         if isinstance(c, dict):
             last4 = "".join(ch for ch in str(c.get("last4") or "") if ch.isdigit())[-4:]
-            cards.append({"slot": str(c.get("slot") or "")[:10], "label": str(c.get("label") or "")[:30], "last4": last4})
+            cards.append({"slot": str(c.get("slot") or "")[:10], "label": str(c.get("label") or "")[:30], "last4": last4,
+                          "has_cvv": c.get("has_cvv") is not False})
     first = not st.get("hello_at")
     st.update(version=(body.version or "")[:20], machine=(body.machine or "")[:40], cards=cards, hello_at=now())
     _ag_save(st)
