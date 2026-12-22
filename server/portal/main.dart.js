@@ -32242,7 +32242,7 @@ $iRz:1}
 A.aIr.prototype={
 $1(a){var s=A.dD().b
 s=s==null?null:s.canvasKitBaseUrl
-return(s==null?"https://www.gstatic.com/flutter-canvaskit/95122026668d749d712dbdb069255e7385e5029f/":s)+a},
+return(s==null?"https://www.gstatic.com/flutter-canvaskit/9cd60c2018612c4602571f959abc20236181c996/":s)+a},
 $S:40}
 A.OV.prototype={
 l(){if(this.b)return
