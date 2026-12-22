@@ -125,6 +125,9 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
 - **Next update (owner asked, 2026-12-22): daily SAS4 DB backup at 04:00 Cairo, keep last 7.** Context: a power cut on
   2026-12-22 06:00 corrupted MySQL 5.7's redo log (missing MLOG_CHECKPOINT); recovered via innodb_force_recovery=6 →
   mysqldump --all-databases → fresh `mysqld --initialize-insecure` → import. Old datadir kept at /var/lib/mysql.broken-20261222.
+- **Next update (owner asked, 2026-12-22): central error log on the server.** Every Manager-app error — balance top-up
+  failures, add-on purchase failures, charging-phone job errors, and any other error the app shows — is sent to the server
+  and stored there (no CVV/passwords/OTP in it), so the owner can review it later or ask for it (manager page + Telegram command).
 - **With the next change the owner asks for:** remove the one-shot "no-CVV payment test" (button «تجربة: دفع 5 ج من غير CVV»
   in we_page.dart `_noCvvTest`, endpoint `POST /api/manager/we/pay-test-no-cvv`, `WE.pay_card_no_cvv_test`).
   Result of the test: WE **rejected** payment without CVV → card auto-charge is not possible; keep balance-based auto add-on.
