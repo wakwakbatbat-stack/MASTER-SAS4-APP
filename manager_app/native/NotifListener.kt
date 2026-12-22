@@ -74,6 +74,7 @@ class NotifListener : NotificationListenerService() {
         try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val pkg = sbn.packageName ?: return
+            if (prefs.getBoolean("flutter.otp_reader", false)) otpCheck(prefs, sbn)
             val method = when {
                 pkg in pkgs(prefs, "flutter.notif_pkgs_vodafone") -> "vodafone"
                 pkg in pkgs(prefs, "flutter.notif_pkgs_instapay") -> "instapay"
@@ -110,6 +111,36 @@ class NotifListener : NotificationListenerService() {
         } catch (e: Exception) {
             // ما نوقعش الخدمة أبدًا
         }
+    }
+
+    /** رسالة OTP من البنك لدفع WE (WE-FBB) → السيرفر، اللي بيقبلها بس لو موبايل الشحن مستنيها والمبلغ مطابق.
+     *  مابنسجلش النص ولا الكود في أي مكان على التليفون. */
+    private val otpSeen = HashMap<String, Long>()
+
+    private fun otpCheck(prefs: android.content.SharedPreferences, sbn: StatusBarNotification) {
+        try {
+            val ex = sbn.notification?.extras ?: return
+            val texts = mutableListOf<String>()
+            ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { texts.add(it.toString()) }
+            ex.getCharSequence(Notification.EXTRA_TEXT)?.let { texts.add(it.toString()) }
+            try {
+                ex.getParcelableArray(Notification.EXTRA_MESSAGES)?.forEach { m ->
+                    (m as? android.os.Bundle)?.getCharSequence("text")?.let { texts.add(it.toString()) }
+                }
+            } catch (e: Exception) { }
+            val re = Regex("OTP\\s*[:：]?\\s*[0-9٠-٩]{4,8}", RegexOption.IGNORE_CASE)
+            for (t in texts.distinct()) {
+                if (!re.containsMatchIn(t) || !t.uppercase().contains("WE-FBB")) continue
+                val sig = t.hashCode().toString()
+                synchronized(otpSeen) {
+                    val now = System.currentTimeMillis()
+                    otpSeen.entries.removeAll { now - it.value > 30 * 60_000L }
+                    if (otpSeen.containsKey(sig)) return@synchronized
+                    otpSeen[sig] = now
+                    Thread { try { Forwarder.send(applicationContext, prefs, "/api/manager/otp", JSONObject().put("text", t)) } catch (e: Exception) { } }.start()
+                }
+            }
+        } catch (e: Exception) { }
     }
 
     /** كل الرسايل اللي جوه الإشعار: محادثة (MessagingStyle) ← سطور (InboxStyle) ← النص الكبير ← النص */

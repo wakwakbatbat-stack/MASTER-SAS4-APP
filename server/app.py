@@ -5031,3 +5031,93 @@ def agent_cards():
     return {"cards": [{"id": c["id"], "last4": c["last4"], "expired": c["expired"], "masked": c.get("masked"),
                        "brand": c.get("brand"), "holder": c.get("holder"), "month": c.get("month"),
                        "year": c.get("year")} for c in cards]}
+
+
+# ===================================================================== OTP البنك (من رسالة SMS على تليفون المدير)
+# رسالة بنك مصر (شكلها من الرسالة الحقيقية):
+#   «... الكود OTP: 12345 الصالح لمره واحدة لإتمام معاملة الدفع بمبلغ EGP 3,000.00 من WE-FBB-PRE بطاقة رقم xxxx-xxxx-xxxx-6073 ...»
+# الكود بيتقبل بس لو موبايل الشحن مستني OTP دلوقتي، والمبلغ وآخر 4 أرقام والتاجر (WE-FBB) مطابقين.
+# الكود في الذاكرة بس: مابيتكتبش في الداتابيز ولا اللوج ولا تيليجرام، وبيتمسح أول ما يتسلّم.
+_OTP_RE = re.compile(r"OTP\s*[:：]?\s*(\d{4,8})", re.I)
+_OTP_AMT_RE = re.compile(r"EGP\s*([\d,]+(?:\.\d+)?)", re.I)
+_OTP_CARD_RE = re.compile(r"x{4}[-\s]?x{4}[-\s]?x{4}[-\s]?(\d{4})", re.I)
+_OTP_MEM = {"code": None, "at": 0.0}
+_otp_cond = threading.Condition()
+
+
+def _otp_parse(text):
+    t = (text or "").translate(_AR_DIG)
+    m = _OTP_RE.search(t)
+    if not m:
+        return None
+    a = _OTP_AMT_RE.search(t)
+    c = _OTP_CARD_RE.search(t)
+    try:
+        amt = float(a.group(1).replace(",", "")) if a else None
+    except ValueError:
+        amt = None
+    return {"code": m.group(1), "amount": amt, "last4": c.group(1) if c else None, "we": "WE-FBB" in t.upper()}
+
+
+class OtpWaitIn(BaseModel):
+    amount: float
+    last4: Optional[str] = None
+
+
+@app.post("/api/agent/otp-wait", dependencies=[Depends(agent_auth)])
+def agent_otp_wait(body: OtpWaitIn):
+    """موبايل الشحن: البنك طلب OTP لدفع بالمبلغ ده — استنى رسالته (5 دقايق)"""
+    _ag_seen()
+    with _otp_cond:
+        _OTP_MEM.update(code=None, at=0.0)
+    with _ag_rw:
+        st = _ag_state()
+        st["otp_wait"] = {"job": (st.get("job") or {}).get("id"), "amount": round(body.amount, 2),
+                          "last4": (body.last4 or "")[-4:], "since": time.time()}
+        _ag_save(st)
+    return {"ok": True}
+
+
+@app.get("/api/agent/otp", dependencies=[Depends(agent_auth)])
+def agent_otp(wait: int = 25):
+    _ag_seen()
+    end = time.time() + max(0, min(wait, 30))
+    with _otp_cond:
+        while not _OTP_MEM["code"]:
+            left = end - time.time()
+            if left <= 0:
+                return {"code": None}
+            _otp_cond.wait(timeout=left)
+        code = _OTP_MEM["code"]
+        _OTP_MEM.update(code=None, at=0.0)
+    with _ag_rw:
+        st = _ag_state()
+        st.pop("otp_wait", None)
+        _ag_save(st)
+    return {"code": code}
+
+
+class OtpSmsIn(BaseModel):
+    text: str
+
+
+@app.post("/api/manager/otp", dependencies=[Depends(manager_auth)])
+def manager_otp(body: OtpSmsIn):
+    """تليفون المدير (فيه الشريحة): نص رسالة OTP من البنك — بيتقبل بس لو فيه شحن مستني"""
+    w = _ag_state().get("otp_wait") or {}
+    if not w or time.time() - float(w.get("since") or 0) > 330:
+        return {"ok": False, "reason": "مفيش شحن مستني OTP دلوقتي"}
+    p = _otp_parse(body.text)
+    if not p:
+        return {"ok": False, "reason": "مش لاقي كود OTP في الرسالة"}
+    if not p["we"]:
+        return {"ok": False, "reason": "الرسالة مش لدفع WE"}
+    if p["amount"] is None or abs(p["amount"] - float(w.get("amount") or 0)) > 0.01:
+        _tg_send(f"⚠️ رسالة OTP وصلت بمبلغ {p['amount']} بس الشحن مستني {w.get('amount')} — الكود ماتستخدمش")
+        return {"ok": False, "reason": "المبلغ مش مطابق"}
+    if w.get("last4") and p["last4"] and p["last4"] != w["last4"]:
+        return {"ok": False, "reason": "الكارت مش مطابق"}
+    with _otp_cond:
+        _OTP_MEM.update(code=p["code"], at=time.time())
+        _otp_cond.notify_all()
+    return {"ok": True}

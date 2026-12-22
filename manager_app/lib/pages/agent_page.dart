@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart';
 import '../main.dart';
@@ -48,6 +49,7 @@ class _AgentPageState extends State<AgentPage> {
   final Map<String, TextEditingController> _cardMax = {};
   List<Map> _groups = [];
   Map _ph = {};   // حالة موبايل الشحن على الجهاز ده
+  bool _otpReader = false;   // التليفون ده بيقرا OTP البنك من الرسايل
 
   @override
   void initState() {
@@ -56,6 +58,10 @@ class _AgentPageState extends State<AgentPage> {
   }
 
   Future<void> _loadPhone() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      _otpReader = p.getBool('otp_reader') ?? false;
+    } catch (_) {}
     try {
       final m = await Native.chargeGet();
       if (mounted) setState(() => _ph = m);
@@ -430,6 +436,7 @@ class _AgentPageState extends State<AgentPage> {
                 _statusCard(d),
                 _actionsCard(d),
                 _phoneCard(),
+                _otpCard(),
                 _settingsCard(d),
                 _orderCard(d),
                 _groupsCard(),
@@ -577,6 +584,28 @@ class _AgentPageState extends State<AgentPage> {
           ),
           TextButton.icon(onPressed: _showLog, icon: const Icon(Icons.receipt_long, size: 18), label: const Text('سجل موبايل الشحن')),
         ],
+      ]),
+    );
+  }
+
+  Widget _otpCard() {
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.sms_outlined),
+          title: const Text('التليفون ده بيقرا كود OTP البنك', style: TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: const Text('فعّله على التليفون اللي فيه شريحة البنك. لما البنك يطلب OTP وقت الشحن، الكود بيتقري من رسالة البنك ويتكتب لوحده.'),
+          value: _otpReader,
+          onChanged: (v) async {
+            final p = await SharedPreferences.getInstance();
+            await p.setBool('otp_reader', v);
+            setState(() => _otpReader = v);
+            if (mounted) snack(context, v ? 'قراءة OTP اتفعّلت — لازم «قراية الإشعارات» تكون شغالة على التليفون ده' : 'قراءة OTP اتقفلت');
+          },
+        ),
+        const Text('الكود بيتقبل بس وموبايل الشحن مستني OTP، والمبلغ وآخر 4 أرقام الكارت مطابقين. مابيتحفظش ومابيروحش تيليجرام.',
+            style: TextStyle(fontSize: 12, color: kMuted)),
       ]),
     );
   }

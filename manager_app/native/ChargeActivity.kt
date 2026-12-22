@@ -55,6 +55,7 @@ class ChargeActivity : Activity() {
     val localCode = LinkedBlockingQueue<String>()
     @Volatile var csrfHeaders: Map<String, String> = emptyMap()
     @Volatile var offsite = false
+    @Volatile var otpMode = false   // وقت خطوة OTP بس: مسموح بصفحة تأكيد البنك (https)
     private var flowThread: Thread? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -138,6 +139,7 @@ class ChargeActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 if (WeFlow.hostOk(request.url.host)) return false
+                if (otpMode && request.url.scheme == "https") { log("صفحة تأكيد البنك: ${request.url.host}"); return false }
                 offsite = true
                 log("الصفحة كانت رايحة لموقع برة WE (${request.url.host}) — منعتها")
                 return true
@@ -520,7 +522,7 @@ window.__M = M; })();"""
                         var payErr: String? = null
                         var clearReject = false
                         try {
-                            val tx = cardTopup(number, tokId, gross, cvv)
+                            val tx = cardTopup(number, tokId, gross, cvv, card.optString("last4"))
                             log("طلب الدفع اتقبل: ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
                         } catch (e: Uncertain) {
                             payErr = e.message; log("$method: ${e.message}")
@@ -799,6 +801,68 @@ window.__M = M; })();"""
 
     @Volatile private var credMode: String? = null
 
+    /** البنك طلب OTP: نفتح صفحة التأكيد، نستنى الكود (من رسالة البنك على تليفون المدير أو يتكتب على الشاشة)، نكتبه ونأكد.
+     *  النتيجة الحقيقية بتتحدد بعدها من رصيد WE (مش من الصفحة). الكود مابيتكتبش في السجل. */
+    private fun bankOtp(b: JSONObject, amount: Double, last4: String) {
+        var url: String? = null
+        var html: String? = null
+        b.keys().forEach { k ->
+            val v = b.opt(k)
+            if (v is String && url == null && Regex("^https://").containsMatchIn(v)) url = v
+            if (v is String && html == null && v.contains("<form", true)) html = v
+        }
+        if (url == null && html == null) throw FlowError("البنك طلب OTP بس WE مارجعش صفحة التأكيد — مادفعتش")
+        a.otpMode = true
+        try {
+            a.ui.post {
+                if (html != null) a.web.loadDataWithBaseURL("https://my.te.eg/", html!!, "text/html", "utf-8", null)
+                else a.web.loadUrl(url!!)
+            }
+            pause(4000)
+            waitFor(60000) { jsStr("document.readyState") == "complete" }
+            pause(2000)
+            log("صفحة تأكيد البنك فتحت: ${here()}")
+            val box = "Array.from(document.querySelectorAll('input:not([type=hidden]):not([readonly]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])')).filter(__M.vis).pop()"
+            if (!waitFor(60000) { jsBool(box) }) throw Uncertain("صفحة تأكيد البنك فتحت بس مش لاقي خانة الكود — مش متأكد الدفع حصل ولا لأ")
+            // نستنى الكود: من السيرفر (رسالة البنك) أو من الشاشة
+            ChargeApi.call(ctx, "POST", "/api/agent/otp-wait", JSONObject().put("amount", amount).put("last4", last4), 30000)
+            log("مستني كود OTP من رسالة البنك (5 دقايق) — أو اكتبه على الشاشة")
+            a.showCaptcha(capture(null, 0, 720))
+            a.localCode.clear()
+            val poller = Thread {
+                while (!Thread.currentThread().isInterrupted) {
+                    try {
+                        val r = ChargeApi.call(ctx, "GET", "/api/agent/otp?wait=25", null, 40000)
+                        val c = r.optString("code")
+                        if (c.isNotEmpty() && r.opt("code") != JSONObject.NULL) { a.localCode.offer(c); return@Thread }
+                    } catch (e: Exception) { try { Thread.sleep(5000) } catch (x: InterruptedException) { return@Thread } }
+                }
+            }.also { it.start() }
+            var code: String? = null
+            try {
+                val end = SystemClock.elapsedRealtime() + 5 * 60_000L
+                while (SystemClock.elapsedRealtime() < end && code == null) {
+                    checkStop()
+                    val c = a.localCode.poll(1, TimeUnit.SECONDS) ?: continue
+                    if (c.isNotBlank()) code = c.trim()
+                }
+            } finally { poller.interrupt(); a.showCaptcha(null) }
+            if (code == null) throw Uncertain("كود OTP ماوصلش خلال 5 دقايق")
+            log("وصل كود OTP (${code!!.length} أرقام) — بكتبه")
+            type(box, code!!, "خانة كود البنك")
+            val btn = "__M.btn(null, /^\\s*(submit|confirm|continue|verify|pay|ok|تأكيد|إرسال|ارسال|متابعة|دفع)\\s*$/i) || Array.from(document.querySelectorAll('input[type=submit],button[type=submit]')).filter(__M.vis).pop()"
+            if (jsBool(btn)) tap(btn, "زرار تأكيد البنك") else {
+                a.ui.post { a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)) }
+                log("مالقيتش زرار تأكيد — دست Enter")
+            }
+            // نستنى البنك يرجّعنا لموقع WE (أو يخلص) — النتيجة من الرصيد بعدها
+            waitFor(90000) { hostOk(jsStr("location.hostname")) }
+            log("بعد تأكيد البنك: ${here()}")
+        } finally {
+            a.otpMode = false
+        }
+    }
+
     /** عنوان سيرفر WE اللي الموقع نفسه بيستخدمه (من طلباته) — غير كده العنوان المتسجل من الكمبيوتر */
     private fun apiBase(): String {
         val b = jsStr("window.__web || ''")
@@ -828,7 +892,7 @@ window.__M = M; })();"""
 
     /** نفس طلب الموقع (paymentWithSavedCard) من جوه الصفحة بجلسته. الـ CVV بيروح لـ WE بس.
      *  أي رد مش واضح (مفيش رد / مش JSON) = مش عارفين الدفع حصل ولا لأ → بنوقف كل الكروت التانية. */
-    private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String): String {
+    private fun cardTopup(number: String, tokenId: String, amount: Double, cvv: String, last4: String = ""): String {
         val h = sessionHeaders()
         if (h["csrftoken"].isNullOrEmpty()) throw FlowError("مش لاقي جلسة الموقع (csrftoken) — مادفعتش حاجة")
         val cred = probe(h)
@@ -861,7 +925,8 @@ window.__M = M; })();"""
                 })
             }
             log("رد WE وقت طلب OTP: " + parts.joinToString(" ").take(500))
-            throw FlowError("WE طلب تأكيد إضافي (OTP) للكارت ده")
+            bankOtp(b, amount, last4)
+            return b.optString("transactionId").ifEmpty { "OTP" }
         }
         return b.optString("transactionId")
     }
