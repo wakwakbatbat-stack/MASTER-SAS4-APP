@@ -128,6 +128,10 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
 - **Next update (owner asked, 2026-12-22): central error log on the server.** Every Manager-app error — balance top-up
   failures, add-on purchase failures, charging-phone job errors, and any other error the app shows — is sent to the server
   and stored there (no CVV/passwords/OTP in it), so the owner can review it later or ask for it (manager page + Telegram command).
+- **Next update (owner asked, 2026-12-24): captcha photo on Telegram is cropped on the left** in the chat preview
+  (owner must open it to read it all). Cause: the captcha image is very wide, and Telegram crops extreme aspect ratios in
+  the preview. Fix plan: before `_tg_broadcast_photo`, pad the image (white margins, no scaling of the text) to a ratio
+  Telegram shows whole (≈ 2:1 or less), and scale it up so it is readable. Check that Pillow is in the venv/wheels first.
 - **With the next change the owner asks for:** remove the one-shot "no-CVV payment test" (button «تجربة: دفع 5 ج من غير CVV»
   in we_page.dart `_noCvvTest`, endpoint `POST /api/manager/we/pay-test-no-cvv`, `WE.pay_card_no_cvv_test`).
   Result of the test: WE **rejected** payment without CVV → card auto-charge is not possible; keep balance-based auto add-on.
