@@ -21,7 +21,7 @@ class ChargeDiag {
     fun add(step: String, vararg kv: Pair<String, Any?>) {
         if (entries.length() >= 400) return
         val o = JSONObject().put("t", (SystemClock.elapsedRealtime() - t0) / 1000.0).put("step", step)
-        kv.forEach { (k, v) -> if (v != null) o.put(k, v.toString().take(500)) }
+        kv.forEach { (k, v) -> if (v != null) o.put(k, v.toString().take(1500)) }
         entries.put(o)
     }
 

@@ -904,6 +904,20 @@ window.__M = M; })();"""
         } catch (e: StopFlow) { throw e } catch (e: Exception) { }
         val end = SystemClock.elapsedRealtime() + 40000
         while (SystemClock.elapsedRealtime() < end) {
+            // رد WE نفسه على طلب الشراء اللي الموقع بعته (أوضح من نص الصفحة) — متسجل في 2026-12-24:
+            // 200 {"header":{"retCode":"0"},"body":{"retCode":"0","retMsg":"Success","orderId":...}}
+            val wr = jsStr("window.__wocr || ''")
+            if (wr.isNotEmpty()) {
+                val code = wr.substringBefore(' ')
+                val j = try { JSONObject(wr.substringAfter(' ')) } catch (e: Exception) { null }
+                val hret = j?.optJSONObject("header")?.optString("retCode")
+                val bret = j?.optJSONObject("body")?.optString("retCode")
+                if (bret == WeDirect.INSUFFICIENT) throw FlowError("WE قال الرصيد مش كفاية")
+                if (code == "200" && hret == "0" && (bret == null || bret == "" || bret == "0")) {
+                    log("WE أكد الشراء (orderId ${j?.optJSONObject("body")?.optString("orderId")}) ✓")
+                    return Pair("اتشحنت من الرصيد", shot())
+                }
+            }
             val body = jsStr("document.body.innerText || ''").lowercase()
             if (Regex("insufficient|not enough|رصيد.{0,15}(غير كاف|لا يكفي)").containsMatchIn(body)) throw FlowError("WE قال الرصيد مش كفاية")
             if (Regex("success|successfully|تم.{0,20}(بنجاح|الاشتراك)|نجاح").containsMatchIn(body)) return Pair("اتشحنت من الرصيد", shot())

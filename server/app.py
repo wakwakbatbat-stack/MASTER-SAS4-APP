@@ -4820,7 +4820,8 @@ def agent_captcha_result(cid: str, body: AgentCaptchaResultIn):
 # ---------------------------------------------------------------- سجل تشخيص الشحن (من موبايل الشحن)
 # كل طلب لـ WE/البنك في الطريقة المباشرة + خطوات المتصفح: المسار، الحالة، retCode، المدة، أسماء الحقول بس.
 # الموبايل بيشيل أي قيمة سرية قبل ما يبعت (باسورد، CVV، OTP، توكن، كوكيز، كود الكابتشا). والسيرفر بيتأكد تاني.
-_DIAG_SECRET = re.compile(r"(?i)(password|cvv|otp|imgcode|csrftoken|token|cookie|authorization)\W{0,3}[:=]\s*\S+")
+# بيخبّي القيمة بس (لحد أول " أو , أو ; أو مسافة) — مايبلعش باقي السطر (كان بيقص طلب الموقع كله)
+_DIAG_SECRET = re.compile(r"(?i)(password|cvv|otp|imgcode|csrftoken|token|cookie|authorization)(\W{0,3}[:=]\W{0,3})[^\"',;&\s}]+")
 
 
 class AgentDiagIn(BaseModel):
@@ -4835,7 +4836,7 @@ def agent_diag(body: AgentDiagIn):
     ents = []
     for e in (body.entries or [])[:400]:
         if isinstance(e, dict):
-            ents.append({k: _DIAG_SECRET.sub(r"\1=***", str(v))[:600] for k, v in list(e.items())[:12]})
+            ents.append({k: _DIAG_SECRET.sub(r"\1\2***", str(v))[:1600] for k, v in list(e.items())[:12]})
     q("INSERT INTO charge_diag(at, job_id, mode, ok, data) VALUES(?,?,?,?,?)",
       (now(), (body.job_id or "")[:40], (body.mode or "")[:20], 1 if body.ok else 0, _json.dumps(ents, ensure_ascii=False)),
       commit=True)
