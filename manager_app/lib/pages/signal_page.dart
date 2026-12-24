@@ -93,6 +93,17 @@ class _SignalPageState extends State<SignalPage> {
     if (r != null && mounted) setState(() => _d = r);
   }
 
+  Future<void> _radio(Map d) async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      backgroundColor: kSurface,
+      builder: (_) => _RadioSheet(device: d),
+    );
+    if (mounted) _load();
+  }
+
   Future<void> _settings() async {
     final r = await showModalBottomSheet<Map>(
       context: context,
@@ -221,11 +232,13 @@ class _SignalPageState extends State<SignalPage> {
               if (v == 'check') _check(d);
               if (v == 'edit') _edit(d);
               if (v == 'del') _delete(d);
+              if (v == 'radio') _radio(d);
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'check', child: Text('افحص دلوقتي')),
-              PopupMenuItem(value: 'edit', child: Text('تعديل')),
-              PopupMenuItem(value: 'del', child: Text('حذف', style: TextStyle(color: kStRed))),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'check', child: Text('افحص دلوقتي')),
+              if (isAp) const PopupMenuItem(value: 'radio', child: Text('تغيير التردد / عرض الموجة')),
+              const PopupMenuItem(value: 'edit', child: Text('تعديل')),
+              const PopupMenuItem(value: 'del', child: Text('حذف', style: TextStyle(color: kStRed))),
             ],
           ),
         ]),
@@ -508,6 +521,226 @@ class _SettingsFormState extends State<_SettingsForm> {
           _f(_keep, 'يحتفظ بسجل الإشارة كام يوم', 'من 1 لـ 60'),
           const SizedBox(height: 14),
           FilledButton(onPressed: _busy ? null : _save, child: const Text('حفظ')),
+        ]),
+      ),
+    );
+  }
+}
+
+
+/// تغيير التردد وعرض الموجة لجهاز الإرسال: بيتبعت بوضع Test، والسيرفر يثبّت بس لو المستقبل رجع اتصل.
+class _RadioSheet extends StatefulWidget {
+  final Map device;
+  const _RadioSheet({required this.device});
+  @override
+  State<_RadioSheet> createState() => _RadioSheetState();
+}
+
+class _RadioSheetState extends State<_RadioSheet> {
+  Map? _info;
+  Map? _job;
+  String? _err;
+  int? _w, _center, _ctl;
+  bool _sending = false;
+  bool _closed = false;
+
+  String get _base => '/api/manager/signal/devices/${widget.device['id']}/radio';
+  Map<String, dynamic> get _widths => ((_info?['widths'] as Map?) ?? {}).cast<String, dynamic>();
+  List<List> get _centers => ((_widths['$_w'] as List?) ?? []).cast<List>();
+  List<int> get _ctls {
+    for (final c in _centers) {
+      if (c[0] == _center) return (c[1] as List).cast<int>();
+    }
+    return [];
+  }
+
+  bool get _running => _job?['state'] == 'running';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await Api.req('GET', _base) as Map;
+      if (!mounted) return;
+      setState(() {
+        _job = r['job'] as Map?;
+        if (r['current'] != null) {
+          _info = r;
+          final cur = r['current'] as Map;
+          _w = (cur['chanbw'] as num?)?.toInt();
+          _center = (cur['center'] as num?)?.toInt();
+          _ctl = (cur['control'] as num?)?.toInt();
+        }
+        _err = null;
+      });
+      if (_running) _poll();
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _err = e.message);
+    }
+  }
+
+  Future<void> _poll() async {
+    while (!_closed && _running) {
+      await Future.delayed(const Duration(seconds: 3));
+      try {
+        final r = await Api.req('GET', '$_base/job') as Map;
+        if (!mounted) return;
+        setState(() => _job = r['job'] as Map?);
+      } on ApiError catch (_) {}
+    }
+    if (!_closed && mounted && _info == null) _load();
+  }
+
+  void _pickWidth(int w) {
+    setState(() {
+      _w = w;
+      final centers = _centers.map((c) => c[0] as int).toList();
+      if (!centers.contains(_center)) {
+        // أقرب سنتر للحالي
+        centers.sort((a, b) => (a - (_center ?? a)).abs().compareTo((b - (_center ?? b)).abs()));
+        _center = centers.isEmpty ? null : centers.first;
+      }
+      final ctls = _ctls;
+      if (!ctls.contains(_ctl)) _ctl = ctls.isEmpty ? null : ctls.first;
+    });
+  }
+
+  void _pickCenter(int c) {
+    setState(() {
+      _center = c;
+      final ctls = _ctls;
+      if (!ctls.contains(_ctl)) _ctl = ctls.isEmpty ? null : ctls.first;
+    });
+  }
+
+  Future<void> _send() async {
+    final cur = (_info?['current'] as Map?) ?? {};
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('تأكيد التغيير'),
+        content: Text('من: عرض ${cur['chanbw']}، سنتر ${cur['center']}، كنترول ${cur['control']}\n'
+            'إلى: عرض $_w، سنتر $_center، كنترول $_ctl\n\n'
+            'الوصلة هتقطع حوالي دقيقة لحد ما المستقبل يلاقي الإعدادات الجديدة.\n'
+            'لو المستقبل مااتصلش خلال 3 دقايق، الجهاز يرجع للقديم لوحده.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('غيّر')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _sending = true);
+    try {
+      final r = await Api.req('POST', _base, {'chanbw': _w, 'center': _center, 'control': _ctl}) as Map;
+      if (!mounted) return;
+      setState(() { _job = r['job'] as Map?; _info = null; });
+      _poll();
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Widget _dd(String label, int? value, List<int> items, void Function(int) on, [String suffix = '']) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: DropdownButtonFormField<int>(
+          value: items.contains(value) ? value : null,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+          items: [for (final i in items) DropdownMenuItem(value: i, child: Text('$i$suffix'))],
+          onChanged: _running || _sending ? null : (v) => v == null ? null : on(v),
+        ),
+      );
+
+  Widget _jobBox() {
+    final st = '${_job?['state']}';
+    final col = {'running': kStYellow, 'done': kStGreen, 'failed': kStRed, 'reverted': kStRed}[st] ?? kMuted;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: col.withValues(alpha: 0.1),
+        border: Border.all(color: col.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(children: [
+        if (st == 'running')
+          const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+        else
+          Icon(st == 'done' ? Icons.check_circle : Icons.error, color: col, size: 20),
+        const SizedBox(width: 10),
+        Expanded(child: Text('${_job?['msg'] ?? ''}', style: const TextStyle(fontSize: 13.5))),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cur = (_info?['current'] as Map?) ?? {};
+    final widths = _widths.keys.map(int.parse).toList()..sort((a, b) => b.compareTo(a));
+    final changed = _info != null &&
+        (_w != (cur['chanbw'] as num?)?.toInt() ||
+            _center != (cur['center'] as num?)?.toInt() ||
+            _ctl != (cur['control'] as num?)?.toInt());
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+      child: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const Icon(Icons.settings_input_antenna, color: kAccent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('التردد وعرض الموجة — ${widget.device['name']}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            IconButton(
+              onPressed: _running ? null : () => Navigator.pop(context),
+              icon: const Icon(Icons.close),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          if (_job != null) _jobBox(),
+          if (_err != null) Text(_err!, style: const TextStyle(color: kStRed)),
+          if (_info == null && _err == null && !_running && _job == null)
+            const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
+          if (_info != null) ...[
+            Text('دلوقتي: عرض ${cur['chanbw']} ميجا  •  سنتر ${cur['center']}  •  كنترول ${cur['control']}'
+                '  •  مستقبلين متصلين: ${cur['stations']}',
+                style: const TextStyle(color: kMuted, fontSize: 12.5)),
+            const SizedBox(height: 12),
+            if (_info!['supported'] != true)
+              const Text('الجهاز ده مش جهاز إرسال، أو وضع الراديو بتاعه مش مدعوم.', style: TextStyle(color: kStRed))
+            else ...[
+              _dd('عرض الموجة', _w, widths, _pickWidth, ' MHz'),
+              _dd('السنتر (Center Frequency)', _center, _centers.map((c) => c[0] as int).toList(), _pickCenter, ' MHz'),
+              _dd('الكنترول (Control Frequency)', _ctl, _ctls, (v) => setState(() => _ctl = v), ' MHz'),
+              const Text(
+                'التغيير بيتبعت بوضع Test: البرنامج يستنى لحد 3 دقايق، ولو المستقبل اتصل يثبّت، لو لأ الجهاز يرجع للقديم.\n'
+                'لو المستقبل عليه «Control Frequency List» لازم التردد الجديد يكون فيها.',
+                style: TextStyle(color: kMuted, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: changed && !_sending && !_running && _ctl != null ? _send : null,
+                icon: _sending
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.swap_horiz),
+                label: const Text('جرّب وثبّت'),
+              ),
+            ],
+          ],
         ]),
       ),
     );

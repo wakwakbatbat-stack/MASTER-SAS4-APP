@@ -3830,6 +3830,8 @@ def _sig_poll_locked(d, cfg=None, fresh=False):
 
 
 def _sig_safe(d, cfg):
+    if _sig_radio_busy(d["id"]):
+        return            # بيتغيّر تردده دلوقتي: الوصلة هتقطع شوية عن قصد — من غير تنبيه
     try:
         _sig_poll(d, cfg)
     except Exception as e:  # noqa
@@ -4039,6 +4041,153 @@ def sig_history(did: int, hours: int = 24):
              "WHERE device_id=? AND at>=? ORDER BY at", (did, now() - hours * 3600))
     step = max(1, -(-len(rows) // 300))     # أقصى 300 نقطة للرسم
     return {"hours": hours, "points": rows[::step]}
+
+
+# ---------------------------------------------------------------- تغيير التردد / عرض الموجة (جهاز الإرسال بس)
+# الأمان: التغيير بيتبعت بوضع Test بس. السيرفر يستنى لحد ما المستقبل يرجع يتصل على الإعدادات الجديدة
+# وبعدها يثبّت (apply). لو مااتصلش قبل ما عداد الـ Test يخلص → إلغاء، والجهاز يرجع للقديم لوحده كمان.
+SIG_RADIO_WAIT = 170          # ثانية (عداد الـ Test في AirOS حوالي 180)
+_sig_radio_jobs = {}          # did -> حالة آخر عملية (في الذاكرة بس)
+_sig_radio_lock = threading.Lock()
+
+
+def _sig_radio_busy(did):
+    with _sig_radio_lock:
+        j = _sig_radio_jobs.get(did)
+        return bool(j and j.get("state") == "running")
+
+
+def _sig_radio_set(did, **kv):
+    with _sig_radio_lock:
+        j = _sig_radio_jobs.setdefault(did, {})
+        j.update(kv)
+        j["updated_at"] = now()
+
+
+def _sig_radio_info(cl):
+    st = cl.status()
+    raw = cl.get_cfg()
+    cfg = _ub.parse_cfg(raw)
+    reg = _ub.parse_regdomain(cl.regdomain())
+    wl = st.get("wireless") or {}
+    cur = {"chanbw": _ub._num(cfg.get("radio.1.chanbw")), "control": _ub._num(cfg.get("radio.1.freq")),
+           "center": _ub._num(cfg.get("radio.1.center.1.freq")), "ieee_mode": cfg.get("radio.1.ieee_mode"),
+           "mode": wl.get("mode"), "stations": len(wl.get("sta") or [])}
+    return st, raw, cfg, reg, cur
+
+
+def _sig_radio_check(cur):
+    if _ub.role_of(cur.get("mode")) != "ap":
+        raise HTTPException(400, "تغيير التردد بيتعمل من جهاز الإرسال (AP) بس — المستقبل بيتبعه لوحده")
+    if not str(cur.get("ieee_mode") or "").startswith("11acvht"):
+        raise HTTPException(400, "وضع الراديو على الجهاز ده (%s) غير مدعوم في البرنامج" % cur.get("ieee_mode"))
+
+
+@app.get("/api/manager/signal/devices/{did}/radio", dependencies=[Depends(manager_auth)])
+def sig_radio_get(did: int):
+    r = _sig_get(did)
+    with _sig_radio_lock:
+        job = dict(_sig_radio_jobs.get(did) or {})
+    if job.get("state") == "running":
+        return {"job": job}
+    try:
+        _, _, _, reg, cur = _sig_radio_info(_ub.Ubnt(r["host"], r["username"], r["password"]))
+    except _ub.UbntError as e:
+        raise HTTPException(502, str(e))
+    widths = {str(w): [[c, ctl] for c, ctl in sorted(reg[w].items())] for w in sorted(reg, reverse=True)}
+    return {"current": cur, "widths": widths, "job": job or None,
+            "supported": _ub.role_of(cur["mode"]) == "ap" and str(cur["ieee_mode"] or "").startswith("11acvht")}
+
+
+@app.get("/api/manager/signal/devices/{did}/radio/job", dependencies=[Depends(manager_auth)])
+def sig_radio_job(did: int):
+    _sig_get(did)
+    with _sig_radio_lock:
+        return {"job": dict(_sig_radio_jobs.get(did) or {}) or None}
+
+
+class SigRadioIn(BaseModel):
+    chanbw: int
+    center: int
+    control: int
+
+
+def _sig_radio_run(d, old, new, raw):
+    did, lab = d["id"], _sig_label(d)
+    cl = _ub.Ubnt(d["host"], d["username"], d["password"], timeout=8)
+    desc = "عرض %s، سنتر %s، كنترول %s" % (new["radio.1.chanbw"], new["radio.1.center.1.freq"], new["radio.1.freq"])
+    try:
+        cfg_txt = _ub.build_cfg(raw, new, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+        cl.write_cfg_test(cfg_txt)
+    except _ub.UbntError as e:
+        _sig_radio_set(did, state="failed", msg="الجهاز رفض التجربة: %s — مفيش حاجة اتغيرت" % e)
+        _sig_log("warn", "📶 %s: فشل تغيير التردد (%s)" % (lab, e))
+        return
+    _sig_radio_set(did, msg="اتبعت بوضع Test — مستني المستقبل يتصل (الوصلة ممكن تقطع حوالي دقيقة)")
+    started, deadline, seen_tm = time.time(), time.time() + SIG_RADIO_WAIT, False
+    while time.time() < deadline:
+        time.sleep(5)
+        try:
+            if not seen_tm:
+                tm = cl.test_mode() or {}
+                if tm.get("active") and _ub._num(tm.get("time_left")):
+                    deadline = min(deadline, time.time() + float(tm["time_left"]) - 10)
+                    seen_tm = True
+            wl = cl.status().get("wireless") or {}
+            ok = (_ub._num(wl.get("chanbw")) == int(new["radio.1.chanbw"])
+                  and _ub._num(wl.get("frequency")) == int(new["radio.1.freq"]) and (wl.get("sta") or []))
+            _sig_radio_set(did, waited=int(time.time() - started),
+                           msg="مستني المستقبل يتصل… (%s ث)" % int(time.time() - started))
+            if ok:
+                cl.apply_cfg()
+                time.sleep(3)
+                chk = _ub.parse_cfg(cl.get_cfg())
+                good = all(chk.get(k) == v for k, v in new.items())
+                _sig_radio_set(did, state="done" if good else "failed",
+                               msg=("اتثبّت ✓ %s — المستقبل متصل" % desc) if good else
+                               "اتعمل Apply بس الإعدادات المقروءة مختلفة — راجع الجهاز")
+                _sig_log("info" if good else "warn", "📶 %s: %s %s" % (lab, "اتغيّر لـ" if good else "راجع", desc))
+                return
+        except _ub.UbntError:
+            cl.logged_in = False     # الوصلة واقعة أو الجلسة اتقفلت — نكمل محاولة
+        except Exception as e:  # noqa
+            log.warning("radio job %s: %s", d["host"], e)
+    try:
+        cl.discard_test()
+        back = "اتلغى ورجع للقديم"
+    except _ub.UbntError:
+        back = "الجهاز هيرجع للقديم لوحده لما عداد التجربة يخلص"
+    _sig_radio_set(did, state="reverted",
+                   msg="المستقبل مااتصلش على %s — %s (%s، سنتر %s، كنترول %s)" %
+                   (desc, back, old.get("radio.1.chanbw"), old.get("radio.1.center.1.freq"), old.get("radio.1.freq")))
+    _sig_log("warn", "📶 %s: المستقبل مااتصلش على %s — %s" % (lab, desc, back))
+
+
+@app.post("/api/manager/signal/devices/{did}/radio", dependencies=[Depends(manager_auth)])
+def sig_radio_set(did: int, body: SigRadioIn):
+    d = _sig_get(did)
+    if _sig_radio_busy(did):
+        raise HTTPException(409, "فيه تغيير شغال على الجهاز ده")
+    cl = _ub.Ubnt(d["host"], d["username"], d["password"])
+    try:
+        _, raw, cfg, reg, cur = _sig_radio_info(cl)
+    except _ub.UbntError as e:
+        raise HTTPException(502, str(e))
+    _sig_radio_check(cur)
+    if body.chanbw not in _ub.IEEE_BY_WIDTH or body.control not in (reg.get(body.chanbw) or {}).get(body.center, []):
+        raise HTTPException(400, "التوليفة دي (عرض/سنتر/كنترول) مش مسموحة على الجهاز")
+    if not cur["stations"]:
+        raise HTTPException(400, "مفيش مستقبل متصل دلوقتي — مش هغيّر حاجة (مش هقدر أتأكد إن التغيير نجح)")
+    new = {"radio.1.chanbw": str(body.chanbw), "radio.1.freq": str(body.control),
+           "radio.1.center.1.freq": str(body.center), "radio.1.ieee_mode": _ub.IEEE_BY_WIDTH[body.chanbw]}
+    old = {k: cfg.get(k) for k in _ub.RADIO_KEYS}
+    if all(old.get(k) == v for k, v in new.items()):
+        raise HTTPException(400, "دي نفس الإعدادات الحالية")
+    with _sig_radio_lock:
+        _sig_radio_jobs[did] = {"state": "running", "started_at": now(), "updated_at": now(), "waited": 0,
+                                "msg": "بيبعت الإعدادات بوضع Test…", "new": new, "old": old}
+    threading.Thread(target=_sig_radio_run, args=(dict(d), old, new, raw), daemon=True, name="radio").start()
+    return {"job": dict(_sig_radio_jobs[did])}
 
 
 class SigSettingsIn(BaseModel):

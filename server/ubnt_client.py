@@ -257,3 +257,98 @@ def evaluate(sm, limits=None, lan_expect=None):
         if lan.get("full") is False:
             bump(1, "كارت الشبكة Half duplex")
     return LEVELS[level], reasons
+
+
+# ---------------------------------------------------------------- تغيير التردد وعرض الموجة (AirOS 8)
+# كل ده متسجّل من صفحة الجهاز الحقيقي (LiteBeam 5AC، WA.V8.7.25) يوم 2026-12-24:
+#   GET  /getcfg.cgi            → ملف الإعدادات نص (سطر لكل key=value)
+#   GET  /api/regdomain         → {"data": [هيدر, "control center chan A width power ext ..", ...]}
+#   POST /writecfg.cgi          → cfgData=<الملف كله بعد التعديل> + testmode=yes  (وضع Test: الجهاز يرجع لوحده لو مااتثبتش)
+#        الصفحة بتشيل سطور users.N.password و system.cfg.editor.webui، وتضيف في الآخر
+#        "\r\nsystem.cfg.editor.webui=<ISO time>"
+#   POST /apply.cgi  apply=yes  → تثبيت.   POST /discard.cgi  d=0, testmode=yes → إلغاء.   GET /test_mode.cgi → العداد
+# السطور اللي الصفحة بتغيّرها لما العرض يتغيّر (اتقرت من الطلب نفسه قبل ما يتبعت):
+#   radio.1.chanbw, radio.1.freq (Control), radio.1.center.1.freq, radio.1.ieee_mode
+#   80 → 11acvht80 | 60/50/40 → 11acvht40 | 30/20 → 11acvht20   (10 ميجا ماتسجّلتش → مش متاحة)
+IEEE_BY_WIDTH = {80: "11acvht80", 60: "11acvht40", 50: "11acvht40", 40: "11acvht40",
+                 30: "11acvht20", 20: "11acvht20"}
+RADIO_KEYS = ("radio.1.chanbw", "radio.1.freq", "radio.1.center.1.freq", "radio.1.ieee_mode")
+_PW_LINE = re.compile(r"^users\.\d+\.password$")
+
+
+def parse_cfg(text):
+    d = {}
+    for ln in (text or "").splitlines():
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def build_cfg(raw, changes, stamp):
+    """نفس اللي الصفحة بتعمله: نفس الملف، من غير الباسوردات وختم المحرر، بالقيم الجديدة + ختم جديد."""
+    out, seen = [], set()
+    for ln in (raw or "").split("\n"):
+        k = ln.rstrip("\r").split("=", 1)[0].strip()
+        if _PW_LINE.match(k) or k == "system.cfg.editor.webui":
+            continue
+        if k in changes:
+            ln = "%s=%s%s" % (k, changes[k], "\r" if ln.endswith("\r") else "")
+            seen.add(k)
+        out.append(ln)
+    missing = set(changes) - seen
+    if missing:
+        raise UbntError("سطر ناقص في إعدادات الجهاز: %s" % ", ".join(sorted(missing)))
+    return "\n".join(out).rstrip("\r\n") + "\r\nsystem.cfg.editor.webui=" + stamp
+
+
+def parse_regdomain(js):
+    """{width: {center: [control, ...]}} من /api/regdomain — العروض المعروفة بس."""
+    out = {}
+    for ln in (js or {}).get("data") or []:
+        p = str(ln).split()
+        if len(p) < 5:
+            continue
+        try:
+            ctl, cen, w = int(p[0]), int(p[1]), int(p[4])
+        except ValueError:
+            continue        # سطر الهيدر
+        if w not in IEEE_BY_WIDTH:
+            continue
+        lst = out.setdefault(w, {}).setdefault(cen, [])
+        if ctl not in lst:
+            lst.append(ctl)
+    return out
+
+
+def _ub_req(self, method, path, data=None, as_json=False):
+    for attempt in (1, 2):
+        if not self.logged_in:
+            self.login()
+        try:
+            r = self.s.request(method, self._url(path), data=data, timeout=self.timeout, allow_redirects=False)
+        except requests.exceptions.Timeout:
+            raise UbntError("الجهاز مابيردش (انتهت المهلة)")
+        except requests.exceptions.RequestException as e:
+            raise UbntError("خطأ اتصال: %s" % e.__class__.__name__)
+        if r.status_code in (401, 403) and attempt == 1:
+            self.logged_in = False
+            continue
+        if r.status_code != 200:
+            raise UbntError("%s رجّع HTTP %s" % (path, r.status_code))
+        if as_json:
+            try:
+                return r.json()
+            except ValueError:
+                raise UbntError("رد %s مش JSON" % path)
+        return r.text
+    raise UbntError("فشل الدخول")
+
+
+Ubnt._req = _ub_req
+Ubnt.get_cfg = lambda self: self._req("GET", "/getcfg.cgi")
+Ubnt.regdomain = lambda self: self._req("GET", "/api/regdomain", as_json=True)
+Ubnt.test_mode = lambda self: self._req("GET", "/test_mode.cgi", as_json=True)
+Ubnt.write_cfg_test = lambda self, cfg: self._req("POST", "/writecfg.cgi", {"cfgData": cfg, "testmode": "yes"})
+Ubnt.apply_cfg = lambda self: self._req("POST", "/apply.cgi", {"apply": "yes"})
+Ubnt.discard_test = lambda self: self._req("POST", "/discard.cgi", {"d": "0", "testmode": "yes"})
