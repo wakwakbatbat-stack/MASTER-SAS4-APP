@@ -292,6 +292,36 @@ window.__M = M; })();"""
 
     private fun log(m: String) = a.log(m)
 
+    // ------------------------------------------------------------------ الطريقتين: مباشر (طلبات WE) أو المتصفح
+    val diag = ChargeDiag()
+    private val payMode = job.optString("pay_mode", "auto").ifEmpty { "auto" }
+    private var direct: WeDirect? = null
+    private var browserReady = false
+    private var weNumber = ""
+    private var wePass = ""
+    private var cap: Captcha? = null
+    var modeUsed = "browser"; private set
+
+    private fun browserLogin() {
+        if (browserReady) return
+        login(weNumber, wePass, cap!!)
+        cap!!.done(true)
+        browserReady = true
+    }
+
+    /** نفّذ بالطريقة المباشرة؛ لو فشلت **قبل أي دفع/شراء** وطريقة الشحن «تلقائي» → نفس الخطوة بالمتصفح */
+    private fun <T> viaMode(what: String, directOp: (WeDirect) -> T, browserOp: () -> T): T {
+        val d = direct ?: return browserOp()
+        try { return directOp(d) } catch (e: DirectPre) {
+            diag.add("fallback", "at" to what, "why" to e.message)
+            if (payMode != "auto") throw FlowError("الطريقة المباشرة: ${e.message} — مادفعتش حاجة")
+            log("المباشر وقف عند «$what»: ${e.message} — هكمّل بالمتصفح (مادفعتش حاجة)")
+            direct = null; modeUsed = "auto→browser"
+            browserLogin()
+            return browserOp()
+        }
+    }
+
     // ------------------------------------------------------------------ أدوات
     private fun checkStop() { ChargeJob.stopReason?.let { throw StopFlow(it) } }
 
@@ -484,6 +514,20 @@ window.__M = M; })();"""
 
     // ------------------------------------------------------------------ الشحن بالترتيب
     fun run(): JSONObject {
+        diag.add("start", "mode" to payMode, "kind" to job.optString("kind"), "test" to test, "app" to (try {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (e: Exception) { "?" }))
+        var res: JSONObject? = null
+        try {
+            res = runInner()
+            res.put("mode", modeUsed)
+            return res
+        } finally {
+            diag.add("end", "ok" to res?.optBoolean("ok"), "used" to modeUsed, "error" to res?.optString("error")?.take(200))
+            diag.flush(ctx, job.optString("id"), modeUsed, res?.optBoolean("ok") == true)
+        }
+    }
+
+    private fun runInner(): JSONObject {
         val steps = JSONArray()
         val topups = JSONArray()
         var shotData: String? = null
@@ -496,8 +540,20 @@ window.__M = M; })();"""
             val pass = ChargeStore.wePassword(ctx)
             if (pass.isEmpty()) throw FlowError("باسورد حساب WE مش متسجل على موبايل الشحن")
             val cap = Captcha()
-            login(number, pass, cap)
-            cap.done(true)
+            this.cap = cap; weNumber = number; wePass = pass
+            if (payMode == "direct" || payMode == "auto") {
+                val d = WeDirect(ctx, diag, { log(it) }, { checkStop() })
+                try {
+                    d.login(number, pass) { png, wrong -> cap.ask(png, wrong) }
+                    cap.done(true)
+                    direct = d; modeUsed = "direct"
+                } catch (e: DirectPre) {
+                    diag.add("fallback", "at" to "login", "why" to e.message)
+                    if (payMode == "direct") throw FlowError("الدخول المباشر على WE فشل: ${e.message}")
+                    log("الدخول المباشر فشل: ${e.message} — هدخل بالمتصفح"); modeUsed = "auto→browser"
+                }
+            }
+            if (direct == null) browserLogin()
             job.optJSONObject("topup")?.let { return runTopup(number, it, steps) }
             val order = job.optJSONArray("pay_order") ?: JSONArray().put("balance")
             for (i in 0 until order.length()) {
@@ -509,7 +565,7 @@ window.__M = M; })();"""
                     if (method == "balance") {
                         // التجربة بتمشي زي الحقيقي: لو الرصيد مش كفاية بتكمّل على الكروت (من غير دفع)
                         if (bal < price) throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
-                        val (msg, s) = buyAddon(name, price, test)
+                        val (msg, s) = doBuy(name, price, test)
                         shotData = s
                         steps.put(JSONObject().put("method", "balance").put("ok", true).put("reason", msg))
                         return JSONObject().put("ok", true).put("method", "balance").put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
@@ -520,19 +576,14 @@ window.__M = M; })();"""
                     val allow = job.optJSONObject("card_allow")?.let { if (it.has(method) && !it.isNull(method)) it.optDouble(method) else null }
                     if (allow != null && gross > allow) throw FlowError("المبلغ المطلوب ${fmt(gross)} جنيه أكبر من المسموح للكارت ده الشهر ده (${fmt(allow)})")
                     if (gross > 0) {
-                        val lst = ChargeApi.call(ctx, "GET", "/api/agent/cards", null, 60000).optJSONArray("cards") ?: JSONArray()
-                        var tokId: String? = null
-                        for (k in 0 until lst.length()) {
-                            val c = lst.getJSONObject(k)
-                            if (c.optString("last4") == card.optString("last4") && !c.optBoolean("expired")) { tokId = c.optString("id"); break }
-                        }
-                        if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
+                        val tokId = findToken(card.optString("last4"))
+                            ?: throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
                         if (test) {
                             // التجربة كمان بتتأكد إن جلسة الدفع جاهزة (من غير ما تدفع)
-                            checkPayPath()
+                            viaMode("اختبار جلسة الدفع", { it.cards(); Unit }, { checkPayPath() })
                             log("تجربة: جلسة الدفع جاهزة ✓ (اختبار قايمة الكروت نجح)")
                             steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "تجربة: كان هيشحن ${fmt(gross)} جنيه من الكارت ده (مادفعش)"))
-                            val (_, s) = buyAddon(name, price, true)
+                            val (_, s) = doBuy(name, price, true)
                             return JSONObject().put("ok", true).put("method", method).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", s)
                         }
                         val cvv = ChargeStore.cvv(ctx, method)
@@ -542,7 +593,7 @@ window.__M = M; })();"""
                         var payErr: String? = null
                         var clearReject = false
                         try {
-                            val tx = cardTopup(number, tokId, gross, cvv, card.optString("last4"))
+                            val tx = doPay(number, tokId, gross, cvv, card.optString("last4"))
                             log("طلب الدفع اتقبل: ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
                         } catch (e: Uncertain) {
                             payErr = e.message; log("$method: ${e.message}")
@@ -567,7 +618,7 @@ window.__M = M; })();"""
                             throw FlowError("الكارت اتخصم والرصيد بقى ${fmt(now)} — لسه ناقص ${fmt(price - now)}، هكمّل من الكارت اللي بعده")
                         }
                     }
-                    val s = try { buyAddon(name, price, false).second } catch (e: FlowError) {
+                    val s = try { doBuy(name, price, false).second } catch (e: FlowError) {
                         // الرصيد بقى كفاية — مفيش لازمة لأي كارت تاني؛ نوقف ونبلّغ
                         throw Uncertain("الرصيد بقى كفاية بس شراء الباقة ماكملش: ${e.message}")
                     }
@@ -603,19 +654,13 @@ window.__M = M; })();"""
         val slot = t.optString("slot")
         val card = ChargeStore.card(ctx, slot) ?: throw FlowError("الكارت ده مش متسجل على موبايل الشحن")
         val label = card.optString("label").ifEmpty { slot }
-        val lst = ChargeApi.call(ctx, "GET", "/api/agent/cards", null, 60000).optJSONArray("cards") ?: JSONArray()
-        var tokId: String? = null
-        for (k in 0 until lst.length()) {
-            val c = lst.getJSONObject(k)
-            if (c.optString("last4") == card.optString("last4") && !c.optBoolean("expired")) { tokId = c.optString("id"); break }
-        }
-        if (tokId == null) throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في كروت WE")
+        val tokId = findToken(card.optString("last4")) ?: throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في كروت WE")
         val cvv = ChargeStore.cvv(ctx, slot)
         if (cvv.isEmpty()) throw FlowError("الـ CVV بتاع الكارت ده مش متسجل على الموبايل")
         val bal = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", 0.0)
         log("شحن رصيد ${fmt(amount)} جنيه من $label (الرصيد دلوقتي ${fmt(bal)})")
         var payErr: String? = null
-        try { cardTopup(number, tokId, amount, cvv, card.optString("last4")) }
+        try { doPay(number, tokId, amount, cvv, card.optString("last4")) }
         catch (e: Uncertain) { payErr = e.message } catch (e: FlowError) { payErr = e.message }
         var now = bal
         for (w in 0 until 12) {
@@ -631,6 +676,44 @@ window.__M = M; })();"""
         steps.put(JSONObject().put("method", slot).put("ok", false).put("reason", (payErr ?: "الدفع اتبعت") + " — الرصيد ماتغيرش (${fmt(now)})"))
         return JSONObject().put("ok", false).put("steps", steps).put("card_topups", JSONArray()).put("screenshot", shot())
             .put("error", "الرصيد ماتغيرش — مفيش خصم غالبًا")
+    }
+
+    // ------------------------------------------------------------------ عمليات بالطريقتين
+    private fun findToken(last4: String): String? = viaMode("قايمة الكروت", { it.tokenFor(last4) }, {
+        val lst = ChargeApi.call(ctx, "GET", "/api/agent/cards", null, 60000).optJSONArray("cards") ?: JSONArray()
+        var tok: String? = null
+        for (k in 0 until lst.length()) {
+            val c = lst.getJSONObject(k)
+            if (c.optString("last4") == last4 && !c.optBoolean("expired")) { tok = c.optString("id"); break }
+        }
+        tok
+    })
+
+    /** الدفع: المباشر بيبعت الطلب مرة واحدة؛ لو البنك طلب OTP صفحة البنك بتفتح في المتصفح (نفس bankOtp) */
+    private fun doPay(number: String, tokenId: String, amount: Double, cvv: String, last4: String): String {
+        val d = direct ?: return cardTopup(number, tokenId, amount, cvv, last4)
+        checkStop()
+        val b = d.pay(number, tokenId, amount, cvv)      // من هنا مفيش رجوع للمتصفح (الطلب اتبعت)
+        if (b.optBoolean("needValidateFlag")) {
+            diag.add("bank", "via" to "webview")
+            bankOtp(b, amount, last4)
+            return b.optString("transactionId").ifEmpty { "OTP" }
+        }
+        return b.optString("transactionId")
+    }
+
+    /** شراء الباقة: المباشر يدوّر عليها بالاسم ويتأكد من السعر قبل ما يشتري */
+    private fun doBuy(name: String, price: Double, test: Boolean): Pair<String, String?> {
+        val d = direct ?: return buyAddon(name, price, test)
+        val found = viaMode("قايمة الباقات", { Pair(it.findOffer(weNumber, name), true) }, { Pair(Pair("", 0.0), false) })
+        if (!found.second) return buyAddon(name, price, test)       // رجعنا للمتصفح
+        val (offerId, p) = found.first
+        if (Math.abs(p - price) > 0.01) throw FlowError("سعر «$name» عند WE ${fmt(p)} جنيه مش ${fmt(price)} — مش هشتري")
+        log("الباقة «$name» موجودة بـ ${fmt(p)} جنيه ✓")
+        if (test) return Pair("تجربة (مباشر): الباقة والسعر اتأكدوا — مااشتريتش", null)
+        checkStop()
+        try { d.buy(offerId) } catch (e: DirectPre) { throw FlowError("${e.message} — مااشتريتش") }
+        return Pair("اتشحنت من الرصيد (مباشر)", null)
     }
 
     private fun fmt(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else String.format(java.util.Locale.US, "%.2f", d)

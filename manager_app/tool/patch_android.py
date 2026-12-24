@@ -20,6 +20,7 @@ shutil.copy("native/Sstp.kt", target / "Sstp.kt")
 shutil.copy("native/Charge.kt", target / "Charge.kt")
 shutil.copy("native/SmsOtp.kt", target / "SmsOtp.kt")
 shutil.copy("native/ChargeActivity.kt", target / "ChargeActivity.kt")
+shutil.copy("native/WeDirect.kt", target / "WeDirect.kt")
 # محرك SSTP (Open SSTP Client، رخصة MIT) — بنفس الباكدج بتاعه
 osc = Path("android/app/src/main/kotlin/kittoku/osc")
 if osc.exists():

@@ -153,6 +153,8 @@ for col in ("source TEXT", "confidence REAL", "package TEXT", "shape TEXT", "amo
         _db.execute(f"ALTER TABLE sms ADD COLUMN {col}")
     except sqlite3.OperationalError:
         pass
+_db.execute("""CREATE TABLE IF NOT EXISTS charge_diag(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, job_id TEXT, mode TEXT, ok INTEGER, data TEXT)""")
 _db.execute("""CREATE TABLE IF NOT EXISTS notif_shapes(
   shape TEXT PRIMARY KEY, method TEXT, amount_index INTEGER, incoming INTEGER, hits INTEGER, updated_at INTEGER)""")
 _db.commit()
@@ -4377,6 +4379,7 @@ _AG_DEFAULTS = {
     "ag_offer_name": "Giga tank 2000 GB",
     "ag_offer_price": "2000",   # جنيه — لو السعر في الصفحة مختلف مايشتريش
     "ag_pay_order": '["balance","card1","card2"]',
+    "ag_pay_mode": "auto",      # auto: مباشر وبعدين المتصفح | direct: مباشر بس | browser: المتصفح بس
     "ag_card_month_max": "{}",  # {"card1": 4000} جنيه في الشهر لكل كارت (0/فاضي = من غير حد)
     "ag_ai": "1",               # الاستعانة بالـ AI لو الصفحة اتغيرت
     "ag_key_hash": "",          # بصمة مفتاح الربط (المفتاح نفسه مايتحفظش)
@@ -4678,6 +4681,7 @@ def _ag_job_payload(job):
             "we_number": (_we_get().get("we_number") or ""), "we_acct": _we_acct_id(), "stop": bool(job.get("stop")),
             "topup": ({"amount": job.get("amount"), "slot": job.get("slot")} if job.get("kind") == "topup" else None),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
+            "pay_mode": cfg.get("ag_pay_mode") or "auto",
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
 
@@ -4813,6 +4817,46 @@ def agent_captcha_result(cid: str, body: AgentCaptchaResultIn):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- سجل تشخيص الشحن (من موبايل الشحن)
+# كل طلب لـ WE/البنك في الطريقة المباشرة + خطوات المتصفح: المسار، الحالة، retCode، المدة، أسماء الحقول بس.
+# الموبايل بيشيل أي قيمة سرية قبل ما يبعت (باسورد، CVV، OTP، توكن، كوكيز، كود الكابتشا). والسيرفر بيتأكد تاني.
+_DIAG_SECRET = re.compile(r"(?i)(password|cvv|otp|imgcode|csrftoken|token|cookie|authorization)\W{0,3}[:=]\s*\S+")
+
+
+class AgentDiagIn(BaseModel):
+    job_id: Optional[str] = None
+    mode: Optional[str] = None
+    ok: Optional[bool] = None
+    entries: list = []
+
+
+@app.post("/api/agent/diag", dependencies=[Depends(agent_auth)])
+def agent_diag(body: AgentDiagIn):
+    ents = []
+    for e in (body.entries or [])[:400]:
+        if isinstance(e, dict):
+            ents.append({k: _DIAG_SECRET.sub(r"\1=***", str(v))[:600] for k, v in list(e.items())[:12]})
+    q("INSERT INTO charge_diag(at, job_id, mode, ok, data) VALUES(?,?,?,?,?)",
+      (now(), (body.job_id or "")[:40], (body.mode or "")[:20], 1 if body.ok else 0, _json.dumps(ents, ensure_ascii=False)),
+      commit=True)
+    q("DELETE FROM charge_diag WHERE id NOT IN (SELECT id FROM charge_diag ORDER BY id DESC LIMIT 60)", commit=True)
+    return {"ok": True}
+
+
+@app.get("/api/manager/agent/diag", dependencies=[Depends(manager_auth)])
+def manager_agent_diag(limit: int = 10):
+    rows = q("SELECT * FROM charge_diag ORDER BY id DESC LIMIT ?", (max(1, min(limit, 60)),))
+    out = []
+    for r in rows:
+        try:
+            r["entries"] = _json.loads(r.pop("data") or "[]")
+        except ValueError:
+            r["entries"] = []
+        r["at_text"] = fmt(r["at"])
+        out.append(r)
+    return {"runs": out}
+
+
 class AgentReportIn(BaseModel):
     job_id: str
     ok: bool
@@ -4824,6 +4868,7 @@ class AgentReportIn(BaseModel):
     error: Optional[str] = None
     log: Optional[str] = None             # آخر سطور سجل موبايل الشحن (من غير بيانات سرية)
     maybe: Optional[bool] = None          # داس Confirm والنتيجة مش واضحة — السيرفر يتأكد من الجيجات
+    mode: Optional[str] = None            # direct | browser | auto→browser
 
 
 def _ag_send_log(body):
@@ -4846,7 +4891,8 @@ def agent_report(body: AgentReportIn):
     st["job"] = j
     plist = st.get("purchases") or []
     plist.insert(0, {"at": now(), "ok": body.ok, "test": bool(body.test or j.get("test")), "method": body.method,
-                     "job": j["id"], "kind": j.get("kind"), "card_topups": topups, "error": (body.error or "")[:200]})
+                     "job": j["id"], "kind": j.get("kind"), "card_topups": topups, "error": (body.error or "")[:200],
+                     "mode": (body.mode or "")[:20]})
     st["purchases"] = plist[:200]
     _ag_save(st)
     cfg = _ag_cfg()
@@ -4856,6 +4902,9 @@ def agent_report(body: AgentReportIn):
         names[c.get("slot")] = c.get("label") or c.get("slot")
     lines = "\n".join(("✓ " if s.get("ok") else "✗ ") + names.get(s.get("method"), s.get("method") or "")
                       + (f": {s.get('reason')}" if s.get("reason") else "") for s in steps)
+    mode_txt = {"direct": "مباشر", "browser": "بالمتصفح", "auto→browser": "المباشر فشل فكمّل بالمتصفح"}.get(body.mode or "")
+    if mode_txt:
+        lines = (lines + "\n" if lines else "") + "🔧 الطريقة: " + mode_txt
     _ag_send_log(body)
     if j.get("kind") == "topup":
         _tg_send(("✅ اتشحن رصيد WE من موبايل الشحن" if body.ok else "✗ شحن رصيد WE من موبايل الشحن مانجحش")
@@ -4931,6 +4980,7 @@ def _ag_view():
             "month_max": _ag_int(cfg, "ag_month_max"), "offer_name": cfg["ag_offer_name"],
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": _ag_jget(cfg, "ag_pay_order", []),
             "card_month_max": _ag_jget(cfg, "ag_card_month_max", {}), "ai": cfg["ag_ai"] == "1",
+            "pay_mode": cfg.get("ag_pay_mode") or "auto",
             "paired": bool(cfg.get("ag_key_hash")), "cap_groups": _ag_jget(cfg, "tg_cap_groups", []),
         },
         "agent": {"online": _ag_online(st), "last_seen": st.get("last_seen"), "version": st.get("version"),
@@ -4958,6 +5008,7 @@ class AgentSettingsIn(BaseModel):
     card_month_max: Optional[dict] = None
     ai: Optional[bool] = None
     cap_groups: Optional[list] = None
+    pay_mode: Optional[str] = None
 
 
 @app.put("/api/manager/agent/settings", dependencies=[Depends(manager_auth)])
@@ -4985,6 +5036,10 @@ def manager_agent_settings(body: AgentSettingsIn):
         if body.offer_price <= 0:
             raise HTTPException(400, "سعر الباقة غلط")
         kv["ag_offer_price"] = "%g" % body.offer_price
+    if body.pay_mode is not None:
+        if body.pay_mode not in ("auto", "direct", "browser"):
+            raise HTTPException(400, "طريقة الشحن: auto أو direct أو browser")
+        kv["ag_pay_mode"] = body.pay_mode
     if body.pay_order is not None:
         order = []
         for x in body.pay_order:

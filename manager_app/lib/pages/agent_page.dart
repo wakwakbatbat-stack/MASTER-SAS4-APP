@@ -440,6 +440,7 @@ class _AgentPageState extends State<AgentPage> {
                 _phoneCard(),
                 _otpCard(),
                 _settingsCard(d),
+                _modeCard(d),
                 _orderCard(d),
                 _groupsCard(),
                 _historyCard(d),
@@ -708,6 +709,34 @@ class _AgentPageState extends State<AgentPage> {
     );
   }
 
+  /// طريقة الشحن: مباشر (طلبات WE من غير متصفح) / المتصفح / تلقائي (مباشر ولو وقف قبل الدفع يكمّل بالمتصفح)
+  Widget _modeCard(Map d) {
+    final mode = '${(d['settings'] as Map?)?['pay_mode'] ?? 'auto'}';
+    Widget opt(String v, String t, String sub) => RadioListTile<String>(
+          value: v,
+          groupValue: mode,
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(t),
+          subtitle: Text(sub, style: const TextStyle(color: kMuted, fontSize: 12)),
+          onChanged: _busy ? null : (x) => _put({'pay_mode': x}, ok: 'اتحفظت طريقة الشحن'),
+        );
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('طريقة الشحن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        opt('auto', 'تلقائي (مقترح)', 'يجرب المباشر، ولو وقف قبل أي دفع يكمّل بالمتصفح'),
+        opt('direct', 'مباشر بس', 'طلبات WE من غير ما يفتح الموقع — صفحة البنك بس بتفتح'),
+        opt('browser', 'المتصفح بس', 'الطريقة القديمة: يفتح موقع my.te.eg ويدوس'),
+        const SizedBox(height: 4),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _DiagPage())),
+          icon: const Icon(Icons.bug_report_outlined),
+          label: const Text('سجل التشخيص (آخر العمليات)'),
+        ),
+      ]),
+    );
+  }
+
   Widget _groupsCard() {
     return CardBox(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -756,10 +785,108 @@ class _AgentPageState extends State<AgentPage> {
             leading: Icon(p['ok'] == true ? Icons.check_circle : Icons.cancel, color: p['ok'] == true ? kStGreen : kStRed),
             title: Text('${p['test'] == true ? 'تجربة' : (p['kind'] == 'manual' ? 'يدوي' : 'آلي')}'
                 '${p['method'] != null ? ' — ${_slotName('${p['method']}', cards)}' : ''}'
-                '${p['verified'] == true ? ' • اتأكد ✓' : ''}'),
+                '${p['verified'] == true ? ' • اتأكد ✓' : ''}'
+                '${{'direct': ' • مباشر', 'browser': ' • متصفح', 'auto→browser': ' • مباشر←متصفح'}[p['mode']] ?? ''}'),
             subtitle: Text('${_ago(p['at'], d['server_time'])}${(p['error'] ?? '') != '' ? ' — ${p['error']}' : ''}'),
           ),
       ]),
+    );
+  }
+}
+
+
+/// سجل التشخيص: كل خطوة/طلب في آخر عمليات الشحن — من غير أي بيانات سرية.
+/// زرار «نسخ» عشان يتبعت للمطوّر لو حصل خطأ.
+class _DiagPage extends StatefulWidget {
+  const _DiagPage();
+  @override
+  State<_DiagPage> createState() => _DiagPageState();
+}
+
+class _DiagPageState extends State<_DiagPage> {
+  List<Map> _runs = [];
+  String? _err;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final r = await Api.req('GET', '/api/manager/agent/diag?limit=15') as Map;
+      if (!mounted) return;
+      setState(() {
+        _runs = ((r['runs'] as List?) ?? []).cast<Map>();
+        _err = null;
+      });
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _line(Map e) {
+    final b = StringBuffer('${e['t']}s  ${e['step']}');
+    e.forEach((k, v) {
+      if (k != 't' && k != 'step') b.write('  $k=$v');
+    });
+    return b.toString();
+  }
+
+  String _text(Map r) => '# ${r['at_text']} • job ${r['job_id']} • ${r['mode']} • ${r['ok'] == 1 ? 'OK' : 'FAIL'}\n' +
+      ((r['entries'] as List?) ?? []).map((e) => _line(e as Map)).join('\n');
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('سجل التشخيص'), actions: [
+        IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+      ]),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _err != null
+              ? Center(child: Text(_err!, style: const TextStyle(color: kStRed)))
+              : _runs.isEmpty
+                  ? const Center(child: Text('مفيش عمليات لسه'))
+                  : ListView(padding: const EdgeInsets.all(12), children: [
+                      for (final r in _runs)
+                        Card(
+                          child: ExpansionTile(
+                            leading: Icon(r['ok'] == 1 ? Icons.check_circle : Icons.cancel,
+                                color: r['ok'] == 1 ? kStGreen : kStRed),
+                            title: Text('${r['at_text']} • ${r['mode']}'),
+                            subtitle: Text('${((r['entries'] as List?) ?? []).length} خطوة'),
+                            children: [
+                              Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: TextButton.icon(
+                                  onPressed: () {
+                                    Clipboard.setData(ClipboardData(text: _text(r)));
+                                    snack(context, 'اتنسخ — ابعته في الشات');
+                                  },
+                                  icon: const Icon(Icons.copy, size: 18),
+                                  label: const Text('نسخ'),
+                                ),
+                              ),
+                              Directionality(
+                                textDirection: TextDirection.ltr,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                                  child: SelectableText(
+                                    ((r['entries'] as List?) ?? []).map((e) => _line(e as Map)).join('\n'),
+                                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ]),
     );
   }
 }
