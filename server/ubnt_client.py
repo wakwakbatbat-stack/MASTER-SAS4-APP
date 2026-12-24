@@ -121,6 +121,16 @@ def chains(p):
     return {"chains": vals, "delta": abs(vals[0] - vals[1]) if len(vals) > 1 else None}
 
 
+def _cap(p, key):
+    """السعة: على المستقبل في sta[0].dl_capacity، وعلى جهاز الإرسال جوه sta[0].airmax.
+    اتأكدت 2026-12-24 على 91.91.91.249: airmax.dl_capacity 463320 = دايرة الطرف التاني 463.32،
+    و airmax.ul_capacity 171990 = دايرة الجهاز نفسه 171.99 (dl = للمستقبل، ul = للإرسال)."""
+    v = p.get(key)
+    if v is None:
+        v = (p.get("airmax") or {}).get(key)
+    return _mbps(v)
+
+
 def _snr(signal, noise):
     return None if signal is None or noise is None else int(round(signal - noise))
 
@@ -167,7 +177,7 @@ def _peer_summary(p, noisef=None):
             "signal": sig, "snr": _snr(sig, noise), "rsignal": rsig, "rsnr": _snr(rsig, rnoise),
             "ch": chains(p), "rch": chains(rem),
             "dl_score": _num(p.get("dl_linkscore")), "ul_score": _num(p.get("ul_linkscore")),
-            "dl_mbps": _mbps(p.get("dl_capacity")), "ul_mbps": _mbps(p.get("ul_capacity"))}
+            "dl_mbps": _cap(p, "dl_capacity"), "ul_mbps": _cap(p, "ul_capacity")}
 
 
 def summarize(st):
@@ -203,7 +213,7 @@ def summarize(st):
         } if rem else None,
         "link": {
             "dl_score": _num(peer.get("dl_linkscore")), "ul_score": _num(peer.get("ul_linkscore")),
-            "dl_mbps": _mbps(peer.get("dl_capacity")), "ul_mbps": _mbps(peer.get("ul_capacity")),
+            "dl_mbps": _cap(peer, "dl_capacity"), "ul_mbps": _cap(peer, "ul_capacity"),
             "dl_expect_mbps": _mbps(peer.get("dl_capacity_expect")),
             "ul_expect_mbps": _mbps(peer.get("ul_capacity_expect")),
             "tx_mbps": _mbps(thr.get("tx")), "rx_mbps": _mbps(thr.get("rx")),
