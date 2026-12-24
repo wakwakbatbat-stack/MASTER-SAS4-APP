@@ -183,6 +183,20 @@ class MainActivity : FlutterActivity() {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
                     result.success(true)
                 }
+                // ---------------- «إغلاق تام» (موبايل مراجعة)
+                "quietOn" -> result.success(Quiet.on(applicationContext))
+                "quietShutdown" -> {
+                    Quiet.shutdown(applicationContext)
+                    result.success(null)
+                    window.decorView.postDelayed({
+                        finishAndRemoveTask()
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }, 400)
+                }
+                "quietResume" -> {
+                    Quiet.resume(applicationContext)
+                    result.success(null)
+                }
                 "chargeGet" -> {
                     val pm = getSystemService(POWER_SERVICE) as PowerManager
                     result.success(mapOf(

@@ -16,7 +16,7 @@ class SmsOtp : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("flutter.otp_reader", false)) return
+        if (!prefs.getBoolean("flutter.otp_reader", false) || prefs.getBoolean("flutter.review_only", false)) return
         val msgs = try { Telephony.Sms.Intents.getMessagesFromIntent(intent) } catch (e: Exception) { null } ?: return
         val body = msgs.joinToString("") { it.messageBody ?: "" }
         val re = Regex("OTP\\s*[:：]?\\s*[0-9٠-٩]{4,8}", RegexOption.IGNORE_CASE)

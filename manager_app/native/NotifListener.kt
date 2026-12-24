@@ -74,6 +74,7 @@ class NotifListener : NotificationListenerService() {
         try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val pkg = sbn.packageName ?: return
+            if (prefs.getBoolean("flutter.review_only", false)) return   // موبايل مراجعة: «إغلاق تام»
             if (prefs.getBoolean("flutter.otp_reader", false)) otpCheck(prefs, sbn)
             val method = when {
                 pkg in pkgs(prefs, "flutter.notif_pkgs_vodafone") -> "vodafone"

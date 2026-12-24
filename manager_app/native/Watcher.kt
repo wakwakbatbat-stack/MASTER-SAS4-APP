@@ -43,6 +43,7 @@ object Checker {
 class Watcher : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        if (Quiet.on(app)) return
         if (intent.action == ACTION_DISMISS) {   // إشعار WE اتمسح — مايرجعش غير مع بيانات جديدة
             Alerts.onDismissed(app, intent.getStringExtra("key") ?: return)
             return
@@ -64,6 +65,7 @@ class Watcher : BroadcastReceiver() {
         const val ACTION_DISMISS = "com.master.manager.DISMISS"
 
         fun schedule(context: Context) {
+            if (Quiet.on(context)) return
             try {
                 val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val pi = PendingIntent.getBroadcast(context, 91, Intent(context, Watcher::class.java),
@@ -168,7 +170,7 @@ class KeepAlive : Service() {
                 .getBoolean("flutter.keep_alive", true)
 
         fun start(context: Context) {
-            if (!enabled(context)) return
+            if (!enabled(context) || Quiet.on(context)) return
             try {
                 val i = Intent(context, KeepAlive::class.java)
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
@@ -178,5 +180,53 @@ class KeepAlive : Service() {
         fun stop(context: Context) {
             try { context.stopService(Intent(context, KeepAlive::class.java)) } catch (e: Exception) { }
         }
+    }
+}
+
+
+/**
+ * «إغلاق تام» للموبايل ده (موبايل مراجعة بس — موبايل تاني هو اللي بيستقبل الإشعارات):
+ * بيوقف قراية الإشعارات، المنبّه، خدمة المراقبة، موبايل الشحن، قراية OTP، وبيمسح الإشعارات — ومايرجعش لوحده
+ * (ولا بعد ريستارت) غير لما المدير يدوس «رجّع التشغيل».
+ */
+object Quiet {
+    private fun prefs(c: Context) = c.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+    fun on(c: Context) = prefs(c).getBoolean("flutter.review_only", false)
+
+    private fun components(c: Context) = listOf(
+        android.content.ComponentName(c, NotifListener::class.java),
+        android.content.ComponentName(c, Watcher::class.java),
+        android.content.ComponentName(c, SmsOtp::class.java))
+
+    fun shutdown(c: Context) {
+        val app = c.applicationContext
+        prefs(app).edit().putBoolean("flutter.review_only", true).putBoolean("flutter.otp_reader", false).commit()
+        try {
+            val am = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(PendingIntent.getBroadcast(app, 91, Intent(app, Watcher::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)))
+        } catch (e: Exception) { }
+        try { KeepAlive.stop(app) } catch (e: Exception) { }
+        try { ChargeStore.setEnabled(app, false); ChargeService.stop(app) } catch (e: Exception) { }
+        val pm = app.packageManager
+        for (cn in components(app)) try {
+            pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP)
+        } catch (e: Exception) { }
+        try { (app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll() } catch (e: Exception) { }
+    }
+
+    fun resume(c: Context) {
+        val app = c.applicationContext
+        prefs(app).edit().putBoolean("flutter.review_only", false).commit()
+        val pm = app.packageManager
+        for (cn in components(app)) try {
+            pm.setComponentEnabledSetting(cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                android.content.pm.PackageManager.DONT_KILL_APP)
+        } catch (e: Exception) { }
+        Watcher.schedule(app)
+        KeepAlive.start(app)
+        try { if (Build.VERSION.SDK_INT >= 24) android.service.notification.NotificationListenerService.requestRebind(
+            android.content.ComponentName(app, NotifListener::class.java)) } catch (e: Exception) { }
     }
 }

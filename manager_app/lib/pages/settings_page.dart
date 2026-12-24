@@ -10,6 +10,7 @@ import 'backup_page.dart';
 import 'sstp_page.dart';
 import 'updates_page.dart';
 import '../update_service.dart';
+import '../quiet_card.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -228,6 +229,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
+      const QuietCard(),
       CardBox(
         child: ListTile(
           contentPadding: EdgeInsets.zero,

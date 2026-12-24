@@ -359,7 +359,7 @@ class ChargeService : Service() {
         const val RUN_ID = 4411
 
         fun ensure(ctx: Context) {
-            if (!ChargeStore.enabled(ctx)) return
+            if (!ChargeStore.enabled(ctx) || Quiet.on(ctx)) return
             try {
                 val i = Intent(ctx, ChargeService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
