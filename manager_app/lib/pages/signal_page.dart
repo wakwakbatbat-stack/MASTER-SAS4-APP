@@ -28,7 +28,7 @@ String _sigTxt(dynamic sig, dynamic ch) {
   if (c.isNotEmpty) parts.write(' (${c.join(' / ')})');
   if (ch is Map && ch['delta'] != null) parts.write(' Δ${ch['delta']}');
   parts.write(' dBm');
-  return parts.toString();
+  return '\u2066$parts\u2069'; // عزل من اليسار لليمين عشان الأرقام ماتتقلبش جوه النص العربي
 }
 
 String _ago(dynamic at, dynamic server) {
