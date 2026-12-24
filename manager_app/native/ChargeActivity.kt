@@ -619,6 +619,8 @@ window.__M = M; })();"""
                         }
                     }
                     val s = try { doBuy(name, price, false).second } catch (e: FlowError) {
+                        // مفيش شحن رصيد حصل في الأمر ده (الرصيد كان كفاية من الأول) → فشل عادي، مش «مش متأكد»
+                        if (topups.length() == 0) throw e
                         // الرصيد بقى كفاية — مفيش لازمة لأي كارت تاني؛ نوقف ونبلّغ
                         throw Uncertain("الرصيد بقى كفاية بس شراء الباقة ماكملش: ${e.message}")
                     }

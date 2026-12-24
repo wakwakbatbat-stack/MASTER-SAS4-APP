@@ -229,21 +229,29 @@ class WeDirect(
             .put("numberServiceType", "FBB").put("groupId", "").put("currentMainId", "").put("locale", "en-US")
             .put("paidType", "").put("channelId", "WEB_APP").put("businessCode", ""), "queryChangeAddonList")
         if (j?.optJSONObject("header")?.optString("retCode") != "0") throw DirectPre("قايمة الباقات ماجاتش (HTTP $st)")
-        val groups = j!!.optJSONObject("body")?.optJSONArray("availableAddOnOfferingsList") ?: JSONArray()
-        val seen = mutableListOf<String>()
-        for (g in 0 until groups.length()) {
-            val cg = groups.optJSONObject(g)?.optJSONArray("childGroups") ?: continue
-            for (c in 0 until cg.length()) {
-                val lst = cg.optJSONObject(c)?.optJSONArray("availableAddOnOfferingList") ?: continue
-                for (o in 0 until lst.length()) {
-                    val off = lst.optJSONObject(o) ?: continue
-                    val en = off.optString("offerEnName")
-                    seen.add(en)
-                    if (en.trim().equals(name.trim(), true)) return Pair(off.optString("offerId"), off.optDouble("price", 0.0) / 10000.0)
+        // كل عنصر فيه offerId في أي مكان في الرد: العروض بتيجي على مستوى الجروب نفسه
+        // (availableAddOnOfferingList) أو جوه childGroups — زي parser السيرفر القديم (we_client.addons)
+        val found = mutableListOf<JSONObject>()
+        val shape = mutableListOf<String>()
+        fun walk(v: Any?, depth: Int, path: String) {
+            if (depth > 8) return
+            when (v) {
+                is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i), depth + 1, path)
+                is JSONObject -> {
+                    if (v.has("offerId")) { found.add(v); return }
+                    if (shape.size < 25) shape.add("$path{${keysOf(v).take(120)}}")
+                    v.keys().forEach { k -> val x = v.opt(k); if (x is JSONObject || x is JSONArray) walk(x, depth + 1, "$path/$k") }
                 }
             }
         }
-        diag.add("offers", "names" to seen.joinToString(" | ").take(400))
+        walk(j!!.opt("body"), 0, "")
+        val seen = found.map { it.optString("offerEnName") }
+        diag.add("offers", "count" to found.size, "names" to seen.joinToString(" | ").take(400),
+            "offer_fields" to keysOf(found.firstOrNull()), "shape" to shape.joinToString(" ").take(450))
+        for (off in found) {
+            if (off.optString("offerEnName").trim().equals(name.trim(), true))
+                return Pair(off.optString("offerId"), off.optDouble("price", 0.0) / 10000.0)
+        }
         throw DirectPre("مش لاقي باقة «$name» في قايمة الباقات")
     }
 
