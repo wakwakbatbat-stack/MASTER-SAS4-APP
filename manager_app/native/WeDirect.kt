@@ -273,7 +273,12 @@ class WeDirect(
         val h = j?.optJSONObject("header")
         val bret = j?.optJSONObject("body")?.optString("retCode").orEmpty()
         if (bret == INSUFFICIENT) throw FlowError("WE قال الرصيد مش كفاية")
-        if (h == null) throw WeFlow.Uncertain("طلب شراء الباقة مارجعش رد واضح (status $st) — غالبًا اشترى. السيرفر هيتأكد من الجيجات")
+        if (h == null) {
+            diag.add("order-error", "status" to st, "error" to j?.optString("error"), "path" to j?.optString("path"),
+                "message" to j?.optString("message")?.take(200), "sent" to JSONObject().put("businessCode", "ChangeOffering")
+                    .put("ownerType", "S").put("orderInfo", "null").put("bean", bean.toString().replace(subscriberId, "<sub>")).toString())
+            throw WeFlow.Uncertain("طلب شراء الباقة مارجعش رد واضح (status $st) — غالبًا اشترى. السيرفر هيتأكد من الجيجات")
+        }
         if (h.optString("retCode") != "0") {
             val msg = h.optString("retMsg")
             throw FlowError("WE رفض شراء الباقة" + (if (msg.isNotEmpty() && !msg.all { it.isDigit() }) ": $msg" else "") + " (كود ${h.optString("retCode")})")

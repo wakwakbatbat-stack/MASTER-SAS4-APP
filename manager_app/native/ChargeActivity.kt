@@ -234,14 +234,19 @@ const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__we
     if (o.csrftoken) window.__weh = o; } catch (e) {} }
   function tok(url, j) { try { if (String(url).indexOf('userAuthenticate') >= 0 && j && j.body && j.body.token) { window.__wet = String(j.body.token); var ac = (j.body.account && j.body.account.acctId) || (j.body.subscriber && j.body.subscriber.accountId) || '';
     try { sessionStorage.setItem('__wet', window.__wet); sessionStorage.setItem('__wea', String(ac)); } catch (e) {} } } catch (e) {} }
+  // تشخيص: طلب شراء الباقة زي ما الموقع نفسه بيبعته (الهيدرز + الـ body — فيه أرقام المشترك والباقة بس)
+  function cap(url, h, body, method) { try { if (String(url).indexOf('orderCommitForSupplementaryOffer') < 0) return;
+    var o = {}; Object.keys(h || {}).forEach(function(k){ o[k] = /csrf|token|cookie|auth/i.test(k) ? '***' : String(h[k]).slice(0, 80); });
+    window.__woc = JSON.stringify({m: method || 'POST', u: String(url).slice(0, 200), h: o, b: (typeof body === 'string' ? body.slice(0, 1500) : String(body).slice(0, 300)).replace(/("subscriberId"\s*:\s*")[^"]*/g, '$1<sub>')}); } catch (e) {} }
   var op = XMLHttpRequest.prototype.open, sh = XMLHttpRequest.prototype.setRequestHeader, sd = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; this.__h = {}; return op.apply(this, arguments); };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) { try { this.__h[k] = v; } catch (e) {} return sh.apply(this, arguments); };
-  XMLHttpRequest.prototype.send = function() { var x = this; seen(x.__u, x.__h);
+  XMLHttpRequest.prototype.send = function(b) { var x = this; seen(x.__u, x.__h); cap(x.__u, x.__h, b, 'XHR');
+    if (String(x.__u).indexOf('orderCommitForSupplementaryOffer') >= 0) try { x.addEventListener('load', function(){ window.__wocr = x.status + ' ' + String(x.responseText || '').slice(0, 300); }); } catch (e) {}
     try { x.addEventListener('load', function(){ try { tok(x.__u, x.responseType === 'json' ? x.response : JSON.parse(x.responseText)); } catch (e) {} }); } catch (e) {}
     return sd.apply(this, arguments); };
   if (window.fetch) { var f = window.fetch; window.fetch = function(u, o) { var url = typeof u === 'string' ? u : (u && u.url);
-    try { var h = (o && o.headers) || {}; if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; } seen(url, h); } catch (e) {}
+    try { var h = (o && o.headers) || {}; if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; } seen(url, h); cap(url, h, o && o.body, 'fetch'); } catch (e) {}
     var p = f.apply(this, arguments);
     try { p.then(function(r){ if (String(url).indexOf('userAuthenticate') >= 0) r.clone().json().then(function(j){ tok(url, j); }).catch(function(){}); }).catch(function(){}); } catch (e) {}
     return p; }; }
@@ -876,6 +881,10 @@ window.__M = M; })();"""
         }
         checkStop()
         tap(confirm, "زرار Confirm")
+        try {
+            pause(3000)
+            diag.add("site-order", "req" to jsStr("window.__woc || 'مااتسجلش'"), "res" to jsStr("window.__wocr || ''").take(300))
+        } catch (e: StopFlow) { throw e } catch (e: Exception) { }
         val end = SystemClock.elapsedRealtime() + 40000
         while (SystemClock.elapsedRealtime() < end) {
             val body = jsStr("document.body.innerText || ''").lowercase()
