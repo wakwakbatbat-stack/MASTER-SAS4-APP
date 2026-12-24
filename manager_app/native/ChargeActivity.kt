@@ -897,6 +897,7 @@ window.__M = M; })();"""
             return Pair("تجربة: وصلت لزرار Confirm ومادستش", s)
         }
         checkStop()
+        js("(window.__wocr = '', window.__woc = '', 1)")   // مانعتمدش على رد قديم
         tap(confirm, "زرار Confirm")
         try {
             pause(3000)
