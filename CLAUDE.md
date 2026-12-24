@@ -132,6 +132,11 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
   in we_page.dart `_noCvvTest`, endpoint `POST /api/manager/we/pay-test-no-cvv`, `WE.pay_card_no_cvv_test`).
   Result of the test: WE **rejected** payment without CVV → card auto-charge is not possible; keep balance-based auto add-on.
 - Verify on the real line: captcha-less login path, plan reminder texts, first real auto add-on purchase.
+- **Next (owner asked, 2026-12-24): fix direct-mode add-on purchase.** Phone «مباشر» mode (manager_app/native/WeDirect.kt):
+  login/captcha/getCustomerTokens/queryChangeAddonList all work (verified in charge diag). `orderCommitForSupplementaryOffer`
+  with the CLAUDE.md §7 payload returned **HTTP 500 in 20 ms** (Spring error body timestamp/status/error/path) → rejected before
+  processing. Don't guess the fix: run one real purchase in «المتصفح بس» mode (v1.0.169+) → charge diag line `site-order` holds
+  the site's real request (headers + body, ids masked) → diff with WeDirect.buy() and fix. Until then use «تلقائي»/«المتصفح».
 - MikroTik multi-router management (WinBox-like via RouterOS API) — requested once, never scoped.
 - SAS NAS hygiene: an unregistered NAS was sending to SAS; all NAS share a weak secret — advised to change.
 
