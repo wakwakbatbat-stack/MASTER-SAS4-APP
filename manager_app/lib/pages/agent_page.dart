@@ -817,7 +817,7 @@ class _DiagPageState extends State<_DiagPage> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final r = await Api.req('GET', '/api/manager/agent/diag?limit=15') as Map;
+      final r = await Api.req('GET', '/api/manager/agent/diag?limit=50') as Map;
       if (!mounted) return;
       setState(() {
         _runs = ((r['runs'] as List?) ?? []).cast<Map>();

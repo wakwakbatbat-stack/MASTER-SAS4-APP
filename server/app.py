@@ -4840,13 +4840,13 @@ def agent_diag(body: AgentDiagIn):
     q("INSERT INTO charge_diag(at, job_id, mode, ok, data) VALUES(?,?,?,?,?)",
       (now(), (body.job_id or "")[:40], (body.mode or "")[:20], 1 if body.ok else 0, _json.dumps(ents, ensure_ascii=False)),
       commit=True)
-    q("DELETE FROM charge_diag WHERE id NOT IN (SELECT id FROM charge_diag ORDER BY id DESC LIMIT 60)", commit=True)
+    q("DELETE FROM charge_diag WHERE id NOT IN (SELECT id FROM charge_diag ORDER BY id DESC LIMIT 300)", commit=True)
     return {"ok": True}
 
 
 @app.get("/api/manager/agent/diag", dependencies=[Depends(manager_auth)])
 def manager_agent_diag(limit: int = 10):
-    rows = q("SELECT * FROM charge_diag ORDER BY id DESC LIMIT ?", (max(1, min(limit, 60)),))
+    rows = q("SELECT * FROM charge_diag ORDER BY id DESC LIMIT ?", (max(1, min(limit, 300)),))
     out = []
     for r in rows:
         try:

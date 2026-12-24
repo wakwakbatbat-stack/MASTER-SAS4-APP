@@ -238,17 +238,26 @@ const val HEADER_HOOK = """(function(){ if (window.__wehook) return; window.__we
   function cap(url, h, body, method) { try { if (String(url).indexOf('orderCommitForSupplementaryOffer') < 0) return;
     var o = {}; Object.keys(h || {}).forEach(function(k){ o[k] = /csrf|token|cookie|auth/i.test(k) ? '***' : String(h[k]).slice(0, 80); });
     window.__woc = JSON.stringify({m: method || 'POST', u: String(url).slice(0, 200), h: o, b: (typeof body === 'string' ? body.slice(0, 1500) : String(body).slice(0, 300)).replace(/("subscriberId"\s*:\s*")[^"]*/g, '$1<sub>')}); } catch (e) {} }
+  // تشخيص: كل رد من WE (المسار + الحالة + retCode + retMsg) — من غير أي بيانات
+  window.__wapi = window.__wapi || [];
+  function api(url, st, txt) { try { if (!/busiservice|Captcha|pay/i.test(String(url))) return; var j = null; try { j = JSON.parse(txt); } catch (e) {}
+    var h = (j && j.header) || {}, b = (j && j.body) || {};
+    window.__wapi.push({t: Date.now(), p: String(url).split('?')[0].slice(-70), s: st, r: h.retCode || (j && j.status) || '',
+      br: (b && typeof b === 'object' && !Array.isArray(b)) ? (b.retCode || '') : '', m: String(h.retMsg || b.retMsg || '').slice(0, 80)});
+    if (window.__wapi.length > 120) window.__wapi.shift(); } catch (e) {} }
   var op = XMLHttpRequest.prototype.open, sh = XMLHttpRequest.prototype.setRequestHeader, sd = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; this.__h = {}; return op.apply(this, arguments); };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) { try { this.__h[k] = v; } catch (e) {} return sh.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function(b) { var x = this; seen(x.__u, x.__h); cap(x.__u, x.__h, b, 'XHR');
     if (String(x.__u).indexOf('orderCommitForSupplementaryOffer') >= 0) try { x.addEventListener('load', function(){ window.__wocr = x.status + ' ' + String(x.responseText || '').slice(0, 300); }); } catch (e) {}
-    try { x.addEventListener('load', function(){ try { tok(x.__u, x.responseType === 'json' ? x.response : JSON.parse(x.responseText)); } catch (e) {} }); } catch (e) {}
+    try { x.addEventListener('load', function(){ try { api(x.__u, x.status, x.responseType === 'json' ? JSON.stringify(x.response) : x.responseText); } catch (e) {}
+      try { tok(x.__u, x.responseType === 'json' ? x.response : JSON.parse(x.responseText)); } catch (e) {} }); } catch (e) {}
     return sd.apply(this, arguments); };
   if (window.fetch) { var f = window.fetch; window.fetch = function(u, o) { var url = typeof u === 'string' ? u : (u && u.url);
     try { var h = (o && o.headers) || {}; if (h instanceof Headers) { var x = {}; h.forEach(function(v, k){ x[k] = v; }); h = x; } seen(url, h); cap(url, h, o && o.body, 'fetch'); } catch (e) {}
     var p = f.apply(this, arguments);
-    try { p.then(function(r){ if (String(url).indexOf('userAuthenticate') >= 0) r.clone().json().then(function(j){ tok(url, j); }).catch(function(){}); }).catch(function(){}); } catch (e) {}
+    try { p.then(function(r){ r.clone().text().then(function(t){ api(url, r.status, t); }).catch(function(){});
+      if (String(url).indexOf('userAuthenticate') >= 0) r.clone().json().then(function(j){ tok(url, j); }).catch(function(){}); }).catch(function(){}); } catch (e) {}
     return p; }; }
 })();"""
 
@@ -295,7 +304,7 @@ M.typeSel = () => { const i = document.querySelector('#login_input_type_01'); if
 window.__M = M; })();"""
     }
 
-    private fun log(m: String) = a.log(m)
+    private fun log(m: String) { a.log(m); try { diag.add("log", "msg" to m) } catch (e: Exception) { } }
 
     // ------------------------------------------------------------------ الطريقتين: مباشر (طلبات WE) أو المتصفح
     val diag = ChargeDiag()
@@ -527,6 +536,12 @@ window.__M = M; })();"""
             res.put("mode", modeUsed)
             return res
         } finally {
+            if (browserReady) try {
+                val arr = JSONArray(jsStr("JSON.stringify(window.__wapi || [])").ifEmpty { "[]" })
+                for (i in 0 until arr.length()) { val o = arr.getJSONObject(i)
+                    diag.add("site-api", "path" to o.optString("p"), "status" to o.optString("s"), "ret" to o.optString("r"),
+                        "body_ret" to o.optString("br").ifEmpty { null }, "msg" to o.optString("m").ifEmpty { null }) }
+            } catch (e: Exception) { }
             diag.add("end", "ok" to res?.optBoolean("ok"), "used" to modeUsed, "error" to res?.optString("error")?.take(200))
             diag.flush(ctx, job.optString("id"), modeUsed, res?.optBoolean("ok") == true)
         }
@@ -585,7 +600,8 @@ window.__M = M; })();"""
                             ?: throw FlowError("مش لاقي كارت ينتهي بـ ${card.optString("last4")} في الكروت المسجلة على WE")
                         if (test) {
                             // التجربة كمان بتتأكد إن جلسة الدفع جاهزة (من غير ما تدفع)
-                            viaMode("اختبار جلسة الدفع", { it.cards(); Unit }, { checkPayPath() })
+                            // المباشر: قايمة الكروت اتقرت فعلًا في findToken فوق — مفيش لازمة نقراها تاني
+                            if (direct == null) checkPayPath()
                             log("تجربة: جلسة الدفع جاهزة ✓ (اختبار قايمة الكروت نجح)")
                             steps.put(JSONObject().put("method", method).put("ok", true).put("reason", "تجربة: كان هيشحن ${fmt(gross)} جنيه من الكارت ده (مادفعش)"))
                             val (_, s) = doBuy(name, price, true)
