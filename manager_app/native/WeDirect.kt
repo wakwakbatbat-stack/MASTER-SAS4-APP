@@ -248,9 +248,15 @@ class WeDirect(
         val seen = found.map { it.optString("offerEnName") }
         diag.add("offers", "count" to found.size, "names" to seen.joinToString(" | ").take(400),
             "offer_fields" to keysOf(found.firstOrNull()), "shape" to shape.joinToString(" ").take(450))
-        for (off in found) {
-            if (off.optString("offerEnName").trim().equals(name.trim(), true))
-                return Pair(off.optString("offerId"), off.optDouble("price", 0.0) / 10000.0)
+        // نفس طريقة المتصفح: الاسم المتسجل جزء من اسم الباقة عند WE
+        // («Giga tank 2000 GB» ↔ «Giga tank 2000 GB - 30 days»). لازم باقة واحدة بس تطابق، والسعر بيتراجع بعدها.
+        val want = name.trim().lowercase()
+        val exact = found.filter { it.optString("offerEnName").trim().lowercase() == want }
+        val match = exact.ifEmpty { found.filter { it.optString("offerEnName").trim().lowercase().startsWith(want) } }
+        if (match.size > 1) throw DirectPre("فيه ${match.size} باقات اسمها بيبدأ بـ «$name» — اكتب الاسم كامل في الإعدادات")
+        match.firstOrNull()?.let { off ->
+            diag.add("offer-pick", "name" to off.optString("offerEnName"), "price" to off.optDouble("price", 0.0) / 10000.0)
+            return Pair(off.optString("offerId"), off.optDouble("price", 0.0) / 10000.0)
         }
         throw DirectPre("مش لاقي باقة «$name» في قايمة الباقات")
     }
