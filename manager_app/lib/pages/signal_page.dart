@@ -280,7 +280,8 @@ class _SignalPageState extends State<SignalPage> {
                       title: Text('${s['hostname'] ?? s['ip'] ?? '—'}'),
                       subtitle: Text('إشارة ${_sigTxt(s['signal'], s['ch'])}\n'
                           'الطرف التاني ${_sigTxt(s['rsignal'], s['rch'])}\n'
-                          'SNR ${_n(s['snr'])}  •  جودة ${_n(s['dl_score'])}↓ ${_n(s['ul_score'])}↑'),
+                          'SNR ${_n(s['snr'])}  •  جودة ${_n(s['dl_score'])}↓ ${_n(s['ul_score'])}↑\n'
+                          'سعة القناة: ${_n(s['dl_mbps'])}↓ ${_n(s['ul_mbps'])}↑ ميجا'),
                     ),
                 ],
               ),
@@ -290,9 +291,10 @@ class _SignalPageState extends State<SignalPage> {
           Text('الإشارة: ${_sigTxt(loc['signal'], loc['ch'])}'),
           Text('الطرف التاني: ${_sigTxt(rem['signal'], rem['ch'])}'),
           Text('SNR: ${_n(loc['snr'])} / ${_n(rem['snr'])}   •   جودة الوصلة: ${_n(link['dl_score'])}↓ ${_n(link['ul_score'])}↑'),
-          if (link['dl_mbps'] != null)
-            Text('السعة: ${_n(link['dl_mbps'])}↓ ${_n(link['ul_mbps'])}↑ ميجا',
-                style: const TextStyle(color: kMuted, fontSize: 12)),
+        ],
+        if (data != null && _capOf(isAp, link, stations) != null) ...[
+          const SizedBox(height: 8),
+          _capRow(_capOf(isAp, link, stations)!),
         ],
         if (data != null && (link['tx_mbps'] != null || link['rx_mbps'] != null)) ...[
           const SizedBox(height: 8),
@@ -310,6 +312,45 @@ class _SignalPageState extends State<SignalPage> {
         ],
         const SizedBox(height: 4),
         Text('آخر فحص ${_ago(d['checked_at'], _d?['server_time'])}', style: const TextStyle(color: kMuted, fontSize: 11)),
+      ]),
+    );
+  }
+
+  /// سعة القناة (قوة الربط): dl_capacity / ul_capacity من status.cgi — زي الدواير في صفحة الجهاز.
+  /// dl = من الإرسال للمستقبل، ul = من المستقبل للإرسال. على جهاز إرسال عليه مستقبل واحد بناخد بتاعه.
+  Map? _capOf(bool isAp, Map link, List<Map> stations) {
+    if (!isAp) return link['dl_mbps'] == null && link['ul_mbps'] == null ? null : link;
+    if (stations.length != 1) return null; // أكتر من مستقبل: كل واحد سعته في قايمة المستقبلين
+    final s = stations.first;
+    return s['dl_mbps'] == null && s['ul_mbps'] == null ? null : s;
+  }
+
+  Widget _capRow(Map c) {
+    Widget cell(String label, dynamic v) => Expanded(
+          child: Column(children: [
+            Text(label, style: const TextStyle(color: kMuted, fontSize: 11.5)),
+            Text(_n(v, ' ميجا'), style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 18, fontWeight: FontWeight.bold)),
+          ]),
+        );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF38BDF8).withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.35)),
+      ),
+      child: Column(children: [
+        const Row(children: [
+          Icon(Icons.speed, color: Color(0xFF38BDF8), size: 18),
+          SizedBox(width: 6),
+          Text('سعة القناة (قوة الربط)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        ]),
+        const SizedBox(height: 4),
+        Row(children: [
+          cell('للمستقبل ↓', c['dl_mbps']),
+          Container(width: 1, height: 30, color: kMuted.withValues(alpha: 0.3)),
+          cell('للإرسال ↑', c['ul_mbps']),
+        ]),
       ]),
     );
   }
