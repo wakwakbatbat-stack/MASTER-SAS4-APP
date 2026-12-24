@@ -16,7 +16,7 @@ class ManagerUpdate {
 
   static Future<void> check(BuildContext context, {bool manual = false}) async {
     if (_checking) return;
-    if (!manual && _last != null && DateTime.now().difference(_last!) < const Duration(hours: 3)) return;
+    if (!manual) return; // التحديث يدوي بس — المدير بيدخل يعمله بنفسه
     _checking = true;
     _last = DateTime.now();
     try {

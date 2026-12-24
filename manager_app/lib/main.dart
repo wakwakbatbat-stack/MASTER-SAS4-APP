@@ -14,7 +14,6 @@ import 'pages/tickets_page.dart';
 import 'pages/users_page.dart';
 import 'pages/we_page.dart';
 import 'pages/signal_page.dart';
-import 'update_service.dart';
 
 const kPrimary = Color(0xFF171B24);
 const kAccent = Color(0xFF10B981);
@@ -113,8 +112,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _flush();
-    // تحديث برنامج المدير من السيرفر (كل 3 ساعات بالكتير)
-    Future.delayed(const Duration(seconds: 4), () { if (mounted) ManagerUpdate.check(context); });
+    // تحديث برنامج المدير: يدوي بس (الإعدادات ← تحديث برنامج المدير) — طلب المدير 2026-12-24
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => _flush());
     // لما الشبكة تتغير (واي فاي ↔ داتا) نعيد اختيار العنوان
     _net = Connectivity().onConnectivityChanged.listen((_) {
