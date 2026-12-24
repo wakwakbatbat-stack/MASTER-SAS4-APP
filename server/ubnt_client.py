@@ -13,7 +13,7 @@
   wireless.sta[0].remote.{hostname, platform, signal, noisefloor, cpuload, uptime, mode, ipaddr[]}
 
 ملاحظات:
-  * وحدة السعة (capacity) والـ throughput مفترضة kbps (692000 ≈ 692 ميجا) — قارنها بصفحة الجهاز.
+  * وحدة السعة (capacity) والـ throughput = kbps — اتأكدت 2026-12-24: throughput.rx 7941 ↔ الصفحة 7.76–8.41 Mbps.
   * على الـ Station: sta[0] هو الـ AP (والإشارة هي اللي الـ Station بيستقبلها)، و remote هو الـ AP نفسه.
     على الـ AP (ap-ptp) المفروض sta[0] يكون الـ Station بنفس الحقول — ده لسه ماتجربش على جهاز AP.
   * مفيش أي حاجة بتتحدد من تخمين: لو حقل ناقص بيرجع None وماعندناش افتراض.
@@ -108,6 +108,19 @@ def _mbps(v):
     return None if v is None else round(v / 1000.0, 1)
 
 
+def chains(p):
+    """إشارة كل سلسلة (chain) زي صفحة الجهاز: «-49 (-53 / -52) Δ1 dBm».
+    متطابقة مع الصفحة على 8 قراءات حقيقية: chain dBm = chainrssi[i] + (signal - rssi)، Δ = الفرق بين أول سلسلتين.
+    السلسلة اللي قيمتها 0 مش موجودة (الجهاز 2x2)."""
+    sig, rssi, cr = _num(p.get("signal")), _num(p.get("rssi")), p.get("chainrssi")
+    if sig is None or rssi is None or not isinstance(cr, list):
+        return None
+    vals = [int(round(_num(v) + sig - rssi)) for v in cr if _num(v)]
+    if not vals:
+        return None
+    return {"chains": vals, "delta": abs(vals[0] - vals[1]) if len(vals) > 1 else None}
+
+
 def _snr(signal, noise):
     return None if signal is None or noise is None else int(round(signal - noise))
 
@@ -152,6 +165,7 @@ def _peer_summary(p, noisef=None):
     return {"hostname": rem.get("hostname"), "model": rem.get("platform"),
             "ip": (rip[0] if isinstance(rip, list) and rip else p.get("lastip")),
             "signal": sig, "snr": _snr(sig, noise), "rsignal": rsig, "rsnr": _snr(rsig, rnoise),
+            "ch": chains(p), "rch": chains(rem),
             "dl_score": _num(p.get("dl_linkscore")), "ul_score": _num(p.get("ul_linkscore")),
             "dl_mbps": _mbps(p.get("dl_capacity")), "ul_mbps": _mbps(p.get("ul_capacity"))}
 
@@ -180,11 +194,11 @@ def summarize(st):
             "distance": _num(wl.get("distance")),
         },
         "peers": len(sta),
-        "local": {"signal": sig, "noise": noise, "snr": _snr(sig, noise)},
+        "local": {"signal": sig, "noise": noise, "snr": _snr(sig, noise), "ch": chains(peer)},
         "remote": {
             "hostname": rem.get("hostname"), "model": rem.get("platform"), "mode": rem.get("mode"),
             "ip": (rip[0] if isinstance(rip, list) and rip else peer.get("lastip")),
-            "signal": rsig, "noise": rnoise, "snr": _snr(rsig, rnoise),
+            "signal": rsig, "noise": rnoise, "snr": _snr(rsig, rnoise), "ch": chains(rem),
             "cpu": _num(rem.get("cpuload")), "uptime": _num(rem.get("uptime")),
         } if rem else None,
         "link": {

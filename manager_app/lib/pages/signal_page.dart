@@ -20,6 +20,17 @@ String _n(dynamic v, [String unit = '']) {
   return '${d == d.roundToDouble() ? d.toInt() : d.toStringAsFixed(1)}$unit';
 }
 
+/// زي صفحة الجهاز: «-49 (-53 / -52) Δ1 dBm» — Δ = الفرق بين السلسلتين (الكابلين/الاستقطابين).
+String _sigTxt(dynamic sig, dynamic ch) {
+  if (sig == null) return '—';
+  final c = ch is Map ? ((ch['chains'] as List?) ?? []) : [];
+  final parts = StringBuffer(_n(sig));
+  if (c.isNotEmpty) parts.write(' (${c.join(' / ')})');
+  if (ch is Map && ch['delta'] != null) parts.write(' Δ${ch['delta']}');
+  parts.write(' dBm');
+  return parts.toString();
+}
+
 String _ago(dynamic at, dynamic server) {
   if (at == null) return 'لسه';
   final s = ((server ?? 0) as num).toInt() - (at as num).toInt();
@@ -267,7 +278,8 @@ class _SignalPageState extends State<SignalPage> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       title: Text('${s['hostname'] ?? s['ip'] ?? '—'}'),
-                      subtitle: Text('إشارة ${_n(s['signal'], ' dBm')} / ${_n(s['rsignal'], ' dBm')}  •  '
+                      subtitle: Text('إشارة ${_sigTxt(s['signal'], s['ch'])}\n'
+                          'الطرف التاني ${_sigTxt(s['rsignal'], s['rch'])}\n'
                           'SNR ${_n(s['snr'])}  •  جودة ${_n(s['dl_score'])}↓ ${_n(s['ul_score'])}↑'),
                     ),
                 ],
@@ -275,7 +287,8 @@ class _SignalPageState extends State<SignalPage> {
             ),
         ],
         if (data != null && !isAp) ...[
-          Text('الإشارة: ${_n(loc['signal'], ' dBm')}  /  الطرف التاني ${_n(rem['signal'], ' dBm')}'),
+          Text('الإشارة: ${_sigTxt(loc['signal'], loc['ch'])}'),
+          Text('الطرف التاني: ${_sigTxt(rem['signal'], rem['ch'])}'),
           Text('SNR: ${_n(loc['snr'])} / ${_n(rem['snr'])}   •   جودة الوصلة: ${_n(link['dl_score'])}↓ ${_n(link['ul_score'])}↑'),
           if (link['dl_mbps'] != null)
             Text('السعة: ${_n(link['dl_mbps'])}↓ ${_n(link['ul_mbps'])}↑ ميجا',
