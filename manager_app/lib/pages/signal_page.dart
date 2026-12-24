@@ -281,6 +281,10 @@ class _SignalPageState extends State<SignalPage> {
             Text('السعة: ${_n(link['dl_mbps'])}↓ ${_n(link['ul_mbps'])}↑ ميجا',
                 style: const TextStyle(color: kMuted, fontSize: 12)),
         ],
+        if (data != null && (link['tx_mbps'] != null || link['rx_mbps'] != null)) ...[
+          const SizedBox(height: 8),
+          _speedRow(link),
+        ],
         const SizedBox(height: 6),
         _lanLine(d),
         if (reasons.isNotEmpty && lv != 'ok') ...[
@@ -295,6 +299,36 @@ class _SignalPageState extends State<SignalPage> {
         Text('آخر فحص ${_ago(d['checked_at'], _d?['server_time'])}', style: const TextStyle(color: kMuted, fontSize: 11)),
       ]),
     );
+  }
+
+  /// السرعة الحالية اللي ماشية على الجهاز (wireless.throughput من status.cgi) — من ناحية الجهاز نفسه:
+  /// الرفع = اللي الجهاز بيبعته (TX)، التحميل = اللي بيستقبله (RX).
+  Widget _speedRow(Map link) {
+    Widget chip(IconData ic, Color c, String label, dynamic v) => Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+            decoration: BoxDecoration(
+              color: c.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.withValues(alpha: 0.35)),
+            ),
+            child: Row(children: [
+              Icon(ic, color: c, size: 22),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(label, style: const TextStyle(color: kMuted, fontSize: 11.5)),
+                  Text(_n(v, ' ميجا'), style: TextStyle(color: c, fontSize: 16, fontWeight: FontWeight.bold)),
+                ]),
+              ),
+            ]),
+          ),
+        );
+    return Row(children: [
+      chip(Icons.arrow_downward, kAccent, 'التحميل (RX)', link['rx_mbps']),
+      const SizedBox(width: 8),
+      chip(Icons.arrow_upward, kStYellow, 'الرفع (TX)', link['tx_mbps']),
+    ]);
   }
 
   Widget _logCard() {
