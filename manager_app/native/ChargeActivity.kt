@@ -733,7 +733,7 @@ window.__M = M; })();"""
             lastId?.let { if (wrong) try { ChargeApi.call(ctx, "POST", "/api/agent/captcha/$it/result", JSONObject().put("ok", false), 60000) } catch (e: Exception) { } }
             a.showCaptcha(png)
             a.localCode.clear()
-            val data = "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP)
+            val data = "data:image/jpeg;base64," + Base64.encodeToString(forTelegram(png), Base64.NO_WRAP)
             val cid = try {
                 ChargeApi.call(ctx, "POST", "/api/agent/captcha", JSONObject().put("image", data).put("wrong", wrong), 90000).optString("id")
             } catch (e: Exception) { log("مقدرتش أبعت الكابتشا على تيليجرام: ${e.message} — اكتبها على الشاشة"); "" }
@@ -762,6 +762,23 @@ window.__M = M; })();"""
                 poller?.interrupt()
             }
         }
+
+        /** تيليجرام بيقص الصور العريضة جدًا في المعاينة (الكابتشا كانت بتتقص من الشمال):
+         *  نكبّر الصورة ×2 ونحطها في نص خلفية بيضا بنسبة 4:3 تقريبًا — من غير ما نغيّر الصورة نفسها. */
+        private fun forTelegram(src: ByteArray): ByteArray = try {
+            val b = android.graphics.BitmapFactory.decodeByteArray(src, 0, src.size) ?: throw Exception("decode")
+            val sc = if (b.width < 500) 2f else 1f
+            val w = (b.width * sc).toInt(); val h = (b.height * sc).toInt()
+            val cw = w + 80; val ch = maxOf(h + 80, (cw * 0.75f).toInt())
+            val out = android.graphics.Bitmap.createBitmap(cw, ch, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(out)
+            c.drawColor(android.graphics.Color.WHITE)
+            val dst = android.graphics.Rect((cw - w) / 2, (ch - h) / 2, (cw - w) / 2 + w, (ch - h) / 2 + h)
+            c.drawBitmap(b, null, dst, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            val bo = java.io.ByteArrayOutputStream()
+            out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, bo)
+            bo.toByteArray()
+        } catch (e: Exception) { src }
 
         fun done(ok: Boolean) {
             lastId?.let { try { ChargeApi.call(ctx, "POST", "/api/agent/captcha/$it/result", JSONObject().put("ok", ok), 60000) } catch (e: Exception) { } }
