@@ -4070,8 +4070,10 @@ def _sig_radio_info(cl):
     cfg = _ub.parse_cfg(raw)
     reg = _ub.parse_regdomain(cl.regdomain())
     wl = st.get("wireless") or {}
-    cur = {"chanbw": _ub._num(cfg.get("radio.1.chanbw")), "control": _ub._num(cfg.get("radio.1.freq")),
-           "center": _ub._num(cfg.get("radio.1.center.1.freq")), "ieee_mode": cfg.get("radio.1.ieee_mode"),
+    def _i(k):
+        v = _ub._num(cfg.get(k))
+        return None if v is None else int(v)
+    cur = {"chanbw": _i("radio.1.chanbw"), "control": _i("radio.1.freq"), "center": _i("radio.1.center.1.freq"), "ieee_mode": cfg.get("radio.1.ieee_mode"),
            "mode": wl.get("mode"), "stations": len(wl.get("sta") or [])}
     return st, raw, cfg, reg, cur
 

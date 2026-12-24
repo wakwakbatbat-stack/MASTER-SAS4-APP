@@ -66,6 +66,8 @@ class Ubnt:
             raise UbntError("خطأ اتصال: %s" % e.__class__.__name__)
         if r.status_code != 200 or not self.s.cookies:
             raise UbntError("الجهاز رفض الدخول (HTTP %s) — راجع اليوزر والباسورد" % r.status_code)
+        # AirOS 8 بيرجّع X-CSRF-ID مع الدخول؛ القراية (GET) شغالة من غيره، بس writecfg رجّع 403 من غيره (2026-12-24)
+        self.csrf = r.headers.get("X-CSRF-ID")
         self.logged_in = True
 
     def status(self):
@@ -350,7 +352,9 @@ def _ub_req(self, method, path, data=None, as_json=False):
         if not self.logged_in:
             self.login()
         try:
-            r = self.s.request(method, self._url(path), data=data, timeout=self.timeout, allow_redirects=False)
+            hdr = {"X-CSRF-ID": self.csrf} if getattr(self, "csrf", None) else {}
+            r = self.s.request(method, self._url(path), data=data, headers=hdr, timeout=self.timeout,
+                               allow_redirects=False)
         except requests.exceptions.Timeout:
             raise UbntError("الجهاز مابيردش (انتهت المهلة)")
         except requests.exceptions.RequestException as e:
@@ -359,7 +363,8 @@ def _ub_req(self, method, path, data=None, as_json=False):
             self.logged_in = False
             continue
         if r.status_code != 200:
-            raise UbntError("%s رجّع HTTP %s" % (path, r.status_code))
+            raise UbntError("%s رجّع HTTP %s%s" % (path, r.status_code,
+                                                  "" if getattr(self, "csrf", None) else " (مفيش X-CSRF-ID من الدخول)"))
         if as_json:
             try:
                 return r.json()
