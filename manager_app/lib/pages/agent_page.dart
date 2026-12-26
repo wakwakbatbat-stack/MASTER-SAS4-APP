@@ -440,8 +440,8 @@ class _AgentPageState extends State<AgentPage> {
                 _phoneCard(),
                 _otpCard(),
                 _settingsCard(d),
-                _modeCard(d),
                 _orderCard(d),
+                _diagButton(),
                 _groupsCard(),
                 _historyCard(d),
               ]),
@@ -709,33 +709,13 @@ class _AgentPageState extends State<AgentPage> {
     );
   }
 
-  /// طريقة الشحن: مباشر (طلبات WE من غير متصفح) / المتصفح / تلقائي (مباشر ولو وقف قبل الدفع يكمّل بالمتصفح)
-  Widget _modeCard(Map d) {
-    final mode = '${(d['settings'] as Map?)?['pay_mode'] ?? 'auto'}';
-    Widget opt(String v, String t, String sub) => RadioListTile<String>(
-          value: v,
-          groupValue: mode,
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text(t),
-          subtitle: Text(sub, style: const TextStyle(color: kMuted, fontSize: 12)),
-          onChanged: _busy ? null : (x) => _put({'pay_mode': x}, ok: 'اتحفظت طريقة الشحن'),
-        );
-    return CardBox(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const Text('طريقة الشحن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-        opt('auto', 'تلقائي (مقترح)', 'يجرب المباشر، ولو وقف قبل أي دفع يكمّل بالمتصفح'),
-        opt('direct', 'مباشر بس', 'طلبات WE من غير ما يفتح الموقع — صفحة البنك بس بتفتح'),
-        opt('browser', 'المتصفح بس', 'الطريقة القديمة: يفتح موقع my.te.eg ويدوس'),
-        const SizedBox(height: 4),
-        OutlinedButton.icon(
+  Widget _diagButton() => CardBox(
+        child: OutlinedButton.icon(
           onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _DiagPage())),
           icon: const Icon(Icons.bug_report_outlined),
-          label: const Text('سجل التشخيص (آخر العمليات)'),
+          label: const Text('سجل التشخيص (آخر عمليات الشحن)'),
         ),
-      ]),
-    );
-  }
+      );
 
   Widget _groupsCard() {
     return CardBox(

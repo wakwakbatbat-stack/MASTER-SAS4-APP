@@ -4681,7 +4681,7 @@ def _ag_job_payload(job):
             "we_number": (_we_get().get("we_number") or ""), "we_acct": _we_acct_id(), "stop": bool(job.get("stop")),
             "topup": ({"amount": job.get("amount"), "slot": job.get("slot")} if job.get("kind") == "topup" else None),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
-            "pay_mode": cfg.get("ag_pay_mode") or "auto",
+            "pay_mode": "browser",
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
 
@@ -4981,7 +4981,7 @@ def _ag_view():
             "month_max": _ag_int(cfg, "ag_month_max"), "offer_name": cfg["ag_offer_name"],
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": _ag_jget(cfg, "ag_pay_order", []),
             "card_month_max": _ag_jget(cfg, "ag_card_month_max", {}), "ai": cfg["ag_ai"] == "1",
-            "pay_mode": cfg.get("ag_pay_mode") or "auto",
+            "pay_mode": "browser",
             "paired": bool(cfg.get("ag_key_hash")), "cap_groups": _ag_jget(cfg, "tg_cap_groups", []),
         },
         "agent": {"online": _ag_online(st), "last_seen": st.get("last_seen"), "version": st.get("version"),

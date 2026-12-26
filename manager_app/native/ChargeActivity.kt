@@ -308,7 +308,8 @@ window.__M = M; })();"""
 
     // ------------------------------------------------------------------ الطريقتين: مباشر (طلبات WE) أو المتصفح
     val diag = ChargeDiag()
-    private val payMode = job.optString("pay_mode", "auto").ifEmpty { "auto" }
+    // طلب المدير 2026-12-26: الشحن بالمتصفح بس (الطريقة المباشرة اتشالت من الاختيارات)
+    private val payMode = "browser"
     private var direct: WeDirect? = null
     private var browserReady = false
     private var weNumber = ""
