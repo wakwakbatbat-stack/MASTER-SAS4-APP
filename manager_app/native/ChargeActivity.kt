@@ -735,7 +735,29 @@ window.__M = M; })();"""
         log("الباقة «$name» موجودة بـ ${fmt(p)} جنيه ✓")
         if (test) return Pair("تجربة (مباشر): الباقة والسعر اتأكدوا — مااشتريتش", null)
         checkStop()
-        try { d.buy(offerId) } catch (e: DirectPre) { throw FlowError("${e.message} — مااشتريتش") }
+        val before = try { ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", Double.NaN) } catch (e: Exception) { Double.NaN }
+        try { d.buy(offerId) } catch (e: DirectPre) { throw FlowError("${e.message} — مااشتريتش") } catch (e: Uncertain) {
+            // رد الشراء مش واضح (زي 500 في 20ms) → نحكم بالرصيد الحقيقي من السيرفر: الشراء بيخصم سعر الباقة
+            if (before.isNaN()) throw e
+            var now = Double.NaN
+            for (i in 1..3) {
+                pause(15000)
+                now = try { ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", Double.NaN) } catch (x: Exception) { Double.NaN }
+                diag.add("buy-verify", "try" to i, "before" to before, "now" to now)
+                if (!now.isNaN() && now <= before - price + 1) { log("الرصيد نزل من ${fmt(before)} لـ ${fmt(now)} — الشراء تم ✓"); return Pair("اتشحنت من الرصيد (مباشر، اتأكد بالرصيد)", null) }
+            }
+            if (now.isNaN() || now < before - 1) throw e          // الرصيد اتغير بشكل مش مفهوم → نفضل «مش متأكد»
+            // الرصيد زي ما هو بعد 45 ثانية → WE مااشتراش
+            log("WE رفض طلب الشراء المباشر والرصيد زي ما هو (${fmt(now)}) — مااشتراش")
+            // أمان: نكمّل بالمتصفح بس لو الرصيد مايكفيش باقتين — يعني لو الأولى كانت اتشرت متأخر، التانية مستحيل تتخصم
+            if (payMode == "auto" && before < 2 * price) {
+                log("هشتري بالمتصفح"); diag.add("fallback", "at" to "شراء الباقة", "why" to "500 والرصيد مااتخصمش")
+                direct = null; modeUsed = "auto→browser"
+                browserLogin()
+                return buyAddon(name, price, false)
+            }
+            throw FlowError("WE رفض شراء الباقة بالطريقة المباشرة والرصيد مااتخصمش — اشتري بالمتصفح أو بإيدك")
+        }
         return Pair("اتشحنت من الرصيد (مباشر)", null)
     }
 
