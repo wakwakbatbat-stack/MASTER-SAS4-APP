@@ -4380,6 +4380,7 @@ _AG_DEFAULTS = {
     "ag_offer_price": "2000",   # جنيه — لو السعر في الصفحة مختلف مايشتريش
     "ag_pay_order": '["balance","card1","card2"]',
     "ag_pay_mode": "auto",      # auto: مباشر وبعدين المتصفح | direct: مباشر بس | browser: المتصفح بس
+    "ag_charge_hidden": "0",    # 1 = الشحن خفي (المتصفح مايظهرش على شاشة موبايل الشحن) | 0 = ظاهر فوق القفل
     "ag_card_month_max": "{}",  # {"card1": 4000} جنيه في الشهر لكل كارت (0/فاضي = من غير حد)
     "ag_ai": "1",               # الاستعانة بالـ AI لو الصفحة اتغيرت
     "ag_key_hash": "",          # بصمة مفتاح الربط (المفتاح نفسه مايتحفظش)
@@ -4681,7 +4682,7 @@ def _ag_job_payload(job):
             "we_number": (_we_get().get("we_number") or ""), "we_acct": _we_acct_id(), "stop": bool(job.get("stop")),
             "topup": ({"amount": job.get("amount"), "slot": job.get("slot")} if job.get("kind") == "topup" else None),
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": order, "card_allow": allow,
-            "pay_mode": "browser",
+            "pay_mode": "browser", "hidden": cfg.get("ag_charge_hidden") == "1",
             "ai": cfg["ag_ai"] == "1", "balance": lq.get("bal"), "remaining_gb": lq.get("rem")}
 
 
@@ -4981,7 +4982,7 @@ def _ag_view():
             "month_max": _ag_int(cfg, "ag_month_max"), "offer_name": cfg["ag_offer_name"],
             "offer_price": float(cfg["ag_offer_price"] or 0), "pay_order": _ag_jget(cfg, "ag_pay_order", []),
             "card_month_max": _ag_jget(cfg, "ag_card_month_max", {}), "ai": cfg["ag_ai"] == "1",
-            "pay_mode": "browser",
+            "pay_mode": "browser", "hidden": cfg.get("ag_charge_hidden") == "1",
             "paired": bool(cfg.get("ag_key_hash")), "cap_groups": _ag_jget(cfg, "tg_cap_groups", []),
         },
         "agent": {"online": _ag_online(st), "last_seen": st.get("last_seen"), "version": st.get("version"),
@@ -5010,6 +5011,7 @@ class AgentSettingsIn(BaseModel):
     ai: Optional[bool] = None
     cap_groups: Optional[list] = None
     pay_mode: Optional[str] = None
+    hidden: Optional[bool] = None
 
 
 @app.put("/api/manager/agent/settings", dependencies=[Depends(manager_auth)])
@@ -5041,6 +5043,8 @@ def manager_agent_settings(body: AgentSettingsIn):
         if body.pay_mode not in ("auto", "direct", "browser"):
             raise HTTPException(400, "طريقة الشحن: auto أو direct أو browser")
         kv["ag_pay_mode"] = body.pay_mode
+    if body.hidden is not None:
+        kv["ag_charge_hidden"] = "1" if body.hidden else "0"
     if body.pay_order is not None:
         order = []
         for x in body.pay_order:

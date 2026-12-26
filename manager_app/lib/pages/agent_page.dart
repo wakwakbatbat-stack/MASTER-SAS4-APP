@@ -441,6 +441,7 @@ class _AgentPageState extends State<AgentPage> {
                 _otpCard(),
                 _settingsCard(d),
                 _orderCard(d),
+                _hiddenCard(d),
                 _diagButton(),
                 _groupsCard(),
                 _historyCard(d),
@@ -705,6 +706,28 @@ class _AgentPageState extends State<AgentPage> {
         ]),
         const SizedBox(height: 6),
         FilledButton(onPressed: _busy ? null : _saveAll, child: const Text('حفظ الترتيب')),
+      ]),
+    );
+  }
+
+  /// شحن خفي ولا ظاهر على شاشة موبايل الشحن
+  Widget _hiddenCard(Map d) {
+    final hidden = (d['settings'] as Map?)?['hidden'] == true;
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SwitchListTile(
+          value: hidden,
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('شحن خفي (المتصفح مايظهرش)'),
+          subtitle: Text(
+            hidden
+                ? 'الشحن بيتم في الخلفية من غير ما ينوّر الموبايل. بس لو WE طلب كابتشا، الشاشة هتظهر عشان تكتبها.'
+                : 'المتصفح بيظهر فوق شاشة القفل وإنت شايف كل خطوة.',
+            style: const TextStyle(color: kMuted, fontSize: 12),
+          ),
+          onChanged: _busy ? null : (v) => _put({'hidden': v}, ok: v ? 'الشحن بقى خفي' : 'الشحن بقى ظاهر'),
+        ),
       ]),
     );
   }

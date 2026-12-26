@@ -57,20 +57,30 @@ class ChargeActivity : Activity() {
     @Volatile var offsite = false
     @Volatile var otpMode = false   // وقت خطوة OTP بس: مسموح بصفحة تأكيد البنك (https)
     private var flowThread: Thread? = null
+    @Volatile var hidden = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // فوق شاشة القفل + الشاشة منورة طول الشحن
-        if (Build.VERSION.SDK_INT >= 27) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
+        // خفي: المتصفح يشتغل من غير ما يظهر على الشاشة ولا ينوّر الموبايل (طلب المدير 2026-12-26).
+        // بنخلي نافذة صغيرة شفافة في الركن — الـ WebView يفضل شغّال (الأكتفيتي resumed) من غير ما الصفحة تبان.
+        hidden = ChargeJob.job?.optBoolean("hidden") == true
+        if (hidden) {
+            // الكابتشا محتاجة الشاشة تظهر — لو جت، بنطلّع النافذة مؤقتًا (showForCaptcha)
+            window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            applyHidden(true)
         } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            // فوق شاشة القفل + الشاشة منورة طول الشحن
+            if (Build.VERSION.SDK_INT >= 27) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            } else {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            try { (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).let { if (!it.isKeyguardSecure && Build.VERSION.SDK_INT >= 26) it.requestDismissKeyguard(this, null) } } catch (e: Exception) { }
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        try { (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).let { if (!it.isKeyguardSecure && Build.VERSION.SDK_INT >= 26) it.requestDismissKeyguard(this, null) } } catch (e: Exception) { }
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(16, 16, 16, 8); gravity = Gravity.CENTER_VERTICAL }
@@ -204,9 +214,32 @@ class ChargeActivity : Activity() {
 
     fun log(msg: String) = ChargeStore.log(applicationContext, msg)
 
+    /** الوضع الخفي: نافذة 1×1 شفافة في الركن — الصفحة شغّالة من غير ما تبان ولا تنوّر الموبايل */
+    fun applyHidden(on: Boolean) {
+        ui.post {
+            val lp = window.attributes
+            if (on) {
+                lp.width = 1; lp.height = 1; lp.x = 0; lp.y = 0
+                lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                lp.alpha = 0f; lp.dimAmount = 0f
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            } else {
+                lp.width = WindowManager.LayoutParams.MATCH_PARENT; lp.height = WindowManager.LayoutParams.MATCH_PARENT
+                lp.alpha = 1f
+                if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                try { (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).let { if (!it.isKeyguardSecure && Build.VERSION.SDK_INT >= 26) it.requestDismissKeyguard(this, null) } } catch (e: Exception) { }
+            }
+            window.attributes = lp
+        }
+    }
+
     fun showCaptcha(png: ByteArray?) {
         ui.post {
-            if (png == null) { capPanel.visibility = View.GONE; return@post }
+            if (png == null) { capPanel.visibility = View.GONE; if (hidden) applyHidden(true); return@post }
+            if (hidden) applyHidden(false)   // الكابتشا محتاجة المدير يشوفها ويكتبها
             capImg.setImageBitmap(BitmapFactory.decodeByteArray(png, 0, png.size))
             capPanel.visibility = View.VISIBLE
             capInput.requestFocus()
