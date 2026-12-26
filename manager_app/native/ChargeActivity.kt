@@ -727,38 +727,22 @@ window.__M = M; })();"""
 
     /** شراء الباقة: المباشر يدوّر عليها بالاسم ويتأكد من السعر قبل ما يشتري */
     private fun doBuy(name: String, price: Double, test: Boolean): Pair<String, String?> {
-        val d = direct ?: return buyAddon(name, price, test)
+        if (direct == null) return buyAddon(name, price, test)
         val found = viaMode("قايمة الباقات", { Pair(it.findOffer(weNumber, name), true) }, { Pair(Pair("", 0.0), false) })
         if (!found.second) return buyAddon(name, price, test)       // رجعنا للمتصفح
         val (offerId, p) = found.first
         if (Math.abs(p - price) > 0.01) throw FlowError("سعر «$name» عند WE ${fmt(p)} جنيه مش ${fmt(price)} — مش هشتري")
         log("الباقة «$name» موجودة بـ ${fmt(p)} جنيه ✓")
         if (test) return Pair("تجربة (مباشر): الباقة والسعر اتأكدوا — مااشتريتش", null)
+        // الشراء نفسه بالمتصفح دايمًا: طلب الموقع الحقيقي (site-order 2026-12-26) بيتبعت معاه هيدرز توقيع
+        // (deviceId, x-client-time, reqHeaderSign, reqBodySign, whiteReq*Sign) بيعملها كود الموقع نفسه.
+        // من غيرها WE بيرد 500. مش هنقلّد التوقيع ده من برة الموقع — ده التفاف على حماية WE — فالشراء بيتعمل
+        // من صفحة الموقع نفسها، والطريقة المباشرة بتفضل للدخول والكروت والدفع (دول شغالين من غير توقيع).
         checkStop()
-        val before = try { ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", Double.NaN) } catch (e: Exception) { Double.NaN }
-        try { d.buy(offerId) } catch (e: DirectPre) { throw FlowError("${e.message} — مااشتريتش") } catch (e: Uncertain) {
-            // رد الشراء مش واضح (زي 500 في 20ms) → نحكم بالرصيد الحقيقي من السيرفر: الشراء بيخصم سعر الباقة
-            if (before.isNaN()) throw e
-            var now = Double.NaN
-            for (i in 1..3) {
-                pause(15000)
-                now = try { ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", Double.NaN) } catch (x: Exception) { Double.NaN }
-                diag.add("buy-verify", "try" to i, "before" to before, "now" to now)
-                if (!now.isNaN() && now <= before - price + 1) { log("الرصيد نزل من ${fmt(before)} لـ ${fmt(now)} — الشراء تم ✓"); return Pair("اتشحنت من الرصيد (مباشر، اتأكد بالرصيد)", null) }
-            }
-            if (now.isNaN() || now < before - 1) throw e          // الرصيد اتغير بشكل مش مفهوم → نفضل «مش متأكد»
-            // الرصيد زي ما هو بعد 45 ثانية → WE مااشتراش
-            log("WE رفض طلب الشراء المباشر والرصيد زي ما هو (${fmt(now)}) — مااشتراش")
-            // أمان: نكمّل بالمتصفح بس لو الرصيد مايكفيش باقتين — يعني لو الأولى كانت اتشرت متأخر، التانية مستحيل تتخصم
-            if (payMode == "auto" && before < 2 * price) {
-                log("هشتري بالمتصفح"); diag.add("fallback", "at" to "شراء الباقة", "why" to "500 والرصيد مااتخصمش")
-                direct = null; modeUsed = "auto→browser"
-                browserLogin()
-                return buyAddon(name, price, false)
-            }
-            throw FlowError("WE رفض شراء الباقة بالطريقة المباشرة والرصيد مااتخصمش — اشتري بالمتصفح أو بإيدك")
-        }
-        return Pair("اتشحنت من الرصيد (مباشر)", null)
+        log("الشراء هيتعمل من صفحة الموقع (WE بيطلب توقيع الموقع على طلب الشراء)")
+        diag.add("buy-via", "how" to "browser", "why" to "orderCommit needs site-signed headers")
+        browserLogin()
+        return buyAddon(name, price, false)
     }
 
     private fun fmt(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else String.format(java.util.Locale.US, "%.2f", d)
