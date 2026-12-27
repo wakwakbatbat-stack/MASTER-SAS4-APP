@@ -341,6 +341,18 @@ M.setq = (el, v) => { const p = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.
 M.set = (el, v) => { el.focus(); const p = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true})); return el.value === v; };
+// كتابة حرف حرف بالأوامر (من غير كيبورد ولا إحداثيات) — صفحات البنك بتفعّل زرار التأكيد مع كل حرف keydown/input
+M.typeInto = (el, text) => { if (!el) return false; el.scrollIntoView({block:'center'}); el.focus();
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setv = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setv.call(el, ''); el.dispatchEvent(new Event('input', {bubbles:true}));
+  for (const ch of String(text)) { const kc = 'Digit' + ch, key = ch;
+    el.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true, key:key, code:kc}));
+    el.dispatchEvent(new KeyboardEvent('keypress', {bubbles:true, key:key, code:kc}));
+    setv.call(el, el.value + ch); el.dispatchEvent(new Event('input', {bubbles:true}));
+    el.dispatchEvent(new KeyboardEvent('keyup', {bubbles:true, key:key, code:kc})); }
+  el.dispatchEvent(new Event('change', {bubbles:true})); el.dispatchEvent(new Event('blur', {bubbles:true}));
+  return el.value === String(text); };
 M.rect = el => { if (!el) return null; el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect();
   const vv = window.visualViewport; const vw = vv ? vv.width : window.innerWidth; const vh = vv ? vv.height : window.innerHeight;
   const cx = r.left + r.width / 2; let cy = r.top + r.height / 2;
@@ -1174,14 +1186,18 @@ window.__M = M; })();"""
             log("وصل كود OTP (${code!!.length} أرقام) — بكتبه")
             // شكل صفحة البنك (للسجل): الأزرار والخانات الظاهرة
             log("صفحة البنك فيها: " + jsStr("Array.from(document.querySelectorAll('button,input,a[role=button]')).filter(__M.vis).map(e => e.tagName + (e.type ? ':' + e.type : '') + '«' + ((e.innerText || e.value || e.placeholder || e.name || '') + '').trim().slice(0, 20) + '»').join(' ')").take(400))
-            typeKeys(box, code!!)
-            if (jsStr("($box || {}).value || ''") != code) { log("الكتابة بالكيبورد ماتسجلتش — بكتب بالطريقة التانية"); type(box, code!!, "خانة كود البنك") }
+            // الخانة بتبقى تحت الكيبورد على شاشات صغيرة → نكتب بالأوامر من غير لمس
+            if (jsStr("__M.typeInto($box, ${q(code!!)})") != "true") {
+                pause(500)
+                if (jsStr("__M.typeInto($box, ${q(code!!)})") != "true") log("خانة كود البنك: الكتابة بالأوامر ماتسجلتش")
+            }
+            hideKeyboard()
             val btn = "(function(){ var bad = /resend|cancel|back|إلغاء|الغاء|إعادة|اعادة|رجوع/i;" +
                 " var c = Array.from(document.querySelectorAll('input[type=submit],button,input[type=button],a[role=button]')).filter(e => __M.vis(e) && !bad.test((e.innerText || e.value || '') + ''));" +
                 " return c.filter(e => /submit|confirm|continue|verify|pay|ok|authenticate|تأكيد|تاكيد|إرسال|ارسال|متابعة|دفع/i.test((e.innerText || e.value || '') + '')).pop()" +
                 " || c.filter(e => e.type === 'submit').pop() || null; })()"
             log("هدوس: " + jsStr("(function(e){ return e ? e.tagName + '«' + ((e.innerText || e.value || '') + '').trim().slice(0, 25) + '»' : 'مفيش'; })($btn)"))
-            if (jsBool(btn)) tap(btn, "زرار تأكيد البنك") else {
+            if (jsBool(btn)) tap(btn, "زرار تأكيد البنك", jsFallback = true) else {
                 a.ui.post { a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); a.web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)) }
                 log("مالقيتش زرار تأكيد — دست Enter")
             }
