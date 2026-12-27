@@ -104,6 +104,27 @@ class _SignalPageState extends State<SignalPage> {
     if (r != null && mounted) setState(() => _d = r);
   }
 
+  Future<void> _reboot(Map d) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('إعادة تشغيل الجهاز؟'),
+        content: Text('هيتعمل Restart لـ «${d['name']}». الوصلة هتقطع دقيقة-دقيقتين لحد ما يرجع.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('إعادة تشغيل', style: TextStyle(color: kStRed))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final r = await Api.req('POST', '/api/manager/signal/devices/${d['id']}/reboot') as Map;
+      if (mounted) snack(context, '${r['msg'] ?? 'اتبعت أمر إعادة التشغيل'} 🔁');
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
+  }
+
   Future<void> _radio(Map d) async {
     await showModalBottomSheet(
       context: context,
@@ -244,10 +265,12 @@ class _SignalPageState extends State<SignalPage> {
               if (v == 'edit') _edit(d);
               if (v == 'del') _delete(d);
               if (v == 'radio') _radio(d);
+              if (v == 'reboot') _reboot(d);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'check', child: Text('افحص دلوقتي')),
               if (isAp) const PopupMenuItem(value: 'radio', child: Text('تغيير التردد / عرض الموجة')),
+              const PopupMenuItem(value: 'reboot', child: Text('إعادة تشغيل الجهاز')),
               const PopupMenuItem(value: 'edit', child: Text('تعديل')),
               const PopupMenuItem(value: 'del', child: Text('حذف', style: TextStyle(color: kStRed))),
             ],

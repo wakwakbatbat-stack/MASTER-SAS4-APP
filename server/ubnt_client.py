@@ -381,3 +381,17 @@ Ubnt.test_mode = lambda self: self._req("GET", "/test_mode.cgi", as_json=True)
 Ubnt.write_cfg_test = lambda self, cfg: self._req("POST", "/writecfg.cgi", {"cfgData": cfg, "testmode": "yes"})
 Ubnt.apply_cfg = lambda self: self._req("POST", "/apply.cgi", {"apply": "yes"})
 Ubnt.discard_test = lambda self: self._req("POST", "/discard.cgi", {"d": "0", "testmode": "yes"})
+
+
+# إعادة تشغيل الجهاز (AirOS). reboot.cgi هو الإندبوينت المعروف في AirOS 6/8، بيطلب X-CSRF-ID زي writecfg.
+# ملاحظة: ماتسجّلش من صفحة الجهاز بعد (مش زي باقي الطلبات)؛ لو firmware مختلف ورجّع 404 هنأكّده من الجهاز.
+def _ub_reboot(self):
+    try:
+        return self._req("POST", "/reboot.cgi", {"reboot": "yes"})
+    except UbntError as e:
+        if "404" in str(e):
+            return self._req("POST", "/api/reboot", {})   # بعض نسخ AirOS 8
+        raise
+
+
+Ubnt.reboot = _ub_reboot

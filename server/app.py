@@ -4110,6 +4110,25 @@ def sig_radio_job(did: int):
         return {"job": dict(_sig_radio_jobs.get(did) or {}) or None}
 
 
+@app.post("/api/manager/signal/devices/{did}/reboot", dependencies=[Depends(manager_auth)])
+def sig_reboot(did: int):
+    d = _sig_get(did)
+    lab = _sig_label(d)
+
+    def run():
+        try:
+            _ub.Ubnt(d["host"], d["username"], d["password"], timeout=8).reboot()
+            _sig_log("warn", "🔁 %s: اتبعت أمر إعادة التشغيل — الجهاز هيرجع خلال دقيقة-دقيقتين" % lab)
+        except _ub.UbntError as e:
+            _sig_log("warn", "🔁 %s: فشل أمر إعادة التشغيل (%s)" % (lab, e))
+        except Exception as e:  # noqa
+            log.warning("reboot %s: %s", d["host"], e)
+
+    # الجهاز بيقطع الاتصال وهو بيعمل restart، فمننتظرش الرد
+    threading.Thread(target=run, daemon=True, name="reboot").start()
+    return {"ok": True, "msg": "اتبعت أمر إعادة التشغيل لـ %s — هيرجع خلال دقيقة-دقيقتين" % lab}
+
+
 class SigRadioIn(BaseModel):
     chanbw: int
     center: int
