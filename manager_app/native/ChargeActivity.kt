@@ -317,6 +317,20 @@ M.q = s => { const e = document.querySelector(s); return M.vis(e) ? e : null; };
 M.dialog = () => { const d = Array.from(document.querySelectorAll('.ant-modal-content,.ant-modal,[role=dialog],.adm-modal,.adm-center-popup-body'))
   .filter(x => M.vis(x) && /verification|enter code|ادخل الكود|التحقق/i.test(x.innerText || '')); return d[d.length - 1] || null; };
 M.anyDialog = () => { const d = Array.from(document.querySelectorAll('[role=dialog],.ant-modal-content,.adm-modal,.adm-center-popup-body,.modal')).filter(M.vis); return d[d.length - 1] || null; };
+M.covers = el => { if (!el) return null; const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!top || top === el || el.contains(top) || top.contains(el)) return null;
+  // أعلى عنصر عند مكان الحقل مش الحقل ولا جواه → فيه حاجة مغطياه
+  let n = top, depth = 0; while (n && depth < 6) { const s = getComputedStyle(n);
+    if ((s.position === 'fixed' || s.position === 'absolute') && +s.zIndex >= 1) return n; n = n.parentElement; depth++; } return top; };
+// بيقفل إعلانات/نوافذ منبثقة بزرار القفل بتاعها بس (مش بيوافق على أي حاجة)
+M.closeAds = () => { let n = 0;
+  const sels = ['.ant-modal-close','.adm-popup-close-icon','.adm-image-viewer-footer .adm-button',
+    '[aria-label=Close]','[aria-label=close]','.popup-close','.close-btn','.ant-drawer-close','.ad-close','.close-icon'];
+  for (const sel of sels) for (const b of document.querySelectorAll(sel)) if (M.vis(b)) { b.click(); n++; }
+  // زراير نصها قفل/تخطي/لاحقًا بس (من غير «موافق» ولا «نعم» عشان مانوافقش على شروط)
+  for (const b of document.querySelectorAll('button,[role=button],.ant-btn,a,span,i'))
+    if (M.vis(b) && /^(close|skip|dismiss|no thanks|not now|later|×|✕|✖|x|إغلاق|اغلاق|تخطّي|تخطي|تخطى|لاحقًا|لاحقا|مش دلوقتي|لا شكرا)$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim())) { b.click(); n++; }
+  return n; };
 M.btn = (root, re) => { const b = Array.from((root || document).querySelectorAll('button,[role=button],.ant-btn,.adm-button'))
   .filter(x => M.vis(x) && re.test((x.innerText || x.value || '').trim())); return b[b.length - 1] || null; };
 M.offer = name => { let best = null, bl = 1e9; for (const el of document.querySelectorAll('div,li,section,article')) {
@@ -430,6 +444,19 @@ window.__M = M; })();"""
         if (a.offsite || (host.isNotEmpty() && !hostOk(host))) throw FlowError("الصفحة مش على موقع WE — مش هكمّل")
     }
 
+    /** يقفل الإعلانات/النوافذ المنبثقة اللي بتغطي الصفحة (بزرار القفل بس) — موقع WE بيطلّع إعلان على الدخول */
+    private fun dismissPopups(): Boolean {
+        var closed = false
+        for (i in 0 until 3) {
+            val n = try { (jsStr("__M.closeAds()")).toIntOrNull() ?: 0 } catch (e: Exception) { 0 }
+            if (n <= 0) break
+            closed = true
+            log("قفلت $n نافذة/إعلان على الصفحة")
+            pause(1200)
+        }
+        return closed
+    }
+
     /** لمسة حقيقية على العنصر (زي صباع المدير) */
     private fun tap(el: String, what: String) {
         checkStop()
@@ -444,6 +471,7 @@ window.__M = M; })();"""
             if (o.optBoolean("hit")) break
             if (++tries >= 4) throw FlowError("فيه حاجة مغطية $what — مش هدوس على حاجة غلط")
             hideKeyboard()
+            if (tries == 1 || tries == 2) dismissPopups()   // غالبًا إعلان منبثق — نقفله ونعيد
             pause(1500)
         }
         val done = CountDownLatch(1)
@@ -853,14 +881,20 @@ window.__M = M; })();"""
         if (!waitFor(15000) { jsBool(LOGIN) }) { log("الجلسة لسه شغالة ✓"); return }
         waitFor(120000) { jsBool(LOGIN) }
         settle(3000)
+        dismissPopups()
         for (attempt in 0 until 3) {
             fill(LOGIN, number, "خانة الرقم")
             try {
                 pause(1500)   // خانة نوع الخدمة بتظهر بعد كتابة الرقم
+                dismissPopups()
                 tap("__M.typeSel()", "نوع الخدمة")
                 val opt = "Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]')).filter(e => __M.vis(e) && (e.innerText || '').trim() === 'Internet').pop()"
                 tap(opt, "اختيار Internet")
-            } catch (e: FlowError) { log("نوع الخدمة: ${e.message}") }
+            } catch (e: FlowError) {
+                val cov = try { jsStr("(function(){var c=__M.covers(__M.typeSel()); return c? (c.tagName+'.'+String(c.className).slice(0,60)) : 'none';})()") } catch (x: Exception) { "?" }
+                diag.add("svc-covered", "by" to cov)
+                log("نوع الخدمة: ${e.message} (الغطاء: $cov)")
+            }
             fill("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
             val loginBtn = "(__M.q('#login-withecare') || __M.btn(null, /^\\s*(login|sign in|تسجيل الدخول|دخول)\\s*$/i))"
             if (!waitFor(15000) { jsBool("$loginBtn && !__M.rect($loginBtn).dis") }) {
