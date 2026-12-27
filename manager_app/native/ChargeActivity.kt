@@ -353,6 +353,16 @@ M.rect = el => { if (!el) return null; el.scrollIntoView({block: 'center', inlin
           dis: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /disabled/.test(el.className || ''))}; };
 M.typeSel = () => { const i = document.querySelector('#login_input_type_01'); if (!i) return null;
   const s = i.closest('.ant-select'); return (s && (s.querySelector('.ant-select-selector') || s)) || i; };
+// فتح/اختيار عنصر من غير إحداثيات (للقوائم المنسدلة اللي بتبقى تحت الكيبورد): بنبعت أحداث الماوس زي اللمسة
+M.fire = el => { if (!el) return false; el.scrollIntoView({block:'center'});
+  const r = el.getBoundingClientRect(); const x = r.left + r.width/2, y = r.top + r.height/2;
+  for (const t of ['pointerdown','mousedown','pointerup','mouseup','click']) {
+    el.dispatchEvent(new MouseEvent(t, {bubbles:true, cancelable:true, view:window, clientX:x, clientY:y})); }
+  return true; };
+M.pickType = () => { const sel = M.typeSel(); if (!sel) return 'no-select'; M.fire(sel);
+  return 'opened'; };
+M.pickOpt = txt => { const o = Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]'))
+  .filter(e => M.vis(e) && (e.innerText||'').trim() === txt).pop(); if (!o) return 'no-option'; M.fire(o); return 'picked'; };
 window.__M = M; })();"""
     }
 
@@ -891,6 +901,26 @@ window.__M = M; })();"""
     // ------------------------------------------------------------------ تسجيل الدخول
     private val LOGIN = "__M.q('#login_loginid_input_01')"
 
+    /** اختيار «Internet» في نوع الخدمة من غير إحداثيات (الخانة بتبقى تحت الكيبورد على شاشات صغيرة) */
+    private fun selectServiceType() {
+        if (!waitFor(15000) { jsBool("__M.typeSel()") }) throw FlowError("مش لاقي خانة نوع الخدمة")
+        for (i in 0 until 4) {
+            checkStop(); blurActive(); hideKeyboard()
+            jsStr("__M.pickType()")
+            pause(900)
+            val r = jsStr("__M.pickOpt('Internet')")
+            diag.add("svc-pick", "try" to i, "r" to r)
+            if (r == "picked") {
+                pause(800)
+                // اتأكد إن القيمة اتحطّت فعلًا
+                val v = jsStr("(__M.q('#login_input_type_01') || {}).value || __M.typeSel() && __M.typeSel().innerText || ''")
+                if (v.contains("Internet", true)) { log("اخترت نوع الخدمة: Internet ✓"); return }
+            }
+            pause(1200)
+        }
+        throw FlowError("مقدرتش أختار نوع الخدمة Internet")
+    }
+
     private fun login(number: String, pass: String, cap: Captcha) {
         // كل أمر يبدأ من صفحة فاضية (مش آخر صفحة كانت مفتوحة)
         a.ui.post { a.web.loadUrl("about:blank") }
@@ -902,16 +932,14 @@ window.__M = M; })();"""
         dismissPopups()
         for (attempt in 0 until 3) {
             fill(LOGIN, number, "خانة الرقم")
+            blurActive(); hideKeyboard()
             try {
                 pause(1500)   // خانة نوع الخدمة بتظهر بعد كتابة الرقم
                 dismissPopups()
-                tap("__M.typeSel()", "نوع الخدمة")
-                val opt = "Array.from(document.querySelectorAll('.ant-select-item-option,.ant-select-item,[role=option]')).filter(e => __M.vis(e) && (e.innerText || '').trim() === 'Internet').pop()"
-                tap(opt, "اختيار Internet")
+                selectServiceType()
             } catch (e: FlowError) {
-                val cov = try { jsStr("(function(){var c=__M.covers(__M.typeSel()); return c? (c.tagName+'.'+String(c.className).slice(0,60)) : 'none';})()") } catch (x: Exception) { "?" }
-                diag.add("svc-covered", "by" to cov)
-                log("نوع الخدمة: ${e.message} (الغطاء: $cov)")
+                diag.add("svc-covered", "by" to e.message?.take(80))
+                log("نوع الخدمة: ${e.message}")
             }
             fill("__M.q('#login_password_input_01')", pass, "خانة الباسورد")
             val loginBtn = "(__M.q('#login-withecare') || __M.btn(null, /^\\s*(login|sign in|تسجيل الدخول|دخول)\\s*$/i))"
