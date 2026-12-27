@@ -142,6 +142,7 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
   returns HTTP 500 in ~20 ms. **We do not reproduce these signatures outside the site** (that would be evading WE's
   protection). So «مباشر» mode = direct login / cards / card payment (no signing needed, verified working, incl. 20 EGP
   payment without OTP) + offer/price check, then the purchase itself is done on the real site page in the WebView.
+- AirOS reboot (captured 2026-12-27): POST /reboot.cgi  body reboot=yes  + X-CSRF-ID. Manager signal page ⋮ → reboot.
 - MikroTik multi-router management (WinBox-like via RouterOS API) — requested once, never scoped.
 - SAS NAS hygiene: an unregistered NAS was sending to SAS; all NAS share a weak secret — advised to change.
 
