@@ -720,7 +720,7 @@ window.__M = M; })();"""
                         var clearReject = false
                         try {
                             val tx = doPay(number, tokId, gross, cvv, card.optString("last4"))
-                            log("طلب الدفع اتقبل: ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx)")
+                            log("اتبعت طلب دفع ${fmt(gross)} جنيه من ${card.optString("label").ifEmpty { method }} (عملية $tx) — بتأكد من الرصيد")
                         } catch (e: Uncertain) {
                             payErr = e.message; log("$method: ${e.message}")
                         } catch (e: FlowError) {
@@ -730,7 +730,7 @@ window.__M = M; })();"""
                         var now = bal
                         for (w in 0 until polls) {
                             pause(15000)
-                            now = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", bal)
+                            now = weBalanceRetry(bal)
                             if (now > bal + 0.5 && (now >= price || payErr != null)) break
                         }
                         if (now <= bal + 0.5) {
@@ -1202,7 +1202,14 @@ window.__M = M; })();"""
                 log("مالقيتش زرار تأكيد — دست Enter")
             }
             pause(8000)
-            log("صفحة البنك بعد التأكيد: " + jsStr("(document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 250)"))
+            val bankTxt = jsStr("(document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 300)")
+            log("صفحة البنك بعد التأكيد: $bankTxt")
+            // لو صفحة البنك قالت رفض صريح (رصيد غير كافي/فشل) → مانعتبرش الدفع نجح، نروح للكارت اللي بعده
+            val low = bankTxt.lowercase()
+            if (Regex("failed|insufficient|declined|unsuccessful|not? +authori|rejected|do not honou?r|فشل|لم تتم|رفض|غير كاف").containsMatchIn(low)) {
+                a.otpMode = false
+                throw FlowError("البنك رفض الدفع: ${bankTxt.take(120)}")
+            }
             // نستنى البنك يرجّعنا لموقع WE (أو يخلص) — النتيجة من الرصيد بعدها
             waitFor(90000) { hostOk(jsStr("location.hostname")) }
             log("بعد تأكيد البنك: ${here()}")
@@ -1210,6 +1217,16 @@ window.__M = M; })();"""
         } finally {
             a.otpMode = false
         }
+    }
+
+    /** يقرا الرصيد من السيرفر مع إعادة لو النت فصل لحظيًا (شوفنا SocketTimeout متقطّع) */
+    private fun weBalanceRetry(fallback: Double): Double {
+        for (i in 0 until 4) {
+            try { return ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000).optDouble("balance", fallback) }
+            catch (e: StopFlow) { throw e }
+            catch (e: Exception) { log("مشكلة اتصال وأنا بتأكد من الرصيد — بعيد (${i + 1})"); pause(8000) }
+        }
+        return fallback
     }
 
     /** عنوان سيرفر WE اللي الموقع نفسه بيستخدمه (من طلباته) — غير كده العنوان المتسجل من الكمبيوتر */
