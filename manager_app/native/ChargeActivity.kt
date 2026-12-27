@@ -342,8 +342,13 @@ M.set = (el, v) => { el.focus(); const p = el.tagName === 'TEXTAREA' ? HTMLTextA
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
   el.dispatchEvent(new Event('change', {bubbles: true})); return el.value === v; };
 M.rect = el => { if (!el) return null; el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect();
-  const cx = r.left + r.width / 2, cy = r.top + r.height / 2; const top = document.elementFromPoint(cx, cy);
-  return {x: cx, y: cy, l: r.left, t: r.top, w: r.width, h: r.height, iw: window.innerWidth,
+  const vv = window.visualViewport; const vw = vv ? vv.width : window.innerWidth; const vh = vv ? vv.height : window.innerHeight;
+  const cx = r.left + r.width / 2; let cy = r.top + r.height / 2;
+  // لو مركز العنصر تحت الكيبورد (بره الشاشة المرئية) نجرب نقطة جواه لسه ظاهرة
+  const off = cy > vh - 2 || cy < 0 || r.bottom <= 0 || r.top >= vh;
+  if (cy > vh - 2) cy = Math.max(r.top + 2, vh - 3);
+  const top = document.elementFromPoint(cx, cy);
+  return {x: cx, y: cy, l: r.left, t: r.top, w: r.width, h: r.height, iw: window.innerWidth, vw: vw, vh: vh, off: off,
           hit: !!top && (el === top || el.contains(top) || top.contains(el)),
           dis: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /disabled/.test(el.className || ''))}; };
 M.typeSel = () => { const i = document.querySelector('#login_input_type_01'); if (!i) return null;
@@ -462,6 +467,8 @@ window.__M = M; })();"""
         checkStop()
         if (!waitFor(30000) { jsBool("__M.vis($el)") }) throw FlowError("مش لاقي $what في الصفحة")
         hideKeyboard()
+        hideKeyboard()
+        blurActive()
         var o = JSONObject()
         var tries = 0
         while (true) {
@@ -469,9 +476,14 @@ window.__M = M; })();"""
             pause(600)
             o = JSONObject(js("__M.rect($el)") ?: throw FlowError("مش لاقي $what في الصفحة"))
             if (o.optBoolean("hit")) break
-            if (++tries >= 4) throw FlowError("فيه حاجة مغطية $what — مش هدوس على حاجة غلط")
-            hideKeyboard()
-            if (tries == 1 || tries == 2) dismissPopups()   // غالبًا إعلان منبثق — نقفله ونعيد
+            if (++tries >= 5) {
+                if (o.optBoolean("off")) throw FlowError("$what تحت الكيبورد ومش ظاهر — جرّبت أقفله ومانفعش")
+                throw FlowError("فيه حاجة مغطية $what — مش هدوس على حاجة غلط")
+            }
+            // مش ظاهر: غالبًا الكيبورد مفتوح أو لسه مش في مكانه → نقفل الكيبورد ونعمل blur وننزّله في النص
+            hideKeyboard(); blurActive()
+            js("(function(){var e=$el; if(e){e.scrollIntoView({block:'center'});}})()")
+            if (tries == 2 || tries == 3) dismissPopups()   // لو كان فعلًا إعلان
             pause(1500)
         }
         val done = CountDownLatch(1)
@@ -495,6 +507,12 @@ window.__M = M; })();"""
 
     /** مكان الصفحة دلوقتي (من غير query) — للسجل */
     private fun here(): String = jsStr("location.hostname + location.pathname + location.hash").take(90)
+
+    /** يشيل التركيز من أي خانة مكتوبة — عشان الكيبورد ينزل والعنصر يظهر */
+    private fun blurActive() {
+        js("(function(){var a=document.activeElement; if(a && a.blur) a.blur();})()")
+        pause(300)
+    }
 
     private fun hideKeyboard() {
         val l = CountDownLatch(1)
