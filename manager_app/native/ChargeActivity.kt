@@ -473,10 +473,9 @@ window.__M = M; })();"""
     }
 
     /** لمسة حقيقية على العنصر (زي صباع المدير) */
-    private fun tap(el: String, what: String) {
+    private fun tap(el: String, what: String, jsFallback: Boolean = false) {
         checkStop()
         if (!waitFor(30000) { jsBool("__M.vis($el)") }) throw FlowError("مش لاقي $what في الصفحة")
-        hideKeyboard()
         hideKeyboard()
         blurActive()
         var o = JSONObject()
@@ -487,7 +486,10 @@ window.__M = M; })();"""
             o = JSONObject(js("__M.rect($el)") ?: throw FlowError("مش لاقي $what في الصفحة"))
             if (o.optBoolean("hit")) break
             if (++tries >= 5) {
-                if (o.optBoolean("off")) throw FlowError("$what تحت الكيبورد ومش ظاهر — جرّبت أقفله ومانفعش")
+                if (o.optBoolean("off")) {
+                    if (jsFallback) { log("$what تحت الكيبورد — بدوس عليه بالأوامر"); jsStr("__M.fire($el)"); return }
+                    throw FlowError("$what تحت الكيبورد ومش ظاهر — جرّبت أقفله ومانفعش")
+                }
                 throw FlowError("فيه حاجة مغطية $what — مش هدوس على حاجة غلط")
             }
             // مش ظاهر: غالبًا الكيبورد مفتوح أو لسه مش في مكانه → نقفل الكيبورد ونعمل blur وننزّله في النص
@@ -530,6 +532,7 @@ window.__M = M; })();"""
             try {
                 (a.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .hideSoftInputFromWindow(a.web.windowToken, 0)
+                a.web.clearFocus()
             } catch (e: Exception) { }
             l.countDown()
         }
@@ -949,7 +952,8 @@ window.__M = M; })();"""
             }
             if (Regex("register|sign ?up|تسجيل جديد", RegexOption.IGNORE_CASE).containsMatchIn(jsStr("($loginBtn).innerText || ''")))
                 throw FlowError("الزرار اللي لقيته مش زرار الدخول — مش هدوس")
-            tap(loginBtn, "زرار الدخول")
+            blurActive(); hideKeyboard()
+            tap(loginBtn, "زرار الدخول", jsFallback = true)
             if (jsStr("location.href").lowercase().contains("signup")) {
                 log("الصفحة راحت لصفحة التسجيل بالغلط — برجع")
                 load(HOME); continue
