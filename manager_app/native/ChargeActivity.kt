@@ -686,15 +686,18 @@ window.__M = M; })();"""
                 try {
                     checkStop()
                     val info = ChargeApi.call(ctx, "POST", "/api/agent/we-refresh", null, 90000)
-                    val bal = info.optDouble("balance", 0.0)
-                    if (method == "balance") {
-                        // التجربة بتمشي زي الحقيقي: لو الرصيد مش كفاية بتكمّل على الكروت (من غير دفع)
-                        if (bal < price) throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
+                    var bal = info.optDouble("balance", 0.0)
+                    log("الرصيد الحالي على حساب WE: ${fmt(bal)} جنيه (الباقة بـ ${fmt(price)})")
+                    if (bal >= price) {
+                        // الرصيد بقى كفاية (يمكن من خصم كارت اتأخر) → نشتري على طول من غير أي دفع
+                        if (method != "balance") log("الرصيد بقى كفاية — مش محتاج أدفع بالكارت، هشتري الباقة على طول")
                         val (msg, s) = doBuy(name, price, test)
                         shotData = s
                         steps.put(JSONObject().put("method", "balance").put("ok", true).put("reason", msg))
                         return JSONObject().put("ok", true).put("method", "balance").put("steps", steps).put("card_topups", topups).put("screenshot", shotData)
                     }
+                    if (method == "balance")
+                        throw FlowError("الرصيد غير كافي (${fmt(bal)} جنيه والباقة بـ ${fmt(price)})")
                     val card = ChargeStore.card(ctx, method) ?: throw FlowError("الكارت ده مش متسجل على موبايل الشحن")
                     val need = maxOf(0.0, price - bal)
                     val gross = if (need > 0) Math.ceil(need * 1.14) + 1 else 0.0
