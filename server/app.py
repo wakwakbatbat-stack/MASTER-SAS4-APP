@@ -4537,7 +4537,13 @@ def _ag_new_job(kind, force=False, by="auto", extra=None):
         st = _ag_state()
         j = st.get("job") or {}
         if j.get("status") in ("pending", "running"):
-            return None, "فيه عملية شحن شغالة بالفعل"
+            # شحنة معلّقة: عدّى عليها وقت طويل (الموبايل وقع أو التقرير ماوصلش)، أو اتبعتلها أمر وقف من زمان
+            age = now() - (j.get("created_at") or 0)
+            stuck = age > 600 or (j.get("stop") and age > 120)
+            if not (force or stuck):
+                return None, "فيه عملية شحن شغالة بالفعل"
+            j.update(status="failed", error="اتلغت (الشحنة السابقة علّقت)")
+            st["job"] = j; _ag_save(st)
         cfg = _ag_cfg()
         test = kind == "test" or (cfg["ag_test"] == "1" and kind != "topup")   # شحن الرصيد اليدوي أمر صريح من المدير
         job = {"id": _secrets.token_hex(6), "kind": kind, "test": test, "force": bool(force), "by": by,
@@ -5106,8 +5112,8 @@ def manager_agent_run(body: AgentRunIn):
 
 
 @app.post("/api/manager/agent/cancel", dependencies=[Depends(manager_auth)])
-def manager_agent_cancel():
-    _ag_stop("برنامج المدير")
+def manager_agent_cancel(force: bool = False):
+    _ag_stop("force" if force else "برنامج المدير")
     return _ag_view()
 
 
@@ -5119,7 +5125,13 @@ def _ag_stop(by):
         if j.get("status") == "pending":
             j.update(status="failed", error=f"اتلغى ({by})")
         elif j.get("status") == "running":
-            j["stop"] = True
+            age = now() - (j.get("created_at") or 0)
+            # أول مرة: نطلب من الموبايل يقف عند أول نقطة آمنة. لو الأمر مبعوت من قبل ولسه شغال،
+            # أو عدّى وقت طويل → نقفلها بالعافية عشان المدير يقدر يبدأ شحنة جديدة.
+            if j.get("stop") and (age > 90 or by == "force") or age > 600:
+                j.update(status="failed", error=f"اتقفلت بالعافية ({by})")
+            else:
+                j["stop"] = True
         else:
             return False
         st["job"] = j

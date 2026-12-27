@@ -239,24 +239,26 @@ class _AgentPageState extends State<AgentPage> {
     );
   }
 
-  Future<void> _stop() async {
+  Future<void> _stop({bool force = false}) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('وقف الشحن؟'),
-        content: const Text('الشحن اللي شغال هيقف قبل أي دفع. لو الدفع حصل خلاص، العملية دي مش هتتلغي.'),
+        title: Text(force ? 'إلغاء الشحنة المعلّقة؟' : 'وقف الشحن؟'),
+        content: Text(force
+            ? 'الشحنة علّقت ومش بترد. هيتم إلغاؤها عشان تقدر تبدأ شحنة جديدة. لو كان فيه دفع حصل خلاص مش هيتلغي.'
+            : 'الشحن اللي شغال هيقف قبل أي دفع. لو الدفع حصل خلاص، العملية دي مش هتتلغي.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('وقف', style: TextStyle(color: kStRed))),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text(force ? 'إلغاء' : 'وقف', style: const TextStyle(color: kStRed))),
         ],
       ),
     );
     if (ok != true) return;
     try {
-      final r = await Api.req('POST', '/api/manager/agent/cancel') as Map;
+      final r = await Api.req('POST', '/api/manager/agent/cancel${force ? '?force=true' : ''}') as Map;
       if (mounted) {
         setState(() => _d = r);
-        snack(context, 'اتبعت أمر الإيقاف ⏹️');
+        snack(context, force ? 'اتلغت الشحنة المعلّقة' : 'اتبعت أمر الإيقاف ⏹️');
       }
     } on ApiError catch (e) {
       if (mounted) snack(context, e.message, error: true);
@@ -521,9 +523,9 @@ class _AgentPageState extends State<AgentPage> {
           const SizedBox(height: 6),
           FilledButton.icon(
             style: FilledButton.styleFrom(backgroundColor: kStRed),
-            onPressed: job?['stop'] == true ? null : _stop,
+            onPressed: () => _stop(force: job?['stop'] == true),
             icon: const Icon(Icons.stop_circle_outlined),
-            label: Text(job?['stop'] == true ? 'أمر الإيقاف اتبعت — مستني الموبايل' : 'وقف الشحن دلوقتي'),
+            label: Text(job?['stop'] == true ? 'لسه معلّقة؟ دوس لإلغائها بالعافية' : 'وقف الشحن دلوقتي'),
           ),
         ],
       ]),
