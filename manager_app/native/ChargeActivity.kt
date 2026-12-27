@@ -1033,7 +1033,7 @@ window.__M = M; })();"""
         if (!priceOk(text, price)) throw FlowError("سعر الباقة في الصفحة مش ${fmt(price)} جنيه — مش هشتري (اللي مكتوب: ${text.take(120)})")
         log("كارت الباقة: " + text.replace("\n", " | ").take(160))
         log("زرار الاشتراك: " + jsStr("(function(b){ return b ? (b.tagName + ' «' + (b.innerText || '').trim().slice(0, 30) + '» ' + (b.getAttribute('href') || '')) : 'مش موجود'; })(__M.btn($offer, /subscribe|اشترك/i))"))
-        tap("__M.btn($offer, /subscribe|اشترك/i)", "زرار Subscribe")
+        tap("__M.btn($offer, /subscribe|اشترك/i)", "زرار Subscribe", jsFallback = true)
         if (Regex("404|could not be found", RegexOption.IGNORE_CASE).containsMatchIn(jsStr("(document.body.innerText || '').slice(0, 400)")))
             throw FlowError("بعد Subscribe الموقع فتح صفحة 404 (${here()}) — مادفعتش حاجة")
         val confirm = "__M.btn(null, /^\\s*(confirm|تأكيد)\\s*$/i)"
@@ -1050,7 +1050,7 @@ window.__M = M; })();"""
         }
         checkStop()
         js("(window.__wocr = '', window.__woc = '', 1)")   // مانعتمدش على رد قديم
-        tap(confirm, "زرار Confirm")
+        tap(confirm, "زرار Confirm", jsFallback = true)
         try {
             pause(3000)
             diag.add("site-order", "req" to jsStr("window.__woc || 'مااتسجلش'"), "res" to jsStr("window.__wocr || ''").take(300))
