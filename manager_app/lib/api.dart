@@ -64,6 +64,7 @@ class Native {
   static Future<String> chargeFetchCards() async => (await _ch.invokeMethod<String>('chargeFetchCards')) ?? '[]';
   static Future<String> chargeLog() async => (await _ch.invokeMethod<String>('chargeLog')) ?? '';
   static Future<void> openOverlaySettings() => _ch.invokeMethod('openOverlaySettings');
+  static Future<bool> openAutostart() async => (await _ch.invokeMethod<bool>('openAutostart')) ?? false;
   static Future<bool> hasSms() async => (await _ch.invokeMethod<bool>('hasSms')) ?? false;
   static Future<void> requestSms() => _ch.invokeMethod('requestSms');
   static Future<void> checkAlerts() => _ch.invokeMethod('checkAlerts').catchError((_) => null);

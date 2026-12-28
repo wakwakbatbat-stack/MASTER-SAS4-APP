@@ -245,6 +245,28 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
                     result.success(null)
                 }
+                // يفتح شاشة «التشغيل التلقائي» في شاومي/أوبو/فيفو وغيرهم — ده أهم إعداد بيمنع النظام من قفل البرنامج
+                "openAutostart" -> {
+                    val tries = listOf(
+                        Intent().setComponent(android.content.ComponentName("com.miui.securitycenter","com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                        Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+                        Intent().setComponent(android.content.ComponentName("com.coloros.safecenter","com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.coloros.safecenter","com.coloros.safecenter.startupapp.StartupAppListActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.oppo.safe","com.oppo.safe.permission.startup.StartupAppListActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.iqoo.secure","com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.vivo.permissionmanager","com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.huawei.systemmanager","com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
+                        Intent().setComponent(android.content.ComponentName("com.samsung.android.lool","com.samsung.android.sm.ui.battery.BatteryActivity"))
+                    )
+                    var opened = false
+                    for (it in tries) {
+                        try { it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(it); opened = true; break } catch (e: Exception) { }
+                    }
+                    if (!opened) {
+                        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { }
+                    }
+                    result.success(opened)
+                }
                 else -> result.notImplemented()
             }
         }

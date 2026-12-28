@@ -227,9 +227,39 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   }
 
   @override
+  /// تثبيت التشغيل على شاومي/أوبو/فيفو — «التشغيل التلقائي» هو الإعداد اللي بيمنع النظام من قفل البرنامج
+  Widget _keepRunningCard() => CardBox(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Row(children: [
+            Icon(Icons.phonelink_lock, color: kStYellow),
+            SizedBox(width: 8),
+            Expanded(child: Text('خلّي البرنامج مايتقفلش (مهم لموبايل الشحن)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15))),
+          ]),
+          const SizedBox(height: 6),
+          const Text('على شاومي/أوبو/فيفو النظام بيقفل البرنامج في الخلفية. لازم تعمل 3 حاجات:',
+              style: TextStyle(color: kMuted, fontSize: 12.5)),
+          const SizedBox(height: 8),
+          const Text('١. فعّل «التشغيل التلقائي» (Autostart) للبرنامج.\n'
+              '٢. في شاشة المهام الأخيرة، اقفل البرنامج 🔒 عشان مايتمسحش.\n'
+              '٣. البطارية: بلا قيود (اللي عامله بالفعل).',
+              style: TextStyle(fontSize: 13, height: 1.6)),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: () async {
+              final ok = await Api.openAutostart();
+              if (mounted && !ok) snack(context, 'افتح الأمان ← الأذونات ← التشغيل التلقائي، وفعّل البرنامج');
+            },
+            icon: const Icon(Icons.settings),
+            label: const Text('افتح إعداد «التشغيل التلقائي»'),
+          ),
+        ]),
+      );
+
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
       const QuietCard(),
+      _keepRunningCard(),
       CardBox(
         child: ListTile(
           contentPadding: EdgeInsets.zero,
