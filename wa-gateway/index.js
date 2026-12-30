@@ -135,8 +135,17 @@ async function start() {
         console.log('تعذّر جلب نسخة واتساب — هيستخدم الافتراضية (' + ((e && e.message) || '') + ')');
       }
     }
-    sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, syncFullHistory: false,
-      markOnlineOnConnect: false, defaultQueryTimeoutMs: 120000, connectTimeoutMs: 60000, keepAliveIntervalMs: 20000 });
+    sock = makeWASocket({
+      version, auth: state, logger,
+      printQRInTerminal: false,
+      browser: ['Windows', 'Chrome', '10'],   // نفس توقيع اللوحة الشغّالة
+      syncFullHistory: false,
+      markOnlineOnConnect: false,
+      defaultQueryTimeoutMs: 60000,
+      connectTimeoutMs: 60000,
+      keepAliveIntervalMs: 20000,
+      getMessage: async () => undefined,
+    });
 
     sock.ev.on('creds.update', saveCreds);
 
