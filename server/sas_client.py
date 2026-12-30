@@ -266,6 +266,22 @@ class SasAdmin:
             raise SasError(f"تعذر قراءة بيانات المشترك ({status})")
         return j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else (j if isinstance(j, dict) else {})
 
+    def user_online(self, username):
+        """حالة الاتصال من نفس مصدر قائمة المشتركين (index/user عمود online_status).
+        بنستخدمها في صفحة التفاصيل عشان تطابق القائمة (user/{id} مفيهاش العمود ده)."""
+        if not username:
+            return None
+        status, j = self._post("index/user", {
+            "page": 1, "count": 10, "sortBy": "username", "direction": "asc", "search": str(username),
+            "columns": ["id", "username", "online_status"],
+        })
+        if status >= 400:
+            return None
+        for row in (self._rows(j) or []):
+            if str(row.get("username", "")).lower() == str(username).lower():
+                return row.get("online_status")
+        return None
+
     def _ok(self, status, j, what):
         bad = isinstance(j, dict) and (j.get("status") in (-1, False) or (isinstance(j.get("status"), int) and j["status"] < 0))
         if status >= 400 or bad:

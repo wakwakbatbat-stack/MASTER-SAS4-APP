@@ -1480,6 +1480,17 @@ def user_raw(uid: int):
     return out
 
 
+def _detail_online(info):
+    """حالة الاتصال في صفحة التفاصيل = نفس مصدر القائمة (index/user). fallback لحقل user/{id}."""
+    try:
+        o = sas_admin.user_online(_first(info, "username"))
+        if o is not None:
+            return o
+    except SasError:
+        pass
+    return _first(info, "online_status", "online")
+
+
 @app.get("/api/manager/users/{uid}/overview", dependencies=[Depends(manager_auth)])
 def user_overview(uid: int, refresh: bool = False):
     """المتبقي من الباقة (جيجا + نسبة) والأيام والرصيد والدين — لكل مشترك."""
@@ -1524,7 +1535,8 @@ def user_overview(uid: int, refresh: bool = False):
             "percent": max(0.0, min(100.0, round(rem_f / lim_f * 100, 1))) if rem_f is not None and lim_f else None,
             "balance": _num(_first(info, "balance", "credit")),
             "debt": abs(_num(debt) or 0) if debt is not None else None,
-            "online": _first(info, "online_status", "online"),
+            # حالة الاتصال من نفس مصدر القائمة (index/user) عشان تطابق القائمة؛ fallback لحقل التفاصيل
+            "online": _detail_online(info),
             "enabled": _first(info, "enabled"),
         }
     return cached(f"ov:{uid}", 90, lambda: sas_or_502(fn), refresh)
