@@ -146,6 +146,27 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
 - MikroTik multi-router management (WinBox-like via RouterOS API) — requested once, never scoped.
 - SAS NAS hygiene: an unregistered NAS was sending to SAS; all NAS share a weak secret — advised to change.
 
+## 12. WhatsApp client notifications (built 2026-12-30)
+- **Unofficial** library (owner chose it over official Cloud API, warned about ban risk). Separate Node service
+  `wa-gateway/` (Baileys) runs on the server at `127.0.0.1:8099` (systemd `master-wa`, code in `/opt/master-wa`).
+  QR login once (shown in `journalctl -u master-wa -f` or `GET /qr`), auth persisted in `/opt/master-wa/auth`.
+  Built-in ban mitigation: random 4-9s delay, hourly cap (250), opt-out on reply «الغاء/stop», `onWhatsApp` check.
+  Endpoints (localhost, optional `X-WA-Key`): `/send {to,text}`, `/status`, `/qr`, `/optout`, `/logout`.
+  Default install uses **no key** (localhost-only) → nothing to type in the app.
+- Server: `server/wa_client.py` (sender + Egypt number format `0..→20..` + template render + status).
+  `app.py` WA section: settings (`wa_*` keys), hooks on **deposit** (`complete_request`) and **add-on buy** (`buy_addon`),
+  and one periodic `_wa_scan` (every 30 min, single `list_users`) doing:
+  - near-expiry reminder (once/day after `wa_expiry_hour`, within `wa_expiry_days`),
+  - quota warning **80% & 100%**, dedup once per package cycle (expiration[:16]).
+  Quota % reuses the app's own math: `available_traffic` (remaining bytes from the user list) ÷ `_profile_limit_bytes`
+  (unlimited profiles limit=0 → skipped). No guessing — same fields the client app uses in `/api/my/usage-alerts`.
+  Manager API: `GET/PUT /api/manager/wa`, `POST /api/manager/wa/test`.
+- Manager app: Settings → «واتساب العملاء» (`wa_page.dart`): enable, company, per-event toggles (deposit/addon/expiry/quota),
+  expiry days+hour, editable templates (vars `{name}{amount}{balance}{cur}{company}{addon}{expiry}{days}{remaining}{percent}`),
+  test button, live gateway status + log.
+- Deploy: server part via normal Offline-Update. Gateway is NOT in the bundle — install on the server from the repo:
+  `git clone/pull` then `cd wa-gateway && bash install.sh` (needs Node 18/20). Then QR login, then enable from manager settings.
+
 ## 11. How to continue in a new tool
 1. Clone `https://github.com/wakwakbatbat-stack/MASTER-SAS4-APP` (public).
 2. Give the assistant this file first. Claude Code reads `CLAUDE.md` automatically when opened in the repo.
