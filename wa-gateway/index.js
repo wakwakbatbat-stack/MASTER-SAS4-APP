@@ -137,7 +137,6 @@ async function start() {
     }
     sock = makeWASocket({
       version, auth: state, logger,
-      printQRInTerminal: false,
       browser: ['Windows', 'Chrome', '10'],   // نفس توقيع اللوحة الشغّالة
       syncFullHistory: false,
       markOnlineOnConnect: false,
