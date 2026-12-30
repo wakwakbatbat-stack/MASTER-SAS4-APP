@@ -15,6 +15,7 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
 } = require('@whiskeysockets/baileys');
 
@@ -121,7 +122,19 @@ async function start() {
   try {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     let version;
-    try { ({ version } = await fetchLatestBaileysVersion()); } catch (e) {}
+    try {
+      const w = await fetchLatestWaWebVersion({});          // من web.whatsapp.com مباشرة (مسموح في الفايروول)
+      version = w.version;
+      console.log('نسخة واتساب ويب (من الموقع): ' + version.join('.') + (w.isLatest ? ' (أحدث)' : ''));
+    } catch (e) {
+      try {
+        const b = await fetchLatestBaileysVersion();        // احتياطي (من GitHub)
+        version = b.version;
+        console.log('نسخة واتساب (Baileys): ' + version.join('.'));
+      } catch (e2) {
+        console.log('تعذّر جلب نسخة واتساب — هيستخدم الافتراضية (' + ((e && e.message) || '') + ')');
+      }
+    }
     sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, syncFullHistory: false,
       markOnlineOnConnect: false, defaultQueryTimeoutMs: 120000, connectTimeoutMs: 60000, keepAliveIntervalMs: 20000 });
 
