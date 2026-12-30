@@ -19,9 +19,9 @@ class _WaPageState extends State<WaPage> {
   List _log = [];
 
   final _company = TextEditingController();
-  final _url = TextEditingController();
-  final _key = TextEditingController();
-  bool _hasKey = false;
+  final _number = TextEditingController();
+  String? _pairCode;
+  Timer? _poll;
   final _depTpl = TextEditingController();
   final _addTpl = TextEditingController();
   final _expTpl = TextEditingController();
@@ -56,8 +56,8 @@ class _WaPageState extends State<WaPage> {
         _expDays = (s['expiry_days'] ?? 3) as int;
         _expHour = (s['expiry_hour'] ?? 11) as int;
         _company.text = (s['company'] ?? '').toString();
-        _url.text = (s['url'] ?? '').toString();
-        _hasKey = s['has_key'] == true;
+        _number.text = (s['number'] ?? '').toString();
+        _pairCode = (r['status'] is Map) ? (r['status']['pairCode'] as String?) : _pairCode;
         _depTpl.text = (s['tpl_deposit'] ?? '').toString();
         _addTpl.text = (s['tpl_addon'] ?? '').toString();
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
@@ -78,8 +78,6 @@ class _WaPageState extends State<WaPage> {
       await Api.waSet({
         'enabled': _enabled,
         'company': _company.text.trim(),
-        'url': _url.text.trim(),
-        if (_key.text.trim().isNotEmpty) 'key': _key.text.trim(),
         'on_deposit': _onDep,
         'on_addon': _onAdd,
         'on_expiry': _onExp,
@@ -156,55 +154,124 @@ class _WaPageState extends State<WaPage> {
 
   @override
   void dispose() {
+    _poll?.cancel();
     super.dispose();
   }
 
-  // الربط بيتدار من لوحة واتساب (SAS). من هنا بنضبط الرابط والمفتاح بس.
-  Widget _panelCard() {
-    final st = _status;
-    final connected = st != null && st['connected'] == true;
-    final reachable = st != null;
-    String txt;
-    Color c;
-    if (!reachable) {
-      txt = 'لوحة الواتساب مش شغّالة على السيرفر';
-      c = kStRed;
-    } else if (connected) {
-      txt = 'لوحة الواتساب متصلة وفيها جلسة شغّالة ✓';
-      c = kAccent;
-    } else {
-      txt = 'لوحة الواتساب شغّالة بس الجلسة مش متصلة — اعمل ربط من لوحة SAS';
-      c = kStYellow;
+  Future<void> _pair() async {
+    final num = _number.text.trim();
+    if (num.isEmpty) {
+      snack(context, 'اكتب رقم الواتساب المخصص الأول');
+      return;
+    }
+    try {
+      final r = await Api.waPair(num);
+      if (r['connected'] == true) {
+        if (mounted) snack(context, 'متصل بالفعل ✅');
+        _load();
+        return;
+      }
+      setState(() => _pairCode = r['code'] as String?);
+      // لو الكود لسه مش جاهز، نعيد المحاولة كمان شوية
+      if (_pairCode == null) {
+        await Future.delayed(const Duration(seconds: 2));
+        final r2 = await Api.waPair(num);
+        setState(() => _pairCode = r2['code'] as String?);
+      }
+      _startPoll();
+    } catch (e) {
+      if (mounted) snack(context, 'خطأ: $e');
+    }
+  }
+
+  void _startPoll() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(seconds: 4), (t) async {
+      try {
+        final r = await Api.waGet();
+        final st = r['status'] as Map?;
+        if (st != null && st['connected'] == true) {
+          t.cancel();
+          if (mounted) {
+            setState(() => _pairCode = null);
+            snack(context, 'اتربط ✅');
+            _load();
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _logout() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('فصل الواتساب'),
+        content: const Text('هيتفصل الربط وهتحتاج تربط تاني بكود. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('فصل')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await Api.waLogout();
+      if (mounted) snack(context, 'اتفصل — اطلب كود ربط جديد');
+      _load();
+    } catch (e) {
+      if (mounted) snack(context, 'خطأ: $e');
+    }
+  }
+
+  Widget _linkCard() {
+    final connected = _status != null && _status!['connected'] == true;
+    if (connected) {
+      return CardBox(
+        child: Row(children: [
+          const Expanded(child: Text('الواتساب مربوط وشغّال')),
+          TextButton.icon(
+            onPressed: _logout,
+            icon: const Icon(Icons.link_off, size: 18),
+            label: const Text('إعادة ربط'),
+          ),
+        ]),
+      );
     }
     return CardBox(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(color: c.withOpacity(.15), borderRadius: BorderRadius.circular(10)),
-          child: Row(children: [
-            Icon(Icons.circle, size: 10, color: c),
-            const SizedBox(width: 8),
-            Expanded(child: Text(txt, style: TextStyle(color: c, fontWeight: FontWeight.bold))),
-          ]),
-        ),
-        const SizedBox(height: 10),
-        const Text('الإرسال عن طريق لوحة واتساب (SAS)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const Text('ربط الواتساب', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 4),
-        const Text('الربط وإدارة الرقم بيتم من لوحة SAS نفسها. هنا بس بنحدّد رابط اللوحة ومفتاح الحماية.',
+        const Text('اكتب رقم الواتساب المخصص، اطلب كود، وادخله في واتساب بيزنس:\n'
+            'الأجهزة المرتبطة ← ربط جهاز ← «ربط برقم الهاتف».',
             style: TextStyle(color: kMuted, fontSize: 12.5)),
         const SizedBox(height: 8),
         TextField(
-          controller: _url,
-          decoration: const InputDecoration(labelText: 'رابط اللوحة', hintText: 'http://127.0.0.1:3001'),
+          controller: _number,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(labelText: 'رقم الواتساب المخصص', hintText: '01xxxxxxxxx'),
         ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _key,
-          obscureText: true,
-          decoration: InputDecoration(
-            labelText: 'مفتاح اللوحة (X-SAS-Key)',
-            hintText: _hasKey ? '•••••• (محفوظ — سيبه فاضي لو مش هتغيّره)' : 'الصق المفتاح هنا',
+        const SizedBox(height: 10),
+        if (_pairCode != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            decoration: BoxDecoration(color: kAccent.withOpacity(.12), borderRadius: BorderRadius.circular(10)),
+            child: Center(
+              child: Text(
+                _pairCode!,
+                style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, letterSpacing: 6, color: kAccent),
+              ),
+            ),
           ),
+          const SizedBox(height: 6),
+          const Text('اكتب الكود ده في واتساب بيزنس خلال دقيقة. الصفحة بتتحدّث لوحدها لما يتربط.',
+              style: TextStyle(color: kMuted, fontSize: 11.5)),
+          const SizedBox(height: 8),
+        ],
+        FilledButton.icon(
+          onPressed: _pair,
+          icon: const Icon(Icons.link),
+          label: Text(_pairCode == null ? 'اطلب كود ربط' : 'اطلب كود جديد'),
         ),
       ]),
     );
@@ -223,7 +290,7 @@ class _WaPageState extends State<WaPage> {
               : ListView(padding: const EdgeInsets.all(12), children: [
                   _statusChip(),
                   const SizedBox(height: 10),
-                  _panelCard(),
+                  _linkCard(),
                   CardBox(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       SwitchListTile(

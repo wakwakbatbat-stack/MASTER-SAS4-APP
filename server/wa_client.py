@@ -15,7 +15,7 @@ WA_KEYS = (
 
 DEFAULTS = {
     "wa_enabled": "0",
-    "wa_url": "http://127.0.0.1:3001",   # لوحة SAS واتساب (sas-whatsapp-service)
+    "wa_url": "http://127.0.0.1:8099",
     "wa_key": "",
     "wa_company": "",
     "wa_number": "",
@@ -62,45 +62,69 @@ def render(tpl, **kw):
     return out
 
 
-def send(cfg, number, text, timeout=100):
-    """بيبعت عن طريق لوحة SAS واتساب: POST /send بالجسم {phone, message} + هيدر X-SAS-Key.
-    اللوحة بتعمل تنسيق الرقم والحماية بنفسها. بيرجّع (ok, err)."""
+def send(cfg, number, text, timeout=15):
+    """بيبعت رسالة واحدة. بيرجّع (ok, err)."""
     if not enabled(cfg):
         return False, "disabled"
-    num = str(number or "").strip()
+    num = fmt_number(number, cfg.get("wa_country") or "20")
     if not num:
         return False, "no number"
     base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
-    headers = {"Content-Type": "application/json"}
+    headers = {}
     if cfg.get("wa_key"):
-        headers["X-SAS-Key"] = cfg.get("wa_key")
+        headers["X-WA-Key"] = cfg.get("wa_key")
     try:
-        r = requests.post(base + "/send", json={"phone": num, "message": text}, headers=headers, timeout=timeout)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {}
-        if r.status_code >= 400 or not data.get("success"):
-            return False, data.get("error") or ("http %s" % r.status_code)
+        r = requests.post(base + "/send", json={"to": num, "text": text}, headers=headers, timeout=timeout)
+        if r.status_code >= 400:
+            body = ""
+            try:
+                body = r.json().get("err") or ""
+            except ValueError:
+                body = r.text[:200]
+            return False, "gateway %s: %s" % (r.status_code, body)
         return True, None
     except requests.RequestException as e:
         return False, str(e)
 
 
 def status(cfg, timeout=8):
-    """حالة لوحة SAS: متصلة؟ وفيها جلسة واتساب شغّالة؟ بيرجّع dict أو None."""
+    """حالة الخدمة (متصل/في انتظار QR). بيرجّع dict أو None."""
     base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    headers = {}
+    if cfg.get("wa_key"):
+        headers["X-WA-Key"] = cfg.get("wa_key")
     try:
-        r = requests.get(base + "/sessions", timeout=timeout)
+        r = requests.get(base + "/status", headers=headers, timeout=timeout)
         if r.status_code >= 400:
-            return {"connected": False, "panel": True}
-        data = r.json()
-        rows = data.get("sessions") if isinstance(data, dict) else data
-        if not isinstance(rows, list):
-            rows = []
-        def _st(x):
-            return str(x.get("live_status") or x.get("status") or "").lower()
-        conn = any(_st(x) == "connected" for x in rows if isinstance(x, dict))
-        return {"connected": conn, "panel": True, "sessions": len(rows)}
+            return None
+        return r.json()
     except (requests.RequestException, ValueError):
         return None
+
+
+def _headers(cfg):
+    h = {}
+    if cfg.get("wa_key"):
+        h["X-WA-Key"] = cfg.get("wa_key")
+    return h
+
+
+def pair(cfg, number, timeout=20):
+    """بيطلب كود ربط (8 حروف) من الخدمة. بيرجّع (dict, err)."""
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    try:
+        r = requests.post(base + "/pair", json={"number": number}, headers=_headers(cfg), timeout=timeout)
+        if r.status_code >= 400:
+            return None, "gateway %s" % r.status_code
+        return r.json(), None
+    except (requests.RequestException, ValueError) as e:
+        return None, str(e)
+
+
+def logout(cfg, timeout=15):
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    try:
+        r = requests.post(base + "/logout", headers=_headers(cfg), timeout=timeout)
+        return r.status_code < 400
+    except requests.RequestException:
+        return False
