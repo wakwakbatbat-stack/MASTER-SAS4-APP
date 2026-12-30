@@ -5457,6 +5457,15 @@ def _wa_set(**kv):
           (k, "" if v is None else str(v), now()), commit=True)
 
 
+# ترحيل لمرة واحدة: لو الإعداد لسه مأشّر على بورت لوحة SAS القديم (3001)، رجّعه لخدمتنا (8099)
+try:
+    _wa_u = {r["key"]: r["value"] for r in q("SELECT key, value FROM settings WHERE key='wa_url'")}
+    if str(_wa_u.get("wa_url", "")).strip().endswith(":3001"):
+        _wa_set(wa_url=wa_client.DEFAULTS["wa_url"], wa_key="")
+except Exception as _e:  # noqa: BLE001
+    pass
+
+
 def _wa_log(level, text):
     q("INSERT INTO wa_log(at, level, text) VALUES(?, ?, ?)", (now(), level, text), commit=True)
     q("DELETE FROM wa_log WHERE id < (SELECT MAX(id) - 500 FROM wa_log)", commit=True)
