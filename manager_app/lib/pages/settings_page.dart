@@ -36,6 +36,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   final _maxVf = TextEditingController(); // أقصى مبلغ للتحويل الواحد
   final _maxIpa = TextEditingController();
   int _autoProof = 1; // دقايق الإضافة التلقائية بعد رفع صورة التحويل، 0 = مقفولة
+  bool _autoTopup = true; // التوجل الرئيسي للشحن التلقائي
+  bool _ocrAvail = false;
   String? _payUpdated;
   bool _paySaving = false;
   bool _notif = false;
@@ -86,8 +88,25 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Future<void> _loadAutoProof() async {
     try {
       final r = await Api.req('GET', '/api/manager/auto-proof') as Map;
-      if (mounted) setState(() => _autoProof = (r['minutes'] as num?)?.toInt() ?? 1);
+      if (mounted) setState(() {
+        _autoProof = (r['minutes'] as num?)?.toInt() ?? 1;
+        _autoTopup = r['auto_topup'] != false;
+        _ocrAvail = r['ocr_available'] == true;
+      });
     } catch (_) {}
+  }
+
+  Future<void> _setAutoTopup(bool v) async {
+    final old = _autoTopup;
+    setState(() => _autoTopup = v);
+    try {
+      await Api.req('PUT', '/api/manager/auto-proof', {'minutes': _autoProof, 'auto_topup': v});
+    } on ApiError catch (e) {
+      if (mounted) {
+        setState(() => _autoTopup = old);
+        snack(context, e.message, error: true);
+      }
+    }
   }
 
   Future<void> _setAutoProof(int m) async {
@@ -454,6 +473,22 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           ),
         ]),
       ),
+      CardBox(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _autoTopup,
+            onChanged: _setAutoTopup,
+            title: const Text('الشحن التلقائي (إضافة الرصيد تلقائيًا)'),
+            subtitle: Text(
+                _autoTopup
+                    ? 'الطلبات اللي يطابقها إشعار التحويل، أو صورة مؤكدة، يتضاف رصيدها تلقائيًا.'
+                    : 'موقوف — كل الطلبات تستنى موافقتك اليدوية حتى لو الإشعار طابق.',
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ]),
+      ),
+      if (_autoTopup)
       CardBox(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           SwitchListTile(

@@ -286,6 +286,41 @@ class _RequestsPageState extends State<RequestsPage> {
           ),
         Text('${r['method_name']} من ${r['sender']}', style: TextStyle(color: kMuted)),
         if (r['has_proof'] == true) ProofThumb(id: r['id']),
+        if (r['has_proof'] == true && '${r['proof_ocr'] ?? ''}'.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(top: 6),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: (r['proof_verified'] == true
+                      ? Colors.green
+                      : r['proof_verified'] == false
+                          ? Colors.red
+                          : Colors.grey)
+                  .withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(
+                r['proof_verified'] == true
+                    ? Icons.verified
+                    : r['proof_verified'] == false
+                        ? Icons.gpp_bad
+                        : Icons.help_outline,
+                size: 16,
+                color: r['proof_verified'] == true
+                    ? Colors.green
+                    : r['proof_verified'] == false
+                        ? Colors.red
+                        : kMuted,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: Text(
+                '${r['proof_verified'] == true ? 'صورة مؤكدة — ' : r['proof_verified'] == false ? 'غير مؤكدة — ' : ''}${r['proof_ocr']}',
+                style: const TextStyle(fontSize: 12),
+              )),
+            ]),
+          ),
         if (r['evidence'] is Map)
           Container(
             margin: const EdgeInsets.symmetric(vertical: 6),

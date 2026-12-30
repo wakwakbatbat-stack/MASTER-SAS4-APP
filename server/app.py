@@ -36,6 +36,7 @@ from pydantic import BaseModel
 
 from sas_client import SasAdmin, SasError, SasUserVerifier
 from sms_parser import normalize_phone, parse_sms, sender_matches
+import proof_ocr
 from notif_ai import analyze as analyze_notification, shape_of
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), interpolate=False)
@@ -142,7 +143,8 @@ CREATE TABLE IF NOT EXISTS templates(
 """)
 for col in ("customer_name TEXT", "customer_phone TEXT", "proof_path TEXT", "proof_at INTEGER",
             # إضافة تلقائية بعد رفع الصورة + حكم المدير بعدها (ok / suspect)
-            "auto_credited INTEGER", "verdict TEXT", "verdict_at INTEGER"):
+            "auto_credited INTEGER", "verdict TEXT", "verdict_at INTEGER",
+            "proof_verified INTEGER", "proof_ocr TEXT"):
     try:
         _db.execute(f"ALTER TABLE requests ADD COLUMN {col}")
     except sqlite3.OperationalError:
@@ -201,6 +203,8 @@ def present_request(r):
         "wait_until": r["created_at"] + WAIT_SECONDS if r["status"] == "pending" else None,
         "server_now": now(),
         "has_proof": bool(r.get("proof_path")),
+        "proof_verified": (None if r.get("proof_verified") is None else bool(r.get("proof_verified"))),
+        "proof_ocr": r.get("proof_ocr") or "",
         "auto_credited": bool(r.get("auto_credited")),
         "verdict": r.get("verdict"),
         "needs_review": bool(r.get("auto_credited")) and not r.get("verdict"),
@@ -290,6 +294,12 @@ def try_match():
 AUTO_CONFIDENCE = float(os.getenv("NOTIF_AUTO_CONFIDENCE", "0.75"))
 
 
+def _auto_topup_on():
+    """توجل رئيسي: الشحن التلقائي (إضافة الرصيد تلقائيًا) مفعّل ولا لأ. الافتراضي مفعّل."""
+    row = q("SELECT value FROM settings WHERE key='auto_topup'", one=True)
+    return True if not row or row["value"] is None else str(row["value"]).strip() in ("1", "true", "True", "on", "")
+
+
 def _match_notifications():
     """مطابقة إشعارات المحفظة وإنستاباي مع الطلبات:
     - فودافون كاش: بالرقم اللي العميل كتبه قبل التحويل (لازم يطابق الرقم اللي في الإشعار) + المبلغ
@@ -338,6 +348,10 @@ def _match_notifications():
             target, ok = cands[0], False
             why = (("رقم المحوِّل في الإشعار (" + phone + ") مختلف عن الرقم اللي العميل كتبه") if phone else
                    "الإشعار مفيهوش رقم المحوِّل")
+        if ok and not _auto_topup_on():
+            # الشحن التلقائي موقوف: الإشعار طابق بس بنسيبه للمراجعة اليدوية
+            ok = False
+            why = "الشحن التلقائي موقوف — طابق الإشعار، محتاج موافقة يدوية"
         if ok:
             q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
             complete_request(target, sms_id=n["id"], by="auto-notification")
@@ -503,9 +517,21 @@ def upload_proof(rid: int, body: ProofIn, user=Depends(client_user)):
     path = os.path.join(PROOF_DIR, f"{rid}.{ext}")
     with open(path, "wb") as f:
         f.write(data)
-    q("UPDATE requests SET status='review', proof_path=?, proof_at=?, updated_at=? WHERE id=?",
-      (path, now(), now(), rid), commit=True)
-    log.info("proof uploaded for request %s", rid)
+    # قراءة الصورة (OCR) والتأكد من «تم تحويل» + رقم المستلم (رقم محفظتك)
+    pverified, pocr = None, ""
+    try:
+        prow = {x["key"]: x["value"] for x in
+                q("SELECT key, value FROM settings WHERE key IN ('pay_vodafone','pay_instapay')")}
+        recips = [prow.get("pay_vodafone") or PAY.get("vodafone") or ""]
+        ipa = prow.get("pay_instapay") or PAY.get("instapay") or ""
+        v, _snip, reason = proof_ocr.verify(path, recips, instapay=ipa)
+        pverified = (1 if v else 0) if v is not None else None
+        pocr = ((("✔ " if v else "✖ ") + reason) if v is not None else reason)[:300]
+    except Exception as _e:  # noqa: BLE001 — فشل OCR ماينفعش يكسر رفع الصورة
+        log.warning("proof ocr: %s", _e)
+    q("UPDATE requests SET status='review', proof_path=?, proof_at=?, proof_verified=?, proof_ocr=?, updated_at=? WHERE id=?",
+      (path, now(), pverified, pocr, now(), rid), commit=True)
+    log.info("proof uploaded for request %s (verified=%s)", rid, pverified)
     return present_request(q("SELECT * FROM requests WHERE id=?", (rid,), one=True))
 
 
@@ -2623,11 +2649,14 @@ def auto_proof_minutes():
 
 def auto_credit_proofs():
     mins = auto_proof_minutes()
-    if mins <= 0:
+    if mins <= 0 or not _auto_topup_on():
         return 0
     done = 0
     with _match_lock:
+        # proof_verified=0 معناها OCR قرأ الصورة ولقاها مش مطابقة → تفضل للمراجعة اليدوية.
+        # NULL (متعذّر القراءة/OCR مش متاح) أو 1 (مؤكدة) → تتشحن تلقائيًا بعد المهلة زي الأول.
         rows = q("SELECT * FROM requests WHERE status='review' AND proof_path IS NOT NULL AND sms_id IS NULL "
+                 "AND (proof_verified IS NULL OR proof_verified=1) "
                  "AND proof_at IS NOT NULL AND proof_at < ?", (now() - mins * 60,))
         for r in rows:
             # تأكيد إن محدش غيّر الطلب في اللحظة دي
@@ -2656,19 +2685,24 @@ threading.Thread(target=_auto_proof_loop, daemon=True, name="auto-proof").start(
 
 class AutoProofIn(BaseModel):
     minutes: int
+    auto_topup: Optional[bool] = None
 
 
 @app.get("/api/manager/auto-proof", dependencies=[Depends(manager_auth)])
 def get_auto_proof():
     pending = q("SELECT COUNT(*) AS n FROM requests WHERE status='completed' AND auto_credited=1 AND verdict IS NULL", one=True)
-    return {"minutes": auto_proof_minutes(), "needs_review": pending["n"] if pending else 0}
+    return {"minutes": auto_proof_minutes(), "needs_review": pending["n"] if pending else 0,
+            "auto_topup": _auto_topup_on(), "ocr_available": proof_ocr.available()}
 
 
 @app.put("/api/manager/auto-proof", dependencies=[Depends(manager_auth)])
 def set_auto_proof(body: AutoProofIn):
     m = max(0, min(int(body.minutes), 24 * 60))
     q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES('auto_proof_minutes', ?, ?)", (str(m), now()), commit=True)
-    return {"minutes": m}
+    if body.auto_topup is not None:
+        q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES('auto_topup', ?, ?)",
+          ("1" if body.auto_topup else "0", now()), commit=True)
+    return {"minutes": m, "auto_topup": _auto_topup_on()}
 
 
 class VerdictIn(BaseModel):
