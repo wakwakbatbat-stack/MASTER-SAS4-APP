@@ -5637,6 +5637,7 @@ def _wa_view():
             "country": cfg.get("wa_country") or "20",
             "has_key": bool(cfg.get("wa_key")),
             "url": cfg.get("wa_url") or "",
+            "panel": True,
             "on_deposit": str(cfg.get("wa_on_deposit") or "1") in ("1", "true", "True"),
             "on_addon": str(cfg.get("wa_on_addon") or "1") in ("1", "true", "True"),
             "on_expiry": str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"),
@@ -5746,22 +5747,11 @@ class WAPairIn(BaseModel):
 @app.post("/api/manager/wa/pair", dependencies=[Depends(manager_auth)])
 def manager_wa_pair(body: WAPairIn):
     """يطلب كود ربط للرقم ده من الخدمة. بيحفظ الرقم للمرة الجاية كمان."""
-    num = re.sub(r"\D", "", body.number or "")
-    if not num:
-        raise HTTPException(400, "اكتب رقم الواتساب")
-    cfg = _wa_get()
-    _wa_set(wa_number=num)
-    res, err = wa_client.pair(cfg, num)
-    if res is None:
-        raise HTTPException(502, err or "الخدمة مش شغّالة على السيرفر")
-    if res.get("connected"):
-        return {"connected": True}
-    return {"code": res.get("code"), "pending": res.get("pending", not res.get("code"))}
+    # الربط بيتم من لوحة SAS واتساب نفسها، مش من هنا
+    return {"panel": True, "message": "الربط بيتدار من لوحة واتساب (SAS). من هنا بنبعت بس."}
 
 
 @app.post("/api/manager/wa/logout", dependencies=[Depends(manager_auth)])
 def manager_wa_logout():
-    ok = wa_client.logout(_wa_get())
-    if not ok:
-        raise HTTPException(502, "تعذّر فصل الواتساب")
-    return {"ok": True}
+    # مش بنفصل جلسة اللوحة من هنا (بتتدار من لوحة SAS)
+    return {"ok": True, "panel": True}
