@@ -67,17 +67,26 @@ async function pump() {
     if (!num) { job.done({ ok: false, err: 'bad number' }); continue; }
     if (optout[num]) { job.done({ ok: false, err: 'opted out' }); continue; }
     const jid = num + '@s.whatsapp.net';
+    // فحص اختياري: لو الاستعلام اشتغل وقال صراحةً مفيش واتساب نوقف؛ لو الاستعلام نفسه فشل نكمّل الإرسال عادي
     try {
-      // اتأكد إن الرقم عنده واتساب (بيقلل إرسال لأرقام غلط)
-      let exists = true;
-      try { const r = await sock.onWhatsApp(jid); exists = !!(r && r[0] && r[0].exists); } catch (e) {}
-      if (!exists) { job.done({ ok: false, err: 'no whatsapp' }); continue; }
-      await sock.sendMessage(jid, { text: String(job.text || '') });
-      sentThisHour += 1;
-      job.done({ ok: true });
-    } catch (e) {
-      job.done({ ok: false, err: String((e && e.message) || e) });
+      const r = await sock.onWhatsApp(jid);
+      if (r && r[0] && r[0].exists === false) { job.done({ ok: false, err: 'no whatsapp' }); continue; }
+    } catch (e) { /* الاستعلام فشل — نكمّل */ }
+    let okSent = false, lastErr = '';
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await sock.sendMessage(jid, { text: String(job.text || '') });
+        sentThisHour += 1;
+        job.done({ ok: true });
+        okSent = true;
+        break;
+      } catch (e) {
+        lastErr = String((e && e.message) || e);
+        console.log('فشل إرسال لـ ' + num + ' (محاولة ' + attempt + '): ' + lastErr);
+        if (attempt < 3) await sleep(3000);
+      }
     }
+    if (!okSent) job.done({ ok: false, err: lastErr || 'send failed' });
     await sleep(rnd(MIN_DELAY, MAX_DELAY) * 1000);
   }
   sending = false;
@@ -113,7 +122,8 @@ async function start() {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     let version;
     try { ({ version } = await fetchLatestBaileysVersion()); } catch (e) {}
-    sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, syncFullHistory: false, markOnlineOnConnect: false });
+    sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, syncFullHistory: false,
+      markOnlineOnConnect: false, defaultQueryTimeoutMs: 120000, connectTimeoutMs: 60000, keepAliveIntervalMs: 20000 });
 
     sock.ev.on('creds.update', saveCreds);
 
