@@ -10,8 +10,17 @@ KEY="${1:-}"
 
 echo "== تثبيت خدمة واتساب في $DIR =="
 
-# Node.js 20+ لازم يكون متسطّب (Baileys محتاجه). بنكتشف النظام ونثبّت المناسب تلقائيًا.
-node_major() { command -v node >/dev/null 2>&1 && node -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0; }
+# Node.js 20+ لازم (Baileys محتاجه). بنختار مسار node كامل ونتجاهل nvm/PATH تمامًا.
+# ماينفعش نعتمد على `node` في الـ PATH لأن nvm ممكن يفرض نسخة قديمة.
+NODE_BIN=""
+ok_node() { [ -x "$1" ] && "$1" -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/dev/null; }
+
+find_node20() {
+  for c in /opt/node-v20*-linux-x64-glibc-217/bin/node /usr/local/bin/node /usr/bin/node "$(command -v node 2>/dev/null)"; do
+    if ok_node "$c"; then NODE_BIN="$c"; return 0; fi
+  done
+  return 1
+}
 
 install_node20() {
   glibc=$(ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+$')
@@ -20,37 +29,38 @@ install_node20() {
     echo "== تثبيت Node 20 (nodesource) =="
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
     apt-get install -y nodejs
+    NODE_BIN="/usr/bin/node"
   else
     echo "== النظام قديم (glibc $glibc) — تثبيت Node 20 نسخة glibc-217 =="
     apt-get install -y xz-utils curl >/dev/null 2>&1 || true
     base="https://unofficial-builds.nodejs.org/download/release"
-    ver=$(curl -fsSL "$base/index.tab" | awk -F'\t' 'NR>1 && $1 ~ /^v20\./ && $3 ~ /glibc-217/ {print $1; exit}')
+    ver=$(curl -fsS "$base/index.tab" 2>/dev/null | awk -F'\t' '$1 ~ /^v20\./ && $3 ~ /glibc-217/ {print $1; exit}')
     [ -z "$ver" ] && { echo "مالقيتش نسخة Node 20 glibc-217"; exit 1; }
     echo "النسخة: $ver"
     dir="/opt/node-$ver-linux-x64-glibc-217"
-    curl -fSL "$base/$ver/node-$ver-linux-x64-glibc-217.tar.xz" -o /tmp/node20.tar.xz
-    rm -rf "$dir"; tar -xf /tmp/node20.tar.xz -C /opt
+    if [ ! -x "$dir/bin/node" ]; then
+      curl -fSL "$base/$ver/node-$ver-linux-x64-glibc-217.tar.xz" -o /tmp/node20.tar.xz
+      rm -rf "$dir"; tar -xf /tmp/node20.tar.xz -C /opt
+    fi
     ln -sf "$dir/bin/node" /usr/local/bin/node
     ln -sf "$dir/bin/npm"  /usr/local/bin/npm
     ln -sf "$dir/bin/npx"  /usr/local/bin/npx
-    hash -r
+    NODE_BIN="$dir/bin/node"
   fi
 }
 
-if [ "$(node_major)" -lt 20 ]; then
-  echo "Node 20+ مش موجود (الحالي: $(command -v node >/dev/null 2>&1 && node -v || echo 'لا يوجد')) — هيتثبّت الآن…"
-  install_node20
-fi
-NODE_BIN="$(command -v node)"
-echo "Node: $(node -v)  ($NODE_BIN)"
-if [ "$(node_major)" -lt 20 ]; then echo "فشل تثبيت Node 20"; exit 1; fi
+find_node20 || install_node20
+if ! ok_node "$NODE_BIN"; then echo "فشل تثبيت Node 20"; exit 1; fi
+NODE_DIR="$(dirname "$NODE_BIN")"
+echo "Node: $("$NODE_BIN" -v)  ($NODE_BIN)"
 
 mkdir -p "$DIR"
 cp -f index.js package.json "$DIR"/
 cd "$DIR"
 
 echo "== تنزيل المكتبات (ممكن تاخد دقيقة) =="
-npm install --omit=dev --no-audit --no-fund
+# نحط مسار node 20 في مقدمة الـ PATH عشان npm يستخدمه هو مش nvm
+PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" install --omit=dev --no-audit --no-fund
 
 # خدمة systemd
 cat > /etc/systemd/system/master-wa.service <<UNIT
