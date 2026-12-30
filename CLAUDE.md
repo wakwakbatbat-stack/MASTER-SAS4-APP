@@ -151,8 +151,16 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
   `wa-gateway/` (Baileys) runs on the server at `127.0.0.1:8099` (systemd `master-wa`, code in `/opt/master-wa`).
   QR login once (shown in `journalctl -u master-wa -f` or `GET /qr`), auth persisted in `/opt/master-wa/auth`.
   Built-in ban mitigation: random 4-9s delay, hourly cap (250), opt-out on reply «الغاء/stop», `onWhatsApp` check.
-  Endpoints (localhost, optional `X-WA-Key`): `/send {to,text}`, `/status`, `/qr`, `/optout`, `/logout`.
-  Default install uses **no key** (localhost-only) → nothing to type in the app.
+  Endpoints (localhost, optional `X-WA-Key`): `/send {to,text}`, `/status`, `/qr`, `/pair {number}`, `/optout`, `/logout`.
+  Default install uses **no key** (localhost-only) → nothing to type in the app. Runs on the glibc-217 Node 20 build
+  (`/opt/node-v20*-linux-x64-glibc-217`) because Ubuntu 18.04/glibc 2.27 can't run official Node 20; install.sh handles this.
+- **Baileys MUST be 7.x (currently 7.3.1), NOT 6.7.x.** WhatsApp migrated accounts to LID addressing; on a migrated
+  account 6.7.x connects but returns `bad-request` on EVERY send (symptom: `error in handling message` on a peer `@lid`
+  pkmsg, `fetchProps`/init-queries time out). v7.3.1 handles LID and sends fine — verified on this box (2026-12-30).
+  The separate SAS panel `/var/www/html/app/panel/whats` (PM2 `whatsapp-service`, Baileys 6.7.21) is broken by the same
+  LID issue; it's PM2-stopped so it won't fight our gateway over the shared number. Don't run two Baileys companions on
+  one number (→ 401-logout loops). For a scannable QR the gateway can be temporarily bound to 0.0.0.0 (WA_HOST), revert
+  to 127.0.0.1 after linking.
 - Server: `server/wa_client.py` (sender + Egypt number format `0..→20..` + template render + status).
   `app.py` WA section: settings (`wa_*` keys), hooks on **deposit** (`complete_request`) and **add-on buy** (`buy_addon`),
   and one periodic `_wa_scan` (every 30 min, single `list_users`) doing:
