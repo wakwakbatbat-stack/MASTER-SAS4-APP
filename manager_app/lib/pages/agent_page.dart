@@ -50,6 +50,7 @@ class _AgentPageState extends State<AgentPage> {
   List<Map> _groups = [];
   Map _ph = {};   // حالة موبايل الشحن على الجهاز ده
   bool _otpReader = false;   // التليفون ده بيقرا OTP البنك من الرسايل
+  bool _enabling = false;    // تفعيل موبايل الشحن تلقائيًا (موبايل واحد)
   bool _smsOk = false;
 
   @override
@@ -67,7 +68,26 @@ class _AgentPageState extends State<AgentPage> {
     try {
       final m = await Native.chargeGet();
       if (mounted) setState(() => _ph = m);
+      if (mounted && _ph['enabled'] != true) _autoEnablePhone();   // موبايل واحد = يتفعّل لوحده
     } catch (_) {}
+  }
+
+  /// موبايل الشحن بقى هو نفسه الموبايل الوحيد، فبيتفعّل تلقائيًا من غير توجل
+  Future<void> _autoEnablePhone() async {
+    if (_enabling || _ph['enabled'] == true) return;
+    _enabling = true;
+    try {
+      String? key;
+      if (_ph['paired'] != true || ((_d?['settings'] as Map?)?['paired']) != true) {
+        key = '${(await Api.req('POST', '/api/manager/agent/pair') as Map)['key']}';
+      }
+      await Native.chargeEnable(true, key: key);
+      await _loadPhone();
+      if (mounted) _load();
+    } catch (_) {
+    } finally {
+      _enabling = false;
+    }
   }
 
   List<Map> get _phCards {
@@ -551,13 +571,14 @@ class _AgentPageState extends State<AgentPage> {
     return CardBox(
       borderColor: on ? kStGreen.withValues(alpha: 0.5) : null,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SwitchListTile(
+        ListTile(
           contentPadding: EdgeInsets.zero,
-          secondary: const Icon(Icons.phone_android),
-          title: const Text('الموبايل ده هو موبايل الشحن', style: TextStyle(fontWeight: FontWeight.bold)),
-          subtitle: const Text('بيفتح موقع WE ويشحن بأمر السيرفر — حتى والشاشة مقفولة'),
-          value: on,
-          onChanged: (v) => _phoneSwitch(v),
+          leading: const Icon(Icons.phone_android),
+          title: const Text('موبايل الشحن', style: TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text(on
+              ? 'بيفتح موقع WE ويشحن بأمر السيرفر — حتى والشاشة مقفولة'
+              : 'جاري تفعيل الموبايل ده للشحن...'),
+          trailing: on ? const Icon(Icons.check_circle, color: kStGreen, size: 20) : null,
         ),
         if (on) ...[
           if (_ph['overlay'] != true)
