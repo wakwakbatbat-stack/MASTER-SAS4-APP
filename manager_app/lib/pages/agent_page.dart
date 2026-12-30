@@ -57,6 +57,7 @@ class _AgentPageState extends State<AgentPage> {
   void initState() {
     super.initState();
     _load();
+    _ensureCharger();   // يتأكد إن الموبايل ده شغّال كموبايل شحن (ويعيد تشغيل الخدمة لو وقفت)
   }
 
   Future<void> _loadPhone() async {
@@ -68,20 +69,21 @@ class _AgentPageState extends State<AgentPage> {
     try {
       final m = await Native.chargeGet();
       if (mounted) setState(() => _ph = m);
-      if (mounted && _ph['enabled'] != true) _autoEnablePhone();   // موبايل واحد = يتفعّل لوحده
     } catch (_) {}
   }
 
-  /// موبايل الشحن بقى هو نفسه الموبايل الوحيد، فبيتفعّل تلقائيًا من غير توجل
-  Future<void> _autoEnablePhone() async {
-    if (_enabling || _ph['enabled'] == true) return;
+  /// موبايل واحد: نتأكد إن الموبايل ده مفعّل كموبايل شحن وخدمته شغّالة (بتبعت نبضات للسيرفر).
+  /// بيعيد تشغيل الخدمة حتى لو كانت واقفة (بعد تحديث/قفل الشاومي)، من غير ما يعيد الربط لو مربوط.
+  Future<void> _ensureCharger() async {
+    if (_enabling) return;
     _enabling = true;
     try {
+      final m = await Native.chargeGet();
       String? key;
-      if (_ph['paired'] != true || ((_d?['settings'] as Map?)?['paired']) != true) {
+      if (m['paired'] != true) {
         key = '${(await Api.req('POST', '/api/manager/agent/pair') as Map)['key']}';
       }
-      await Native.chargeEnable(true, key: key);
+      await Native.chargeEnable(true, key: key);   // ensure(): يشغّل/يعيد تشغيل خدمة الـ long-poll
       await _loadPhone();
       if (mounted) _load();
     } catch (_) {
@@ -838,6 +840,7 @@ class _DiagPageState extends State<_DiagPage> {
   void initState() {
     super.initState();
     _load();
+    _ensureCharger();   // يتأكد إن الموبايل ده شغّال كموبايل شحن (ويعيد تشغيل الخدمة لو وقفت)
   }
 
   Future<void> _load() async {
