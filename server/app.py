@@ -4685,11 +4685,9 @@ def _ag_watch():
             cfg = _ag_cfg()
             st = _ag_state()
             if cfg.get("ag_key_hash"):
-                if not _ag_online(st) and int(st.get("last_seen") or 0) and now() - int(st["last_seen"]) > 300:
-                    _ag_alert("critical", "موبايل الشحن مش متصل",
-                              f"برنامج المدير على موبايل الشحن مابيردش من {_ago_ar(st.get('last_seen'))}. "
-                              "اتأكد إن الموبايل شغال وعلى الشاحن والنت فيه.", 6 * 60)
-                elif _ag_online(st):
+                # موبايل واحد بيعمل كل حاجة: مفيش نَغ "مش متصل" وهو فاضي. تنبيه "الجيجات قربت تخلص
+                # والموبايل مش راد" لسه بيشتغل من مسار الشحن لأنه مهم. نمسح أي تنبيه "مش متصل" لما يرجع online.
+                if _ag_online(st):
                     _ag_clear_alert(("موبايل الشحن مش متصل",))
             j = st.get("job") or {}
             if j.get("status") == "pending" and now() - int(j.get("created_at") or 0) > 15 * 60:

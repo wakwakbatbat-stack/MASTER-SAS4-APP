@@ -483,16 +483,16 @@ class _AgentPageState extends State<AgentPage> {
     final lq = (d['last_quota'] as Map?) ?? {};
     const jt = {'pending': 'مستني الموبايل يستلمه', 'running': 'شغال دلوقتي', 'done': 'نجح ✓', 'failed': 'فشل ✗'};
     return CardBox(
-      borderColor: (online ? kStGreen : kStRed).withValues(alpha: 0.5),
+      borderColor: online ? kStGreen.withValues(alpha: 0.5) : null,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Icon(Icons.phone_android, color: online ? kStGreen : kStRed),
+          Icon(Icons.phone_android, color: online ? kStGreen : kMuted),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
                 s['paired'] != true
                     ? 'موبايل الشحن لسه مااتربطش'
-                    : (online ? 'موبايل الشحن متصل ✓' : 'موبايل الشحن مش متصل (${_ago(a['last_seen'], d['server_time'])})'),
+                    : (online ? 'موبايل الشحن متصل ✓' : 'موبايل الشحن'),
                 style: const TextStyle(fontWeight: FontWeight.bold)),
           ),
         ]),
