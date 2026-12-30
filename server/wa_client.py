@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""عميل واتساب: بيبعت لخدمة Baileys المحلية (wa-gateway) على نفس السيرفر.
+رسائل خدمة فقط (شحن / باقة / قرب انتهاء). الرقم والتفعيل من إعدادات المدير.
+ملاحظة: مكتبة غير رسمية — الرقم ممكن يتحظر؛ التأخير وحد الساعة وقائمة الإيقاف متظبطين في الخدمة."""
+import re
+
+import requests
+
+WA_KEYS = (
+    "wa_enabled", "wa_url", "wa_key", "wa_company", "wa_country",
+    "wa_on_deposit", "wa_on_addon", "wa_on_expiry",
+    "wa_tpl_deposit", "wa_tpl_addon", "wa_tpl_expiry",
+    "wa_expiry_days", "wa_expiry_hour", "wa_min_delay", "wa_state",
+)
+
+DEFAULTS = {
+    "wa_enabled": "0",
+    "wa_url": "http://127.0.0.1:8099",
+    "wa_key": "",
+    "wa_company": "",
+    "wa_country": "20",
+    "wa_on_deposit": "1",
+    "wa_on_addon": "1",
+    "wa_on_expiry": "1",
+    "wa_expiry_days": "3",
+    "wa_expiry_hour": "11",
+    "wa_min_delay": "4",
+    "wa_tpl_deposit": "أهلاً {name} 👋\nتم إضافة {amount} {cur} لرصيدك في {company}.\nرصيدك الحالي: {balance} {cur}.",
+    "wa_tpl_addon": "تم تفعيل باقة {addon} ✅\nصالحة حتى {expiry}.\n{company}",
+    "wa_tpl_expiry": "تنبيه ⏰ باقتك قربت تخلص — فاضل {days} يوم.\nجدّد من تطبيق {company} قبل الانقطاع.",
+}
+
+
+def enabled(cfg):
+    return str(cfg.get("wa_enabled") or "0") in ("1", "true", "True", "on")
+
+
+def fmt_number(raw, country="20"):
+    """رقم مصري بأي صيغة -> 20xxxxxxxxxx (أرقام بس، من غير +)."""
+    d = re.sub(r"\D", "", str(raw or ""))
+    if not d:
+        return ""
+    if d.startswith("00"):
+        d = d[2:]
+    country = re.sub(r"\D", "", country or "20") or "20"
+    if d.startswith(country) and len(d) >= len(country) + 9:
+        return d
+    if d.startswith("0"):
+        d = d[1:]
+    return country + d
+
+
+def render(tpl, **kw):
+    """استبدال {key} بالقيم من غير ما يقع على أي قوس زيادة."""
+    out = tpl or ""
+    for k, v in kw.items():
+        out = out.replace("{" + k + "}", "" if v is None else str(v))
+    return out
+
+
+def send(cfg, number, text, timeout=15):
+    """بيبعت رسالة واحدة. بيرجّع (ok, err)."""
+    if not enabled(cfg):
+        return False, "disabled"
+    num = fmt_number(number, cfg.get("wa_country") or "20")
+    if not num:
+        return False, "no number"
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    headers = {}
+    if cfg.get("wa_key"):
+        headers["X-WA-Key"] = cfg.get("wa_key")
+    try:
+        r = requests.post(base + "/send", json={"to": num, "text": text}, headers=headers, timeout=timeout)
+        if r.status_code >= 400:
+            body = ""
+            try:
+                body = r.json().get("err") or ""
+            except ValueError:
+                body = r.text[:200]
+            return False, "gateway %s: %s" % (r.status_code, body)
+        return True, None
+    except requests.RequestException as e:
+        return False, str(e)
+
+
+def status(cfg, timeout=8):
+    """حالة الخدمة (متصل/في انتظار QR). بيرجّع dict أو None."""
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    headers = {}
+    if cfg.get("wa_key"):
+        headers["X-WA-Key"] = cfg.get("wa_key")
+    try:
+        r = requests.get(base + "/status", headers=headers, timeout=timeout)
+        if r.status_code >= 400:
+            return None
+        return r.json()
+    except (requests.RequestException, ValueError):
+        return None

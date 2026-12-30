@@ -6,6 +6,7 @@ import '../api.dart';
 import '../main.dart';
 import 'messages_page.dart';
 import 'agent_page.dart';
+import 'wa_page.dart';
 import 'backup_page.dart';
 import 'sstp_page.dart';
 import 'updates_page.dart';
@@ -288,6 +289,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           subtitle: const Text('موبايل الشحن بيشحن الباقة الإضافية لوحده — ترتيب الدفع، الحدود، جروبات الكابتشا'),
           trailing: const Icon(Icons.chevron_left),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentPage())),
+        ),
+      ),
+      CardBox(
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.chat, color: kAccent),
+          title: const Text('واتساب العملاء'),
+          subtitle: const Text('إشعارات للعميل عند الشحن والباقات وقرب انتهاء الباقة'),
+          trailing: const Icon(Icons.chevron_left),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WaPage())),
         ),
       ),
       CardBox(

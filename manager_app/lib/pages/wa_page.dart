@@ -1,0 +1,272 @@
+import 'package:flutter/material.dart';
+import '../api.dart';
+import '../main.dart';
+
+// إعدادات إشعارات واتساب للعملاء (خدمة Baileys على السيرفر).
+// رسايل خدمة فقط: شحن / باقة / قرب انتهاء. مكتبة غير رسمية — الرقم ممكن يتحظر.
+class WaPage extends StatefulWidget {
+  const WaPage({super.key});
+  @override
+  State<WaPage> createState() => _WaPageState();
+}
+
+class _WaPageState extends State<WaPage> {
+  bool _loading = true;
+  String? _err;
+  Map _s = {};
+  Map? _status;
+  List _log = [];
+
+  final _company = TextEditingController();
+  final _depTpl = TextEditingController();
+  final _addTpl = TextEditingController();
+  final _expTpl = TextEditingController();
+  bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true;
+  int _expDays = 3, _expHour = 11;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _err = null;
+    });
+    try {
+      final r = await Api.waGet();
+      final s = (r['settings'] as Map?) ?? {};
+      setState(() {
+        _s = s;
+        _status = r['status'] as Map?;
+        _log = (r['log'] as List?) ?? [];
+        _enabled = s['enabled'] == true;
+        _onDep = s['on_deposit'] == true;
+        _onAdd = s['on_addon'] == true;
+        _onExp = s['on_expiry'] == true;
+        _expDays = (s['expiry_days'] ?? 3) as int;
+        _expHour = (s['expiry_hour'] ?? 11) as int;
+        _company.text = (s['company'] ?? '').toString();
+        _depTpl.text = (s['tpl_deposit'] ?? '').toString();
+        _addTpl.text = (s['tpl_addon'] ?? '').toString();
+        _expTpl.text = (s['tpl_expiry'] ?? '').toString();
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _err = '$e';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    try {
+      await Api.waSet({
+        'enabled': _enabled,
+        'company': _company.text.trim(),
+        'on_deposit': _onDep,
+        'on_addon': _onAdd,
+        'on_expiry': _onExp,
+        'expiry_days': _expDays,
+        'expiry_hour': _expHour,
+        'tpl_deposit': _depTpl.text,
+        'tpl_addon': _addTpl.text,
+        'tpl_expiry': _expTpl.text,
+      });
+      if (mounted) snack(context, 'اتحفظ ✅');
+      _load();
+    } catch (e) {
+      if (mounted) snack(context, 'خطأ: $e');
+    }
+  }
+
+  Future<void> _test() async {
+    final ctrl = TextEditingController();
+    final num = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('رسالة تجربة'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(labelText: 'رقم الموبايل', hintText: '01xxxxxxxxx'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, ctrl.text.trim()), child: const Text('ابعت')),
+        ],
+      ),
+    );
+    if (num == null || num.isEmpty) return;
+    try {
+      await Api.waTest(num);
+      if (mounted) snack(context, 'اتبعت ✅');
+    } catch (e) {
+      if (mounted) snack(context, 'فشل: $e');
+    }
+    _load();
+  }
+
+  Widget _statusChip() {
+    final st = _status;
+    String txt;
+    Color c;
+    if (st == null) {
+      txt = 'الخدمة مش شغّالة على السيرفر';
+      c = kStRed;
+    } else if (st['connected'] == true) {
+      txt = 'واتساب متصل ✓';
+      c = kAccent;
+    } else if (st['hasQR'] == true) {
+      txt = 'محتاج مسح QR (من السيرفر)';
+      c = kStYellow;
+    } else {
+      txt = 'بيحاول الاتصال…';
+      c = kStYellow;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(color: c.withOpacity(.15), borderRadius: BorderRadius.circular(10)),
+      child: Row(children: [
+        Icon(Icons.circle, size: 10, color: c),
+        const SizedBox(width: 8),
+        Expanded(child: Text(txt, style: TextStyle(color: c, fontWeight: FontWeight.bold))),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('واتساب العملاء'), actions: [
+        IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+      ]),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _err != null
+              ? Center(child: Text(_err!, style: const TextStyle(color: kStRed)))
+              : ListView(padding: const EdgeInsets.all(12), children: [
+                  _statusChip(),
+                  const SizedBox(height: 10),
+                  CardBox(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _enabled,
+                        onChanged: (v) => setState(() => _enabled = v),
+                        title: const Text('تشغيل إشعارات الواتساب'),
+                        subtitle: const Text('رسايل خدمة للعملاء عند الشحن والباقات وقرب الانتهاء'),
+                      ),
+                      TextField(
+                        controller: _company,
+                        decoration: const InputDecoration(labelText: 'اسم الشركة (بيظهر في الرسالة)'),
+                      ),
+                    ]),
+                  ),
+                  CardBox(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      const Text('الأحداث', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _onDep,
+                        onChanged: (v) => setState(() => _onDep = v),
+                        title: const Text('عند الشحن / إضافة رصيد'),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _onAdd,
+                        onChanged: (v) => setState(() => _onAdd = v),
+                        title: const Text('عند تفعيل باقة إضافية'),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _onExp,
+                        onChanged: (v) => setState(() => _onExp = v),
+                        title: const Text('تنبيه قرب انتهاء الباقة'),
+                      ),
+                      if (_onExp)
+                        Row(children: [
+                          Expanded(
+                            child: Row(children: [
+                              const Text('قبل الانتهاء بـ'),
+                              const SizedBox(width: 8),
+                              DropdownButton<int>(
+                                value: _expDays,
+                                items: [1, 2, 3, 4, 5, 7]
+                                    .map((d) => DropdownMenuItem(value: d, child: Text('$d يوم')))
+                                    .toList(),
+                                onChanged: (v) => setState(() => _expDays = v ?? 3),
+                              ),
+                            ]),
+                          ),
+                          Row(children: [
+                            const Text('الساعة'),
+                            const SizedBox(width: 8),
+                            DropdownButton<int>(
+                              value: _expHour,
+                              items: List.generate(24, (h) => h)
+                                  .map((h) => DropdownMenuItem(value: h, child: Text('$h:00')))
+                                  .toList(),
+                              onChanged: (v) => setState(() => _expHour = v ?? 11),
+                            ),
+                          ]),
+                        ]),
+                    ]),
+                  ),
+                  CardBox(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      const Text('نصوص الرسايل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                      const SizedBox(height: 4),
+                      const Text('المتغيرات: {name} {amount} {balance} {cur} {company} {addon} {expiry} {days}',
+                          style: TextStyle(color: kMuted, fontSize: 11.5)),
+                      const SizedBox(height: 8),
+                      TextField(controller: _depTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الشحن')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _addTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الباقة')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _expTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة قرب الانتهاء')),
+                    ]),
+                  ),
+                  Row(children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _save,
+                        icon: const Icon(Icons.save),
+                        label: const Text('حفظ'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: _enabled ? _test : null,
+                      icon: const Icon(Icons.send),
+                      label: const Text('تجربة'),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'ملاحظة: دي مكتبة غير رسمية — استخدم رقم مخصص للبيزنس. الرسايل بتتبعت بتأخير بسيط وفيها خيار إيقاف للعميل.',
+                    style: TextStyle(color: kMuted, fontSize: 11.5),
+                  ),
+                  if (_log.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    const Text('آخر العمليات', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    ..._log.take(20).map((e) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Icon(e['level'] == 'ok' ? Icons.check_circle : Icons.error,
+                                size: 14, color: e['level'] == 'ok' ? kAccent : kStRed),
+                            const SizedBox(width: 6),
+                            Expanded(
+                                child: Text('${e['text']}  ·  ${e['at']}',
+                                    style: const TextStyle(fontSize: 12, color: kMuted))),
+                          ]),
+                        )),
+                  ],
+                ]),
+    );
+  }
+}

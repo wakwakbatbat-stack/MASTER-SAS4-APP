@@ -248,6 +248,10 @@ def complete_request(req, sms_id=None, amount=None, by="auto"):
     q("UPDATE requests SET status='completed', amount=?, sms_id=COALESCE(?, sms_id), note=?, updated_at=? WHERE id=?",
       (amount, sms_id, by, now(), req["id"]), commit=True)
     log.info("request %s completed: %s %s to %s", req["id"], amount, CURRENCY, req["username"])
+    try:
+        _wa_notify_deposit(req["username"], req["sas_user_id"], amount)
+    except Exception as e:  # noqa: BLE001 — الإشعار ماينفعش يكسر الشحن
+        log.error("wa deposit notify: %s", e)
     return True, None
 
 
@@ -1187,6 +1191,10 @@ def buy_addon(body: AddonBuyIn, user=Depends(client_user)):
                 return {"ok": True, "addon": addon}
         q("UPDATE addon_orders SET status='done' WHERE id=?", (oid,), commit=True)
     log.info("addon %s (%s) for %s", addon["name"], price, user["username"])
+    try:
+        _wa_notify_addon(info, addon)
+    except Exception as e:  # noqa: BLE001
+        log.error("wa addon notify: %s", e)
     return {"ok": True, "addon": addon}
 
 
@@ -5424,3 +5432,249 @@ def manager_agent_topup(body: AgentTopupIn):
     if not job:
         raise HTTPException(409, err)
     return _ag_view()
+
+
+# ================================================================ واتساب: إشعارات العملاء
+# خدمة Baileys محلية (wa-gateway) على نفس السيرفر. رسائل خدمة فقط: شحن / باقة / قرب انتهاء.
+# مكتبة غير رسمية — التأخير وحد الساعة وقائمة الإيقاف داخل الخدمة. الرقم والتفعيل من إعدادات المدير.
+import wa_client
+
+q("CREATE TABLE IF NOT EXISTS wa_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, level TEXT, text TEXT)",
+  commit=True)
+
+
+def _wa_get():
+    d = {r["key"]: r["value"] for r in q("SELECT key, value FROM settings WHERE key IN (%s)" %
+                                         ",".join("?" * len(wa_client.WA_KEYS)), wa_client.WA_KEYS)}
+    for k, v in wa_client.DEFAULTS.items():
+        d.setdefault(k, v)
+    return d
+
+
+def _wa_set(**kv):
+    for k, v in kv.items():
+        q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES(?, ?, ?)",
+          (k, "" if v is None else str(v), now()), commit=True)
+
+
+def _wa_log(level, text):
+    q("INSERT INTO wa_log(at, level, text) VALUES(?, ?, ?)", (now(), level, text), commit=True)
+    q("DELETE FROM wa_log WHERE id < (SELECT MAX(id) - 500 FROM wa_log)", commit=True)
+
+
+def _wa_state():
+    try:
+        return _json.loads(_wa_get().get("wa_state") or "{}")
+    except ValueError:
+        return {}
+
+
+def _wa_save(st):
+    _wa_set(wa_state=_json.dumps(st, ensure_ascii=False))
+
+
+def _wa_fire(number, text):
+    """بيبعت في ثريد عشان ميعطّلش أي عملية (شحن/باقة). بيسجّل في wa_log."""
+    cfg = _wa_get()
+
+    def run():
+        ok, err = wa_client.send(cfg, number, text)
+        _wa_log("ok" if ok else "err", (u"اتبعت لـ %s" % number) if ok else (u"فشل لـ %s: %s" % (number, err)))
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _wa_notify_deposit(username, sas_user_id, amount):
+    cfg = _wa_get()
+    if not wa_client.enabled(cfg) or str(cfg.get("wa_on_deposit") or "1") not in ("1", "true", "True"):
+        return
+    try:
+        info = sas_admin.get_user(sas_user_id) if sas_user_id else {}
+    except Exception as e:  # noqa: BLE001 — الإشعار ماينفعش يكسر الشحن
+        _wa_log("err", u"تعذر قراءة بيانات %s: %s" % (username, e))
+        info = {}
+    phone = _first(info, "phone", "mobile")
+    if not phone:
+        _wa_log("err", u"مفيش رقم للعميل %s — اتلغى الإشعار" % username)
+        return
+    amt = _num(amount)
+    bal = _num(_first(info, "balance", "credit"))
+    text = wa_client.render(cfg.get("wa_tpl_deposit"),
+                            name=_first(info, "name", "firstname") or username,
+                            amount=("%g" % amt) if amt is not None else amount,
+                            balance=("%g" % bal) if bal is not None else "",
+                            cur=CURRENCY, company=cfg.get("wa_company"))
+    _wa_fire(phone, text)
+
+
+def _wa_notify_addon(info, addon):
+    cfg = _wa_get()
+    if not wa_client.enabled(cfg) or str(cfg.get("wa_on_addon") or "1") not in ("1", "true", "True"):
+        return
+    phone = _first(info or {}, "phone", "mobile")
+    if not phone:
+        return
+    text = wa_client.render(cfg.get("wa_tpl_addon"),
+                            addon=(addon or {}).get("name") or "",
+                            expiry=_first(info or {}, "expiration") or "",
+                            company=cfg.get("wa_company"))
+    _wa_fire(phone, text)
+
+
+def _wa_expiry_scan(cfg):
+    import datetime
+    days = int(float(cfg.get("wa_expiry_days") or 3))
+    hour = int(float(cfg.get("wa_expiry_hour") or 11))
+    nowc = datetime.datetime.now()
+    if nowc.hour < hour:  # مرة واحدة في اليوم بعد الساعة المحددة
+        return
+    today = nowc.strftime("%Y-%m-%d")
+    st = _wa_state()
+    sent = st.get("exp_sent") or {}
+    if st.get("exp_day") != today:
+        sent, st["exp_day"] = {}, today
+    try:
+        users = sas_admin.list_users()
+    except Exception as e:  # noqa: BLE001
+        _wa_log("err", u"تعذر قراءة المشتركين لتنبيه الانتهاء: %s" % e)
+        return
+    delay = float(cfg.get("wa_min_delay") or 4)
+    n = 0
+    for u in users:
+        rd = _first(u, "remaining_days")
+        try:
+            rd = int(float(rd))
+        except (TypeError, ValueError):
+            continue
+        if rd < 0 or rd > days:
+            continue
+        if str(_first(u, "enabled")) in ("0", "False", "false"):
+            continue
+        uname = _first(u, "username")
+        if not uname or uname in sent:
+            continue
+        phone = _first(u, "phone", "mobile")
+        if not phone:
+            continue
+        text = wa_client.render(cfg.get("wa_tpl_expiry"),
+                                name=_first(u, "name", "firstname") or uname,
+                                days=rd, company=cfg.get("wa_company"))
+        _wa_fire(phone, text)
+        sent[uname] = today
+        n += 1
+        time.sleep(delay)
+    st["exp_sent"] = sent
+    _wa_save(st)
+    if n:
+        _wa_log("ok", u"تنبيه قرب الانتهاء: %d عميل" % n)
+
+
+def _wa_loop():
+    while True:
+        try:
+            cfg = _wa_get()
+            if wa_client.enabled(cfg) and str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"):
+                _wa_expiry_scan(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.error("wa loop: %s", e)
+        time.sleep(1800)
+
+
+threading.Thread(target=_wa_loop, daemon=True, name="wa-expiry").start()
+
+
+def _wa_view():
+    cfg = _wa_get()
+    rows = q("SELECT at, level, text FROM wa_log ORDER BY id DESC LIMIT 60")
+    return {
+        "settings": {
+            "enabled": wa_client.enabled(cfg),
+            "company": cfg.get("wa_company") or "",
+            "country": cfg.get("wa_country") or "20",
+            "has_key": bool(cfg.get("wa_key")),
+            "url": cfg.get("wa_url") or "",
+            "on_deposit": str(cfg.get("wa_on_deposit") or "1") in ("1", "true", "True"),
+            "on_addon": str(cfg.get("wa_on_addon") or "1") in ("1", "true", "True"),
+            "on_expiry": str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"),
+            "expiry_days": int(float(cfg.get("wa_expiry_days") or 3)),
+            "expiry_hour": int(float(cfg.get("wa_expiry_hour") or 11)),
+            "tpl_deposit": cfg.get("wa_tpl_deposit") or "",
+            "tpl_addon": cfg.get("wa_tpl_addon") or "",
+            "tpl_expiry": cfg.get("wa_tpl_expiry") or "",
+        },
+        "status": wa_client.status(cfg),
+        "log": [{"at": fmt(r["at"]), "level": r["level"], "text": r["text"]} for r in rows],
+    }
+
+
+class WASettingsIn(BaseModel):
+    enabled: Optional[bool] = None
+    company: Optional[str] = None
+    country: Optional[str] = None
+    key: Optional[str] = None
+    url: Optional[str] = None
+    on_deposit: Optional[bool] = None
+    on_addon: Optional[bool] = None
+    on_expiry: Optional[bool] = None
+    expiry_days: Optional[int] = None
+    expiry_hour: Optional[int] = None
+    tpl_deposit: Optional[str] = None
+    tpl_addon: Optional[str] = None
+    tpl_expiry: Optional[str] = None
+
+
+@app.get("/api/manager/wa", dependencies=[Depends(manager_auth)])
+def manager_wa():
+    return _wa_view()
+
+
+@app.put("/api/manager/wa", dependencies=[Depends(manager_auth)])
+def manager_wa_set(body: WASettingsIn):
+    m = {}
+    if body.enabled is not None:
+        m["wa_enabled"] = "1" if body.enabled else "0"
+    if body.company is not None:
+        m["wa_company"] = body.company
+    if body.country is not None:
+        m["wa_country"] = re.sub(r"\D", "", body.country) or "20"
+    if body.key is not None:
+        m["wa_key"] = body.key
+    if body.url is not None:
+        m["wa_url"] = body.url.strip()
+    if body.on_deposit is not None:
+        m["wa_on_deposit"] = "1" if body.on_deposit else "0"
+    if body.on_addon is not None:
+        m["wa_on_addon"] = "1" if body.on_addon else "0"
+    if body.on_expiry is not None:
+        m["wa_on_expiry"] = "1" if body.on_expiry else "0"
+    if body.expiry_days is not None:
+        m["wa_expiry_days"] = str(max(1, min(30, body.expiry_days)))
+    if body.expiry_hour is not None:
+        m["wa_expiry_hour"] = str(max(0, min(23, body.expiry_hour)))
+    if body.tpl_deposit is not None:
+        m["wa_tpl_deposit"] = body.tpl_deposit
+    if body.tpl_addon is not None:
+        m["wa_tpl_addon"] = body.tpl_addon
+    if body.tpl_expiry is not None:
+        m["wa_tpl_expiry"] = body.tpl_expiry
+    if m:
+        _wa_set(**m)
+    return _wa_view()
+
+
+class WATestIn(BaseModel):
+    number: str
+    text: Optional[str] = None
+
+
+@app.post("/api/manager/wa/test", dependencies=[Depends(manager_auth)])
+def manager_wa_test(body: WATestIn):
+    cfg = _wa_get()
+    if not wa_client.enabled(cfg):
+        raise HTTPException(400, "فعّل الواتساب الأول")
+    txt = body.text or (u"رسالة تجربة من %s ✅" % (cfg.get("wa_company") or "Master"))
+    ok, err = wa_client.send(cfg, body.number, txt)
+    _wa_log("ok" if ok else "err", (u"تجربة لـ %s" % body.number) if ok else (u"تجربة فشلت لـ %s: %s" % (body.number, err)))
+    if not ok:
+        raise HTTPException(502, err or "فشل الإرسال")
+    return {"ok": True}
