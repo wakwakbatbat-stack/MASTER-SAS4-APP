@@ -5521,66 +5521,109 @@ def _wa_notify_addon(info, addon):
     _wa_fire(phone, text)
 
 
-def _wa_expiry_scan(cfg):
+def _wa_on(cfg, key):
+    return wa_client.enabled(cfg) and str(cfg.get(key) or "1") in ("1", "true", "True")
+
+
+def _wa_scan(cfg):
+    """فحص دوري واحد لكل المشتركين: تنبيه قرب الانتهاء (مرة في اليوم) + تحذير الكوتة 80٪/100٪ (مرة لكل دورة باقة).
+    بيستخدم نفس حساب النسبة بتاع التطبيق: available_traffic (المتبقي بالبايت) ÷ حد الباقة (_profile_limit_bytes)."""
     import datetime
-    days = int(float(cfg.get("wa_expiry_days") or 3))
-    hour = int(float(cfg.get("wa_expiry_hour") or 11))
-    nowc = datetime.datetime.now()
-    if nowc.hour < hour:  # مرة واحدة في اليوم بعد الساعة المحددة
+    do_exp = _wa_on(cfg, "wa_on_expiry")
+    do_quota = _wa_on(cfg, "wa_on_quota")
+    if not (do_exp or do_quota):
         return
+    nowc = datetime.datetime.now()
     today = nowc.strftime("%Y-%m-%d")
+    exp_days = int(float(cfg.get("wa_expiry_days") or 3))
+    exp_hour = int(float(cfg.get("wa_expiry_hour") or 11))
+    exp_due = do_exp and nowc.hour >= exp_hour  # تنبيه الانتهاء مرة واحدة في اليوم بعد الساعة
     st = _wa_state()
-    sent = st.get("exp_sent") or {}
+    exp_sent = st.get("exp_sent") or {}
     if st.get("exp_day") != today:
-        sent, st["exp_day"] = {}, today
+        exp_sent, st["exp_day"] = {}, today
+    q_sent = st.get("quota_sent") or {}      # مفتاح: username|cycle|80 / |100  (بيتصفّر مع تجديد الباقة لأن الدورة بتتغير)
     try:
         users = sas_admin.list_users()
     except Exception as e:  # noqa: BLE001
-        _wa_log("err", u"تعذر قراءة المشتركين لتنبيه الانتهاء: %s" % e)
+        _wa_log("err", u"تعذر قراءة المشتركين: %s" % e)
         return
     delay = float(cfg.get("wa_min_delay") or 4)
-    n = 0
+    plim = {}  # كاش حد كل باقة بالبايت
+
+    def limit_of(pid):
+        if pid in (None, ""):
+            return 0
+        if pid not in plim:
+            try:
+                plim[pid] = _profile_limit_bytes(pid) or 0
+            except Exception:  # noqa: BLE001
+                plim[pid] = 0
+        return plim[pid]
+
+    ne, nq = 0, 0
     for u in users:
-        rd = _first(u, "remaining_days")
-        try:
-            rd = int(float(rd))
-        except (TypeError, ValueError):
-            continue
-        if rd < 0 or rd > days:
-            continue
         if str(_first(u, "enabled")) in ("0", "False", "false"):
             continue
         uname = _first(u, "username")
-        if not uname or uname in sent:
+        if not uname:
             continue
         phone = _first(u, "phone", "mobile")
         if not phone:
             continue
-        text = wa_client.render(cfg.get("wa_tpl_expiry"),
-                                name=_first(u, "name", "firstname") or uname,
-                                days=rd, company=cfg.get("wa_company"))
-        _wa_fire(phone, text)
-        sent[uname] = today
-        n += 1
-        time.sleep(delay)
-    st["exp_sent"] = sent
+        name = _first(u, "name", "firstname") or uname
+        cycle = str(_first(u, "expiration") or "")[:16]
+        # --- قرب انتهاء المدة
+        if exp_due and uname not in exp_sent:
+            try:
+                rd = int(float(_first(u, "remaining_days")))
+            except (TypeError, ValueError):
+                rd = None
+            if rd is not None and 0 <= rd <= exp_days:
+                _wa_fire(phone, wa_client.render(cfg.get("wa_tpl_expiry"), name=name, days=rd,
+                                                 company=cfg.get("wa_company")))
+                exp_sent[uname] = today
+                ne += 1
+                time.sleep(delay)
+        # --- تحذير الكوتة 80٪ / 100٪
+        if do_quota:
+            limit = limit_of(_first(u, "profile_id"))
+            rem = _num(_first(u, "available_traffic"))
+            if limit and rem is not None:   # الباقات غير المحدودة limit=0 → بتتخطى
+                total = max(limit, rem)
+                pct = max(0.0, min(100.0, (1 - rem / total) * 100)) if total else 0
+                thr = 100 if pct >= 100 else (80 if pct >= 80 else 0)
+                if thr:
+                    key = "%s|%s|%d" % (uname, cycle, thr)
+                    if key not in q_sent:
+                        tpl = cfg.get("wa_tpl_q100") if thr == 100 else cfg.get("wa_tpl_q80")
+                        _wa_fire(phone, wa_client.render(tpl, name=name, percent=int(pct),
+                                                         remaining=_fmt_gb(max(rem, 0)), company=cfg.get("wa_company")))
+                        q_sent[key] = today
+                        nq += 1
+                        time.sleep(delay)
+    # تقليم مفاتيح الكوتة القديمة
+    if len(q_sent) > 8000:
+        for k in list(q_sent)[:len(q_sent) - 6000]:
+            q_sent.pop(k, None)
+    st["exp_sent"], st["quota_sent"] = exp_sent, q_sent
     _wa_save(st)
-    if n:
-        _wa_log("ok", u"تنبيه قرب الانتهاء: %d عميل" % n)
+    if ne or nq:
+        _wa_log("ok", u"تنبيهات: قرب انتهاء %d، كوتة %d" % (ne, nq))
 
 
 def _wa_loop():
     while True:
         try:
             cfg = _wa_get()
-            if wa_client.enabled(cfg) and str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"):
-                _wa_expiry_scan(cfg)
+            if wa_client.enabled(cfg):
+                _wa_scan(cfg)
         except Exception as e:  # noqa: BLE001
             log.error("wa loop: %s", e)
         time.sleep(1800)
 
 
-threading.Thread(target=_wa_loop, daemon=True, name="wa-expiry").start()
+threading.Thread(target=_wa_loop, daemon=True, name="wa-scan").start()
 
 
 def _wa_view():
@@ -5596,11 +5639,14 @@ def _wa_view():
             "on_deposit": str(cfg.get("wa_on_deposit") or "1") in ("1", "true", "True"),
             "on_addon": str(cfg.get("wa_on_addon") or "1") in ("1", "true", "True"),
             "on_expiry": str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"),
+            "on_quota": str(cfg.get("wa_on_quota") or "1") in ("1", "true", "True"),
             "expiry_days": int(float(cfg.get("wa_expiry_days") or 3)),
             "expiry_hour": int(float(cfg.get("wa_expiry_hour") or 11)),
             "tpl_deposit": cfg.get("wa_tpl_deposit") or "",
             "tpl_addon": cfg.get("wa_tpl_addon") or "",
             "tpl_expiry": cfg.get("wa_tpl_expiry") or "",
+            "tpl_q80": cfg.get("wa_tpl_q80") or "",
+            "tpl_q100": cfg.get("wa_tpl_q100") or "",
         },
         "status": wa_client.status(cfg),
         "log": [{"at": fmt(r["at"]), "level": r["level"], "text": r["text"]} for r in rows],
@@ -5616,11 +5662,14 @@ class WASettingsIn(BaseModel):
     on_deposit: Optional[bool] = None
     on_addon: Optional[bool] = None
     on_expiry: Optional[bool] = None
+    on_quota: Optional[bool] = None
     expiry_days: Optional[int] = None
     expiry_hour: Optional[int] = None
     tpl_deposit: Optional[str] = None
     tpl_addon: Optional[str] = None
     tpl_expiry: Optional[str] = None
+    tpl_q80: Optional[str] = None
+    tpl_q100: Optional[str] = None
 
 
 @app.get("/api/manager/wa", dependencies=[Depends(manager_auth)])
@@ -5647,6 +5696,8 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_on_addon"] = "1" if body.on_addon else "0"
     if body.on_expiry is not None:
         m["wa_on_expiry"] = "1" if body.on_expiry else "0"
+    if body.on_quota is not None:
+        m["wa_on_quota"] = "1" if body.on_quota else "0"
     if body.expiry_days is not None:
         m["wa_expiry_days"] = str(max(1, min(30, body.expiry_days)))
     if body.expiry_hour is not None:
@@ -5657,6 +5708,10 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_tpl_addon"] = body.tpl_addon
     if body.tpl_expiry is not None:
         m["wa_tpl_expiry"] = body.tpl_expiry
+    if body.tpl_q80 is not None:
+        m["wa_tpl_q80"] = body.tpl_q80
+    if body.tpl_q100 is not None:
+        m["wa_tpl_q100"] = body.tpl_q100
     if m:
         _wa_set(**m)
     return _wa_view()

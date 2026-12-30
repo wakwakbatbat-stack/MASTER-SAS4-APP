@@ -248,7 +248,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           const SizedBox(height: 10),
           FilledButton.icon(
             onPressed: () async {
-              final ok = await Api.openAutostart();
+              final ok = await Native.openAutostart();
               if (mounted && !ok) snack(context, 'افتح الأمان ← الأذونات ← التشغيل التلقائي، وفعّل البرنامج');
             },
             icon: const Icon(Icons.settings),

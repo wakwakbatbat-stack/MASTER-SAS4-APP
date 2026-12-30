@@ -21,7 +21,9 @@ class _WaPageState extends State<WaPage> {
   final _depTpl = TextEditingController();
   final _addTpl = TextEditingController();
   final _expTpl = TextEditingController();
-  bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true;
+  final _q80Tpl = TextEditingController();
+  final _q100Tpl = TextEditingController();
+  bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true, _onQuota = true;
   int _expDays = 3, _expHour = 11;
 
   @override
@@ -46,12 +48,15 @@ class _WaPageState extends State<WaPage> {
         _onDep = s['on_deposit'] == true;
         _onAdd = s['on_addon'] == true;
         _onExp = s['on_expiry'] == true;
+        _onQuota = s['on_quota'] == true;
         _expDays = (s['expiry_days'] ?? 3) as int;
         _expHour = (s['expiry_hour'] ?? 11) as int;
         _company.text = (s['company'] ?? '').toString();
         _depTpl.text = (s['tpl_deposit'] ?? '').toString();
         _addTpl.text = (s['tpl_addon'] ?? '').toString();
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
+        _q80Tpl.text = (s['tpl_q80'] ?? '').toString();
+        _q100Tpl.text = (s['tpl_q100'] ?? '').toString();
         _loading = false;
       });
     } catch (e) {
@@ -70,11 +75,14 @@ class _WaPageState extends State<WaPage> {
         'on_deposit': _onDep,
         'on_addon': _onAdd,
         'on_expiry': _onExp,
+        'on_quota': _onQuota,
         'expiry_days': _expDays,
         'expiry_hour': _expHour,
         'tpl_deposit': _depTpl.text,
         'tpl_addon': _addTpl.text,
         'tpl_expiry': _expTpl.text,
+        'tpl_q80': _q80Tpl.text,
+        'tpl_q100': _q100Tpl.text,
       });
       if (mounted) snack(context, 'اتحفظ ✅');
       _load();
@@ -187,6 +195,12 @@ class _WaPageState extends State<WaPage> {
                         onChanged: (v) => setState(() => _onExp = v),
                         title: const Text('تنبيه قرب انتهاء الباقة'),
                       ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _onQuota,
+                        onChanged: (v) => setState(() => _onQuota = v),
+                        title: const Text('تحذير استهلاك الكوتة (80٪ و100٪)'),
+                      ),
                       if (_onExp)
                         Row(children: [
                           Expanded(
@@ -220,7 +234,7 @@ class _WaPageState extends State<WaPage> {
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       const Text('نصوص الرسايل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                       const SizedBox(height: 4),
-                      const Text('المتغيرات: {name} {amount} {balance} {cur} {company} {addon} {expiry} {days}',
+                      const Text('المتغيرات: {name} {amount} {balance} {cur} {company} {addon} {expiry} {days} {remaining} {percent}',
                           style: TextStyle(color: kMuted, fontSize: 11.5)),
                       const SizedBox(height: 8),
                       TextField(controller: _depTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الشحن')),
@@ -228,6 +242,10 @@ class _WaPageState extends State<WaPage> {
                       TextField(controller: _addTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الباقة')),
                       const SizedBox(height: 8),
                       TextField(controller: _expTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة قرب الانتهاء')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _q80Tpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة استهلاك 80٪')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _q100Tpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة استهلاك 100٪')),
                     ]),
                   ),
                   Row(children: [

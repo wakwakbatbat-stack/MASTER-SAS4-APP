@@ -64,10 +64,6 @@ class Native {
   static Future<String> chargeFetchCards() async => (await _ch.invokeMethod<String>('chargeFetchCards')) ?? '[]';
   static Future<String> chargeLog() async => (await _ch.invokeMethod<String>('chargeLog')) ?? '';
   static Future<void> openOverlaySettings() => _ch.invokeMethod('openOverlaySettings');
-  static Future<Map> waGet() async => (await req('GET', '/api/manager/wa')) as Map;
-  static Future<Map> waSet(Map<String, dynamic> body) async => (await req('PUT', '/api/manager/wa', body)) as Map;
-  static Future<void> waTest(String number, {String? text}) async =>
-      await req('POST', '/api/manager/wa/test', {'number': number, if (text != null) 'text': text});
   static Future<bool> openAutostart() async => (await _ch.invokeMethod<bool>('openAutostart')) ?? false;
   static Future<bool> hasSms() async => (await _ch.invokeMethod<bool>('hasSms')) ?? false;
   static Future<void> requestSms() => _ch.invokeMethod('requestSms');
@@ -151,6 +147,10 @@ class Resolver {
 }
 
 class Api {
+  static Future<Map> waGet() async => (await req('GET', '/api/manager/wa')) as Map;
+  static Future<Map> waSet(Map<String, dynamic> body) async => (await req('PUT', '/api/manager/wa', body)) as Map;
+  static Future<void> waTest(String number, {String? text}) async =>
+      await req('POST', '/api/manager/wa/test', {'number': number, if (text != null) 'text': text});
   static Future<dynamic> req(String method, String path, [Map<String, dynamic>? body, bool retried = false]) async {
     final p = await Settings.prefs();
     final base = Resolver.current ?? await Resolver.resolve();
