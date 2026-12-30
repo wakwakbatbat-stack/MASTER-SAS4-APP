@@ -134,6 +134,8 @@ jobs:
   offline:
     needs: [build, web]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -165,6 +167,12 @@ jobs:
         with:
           name: Offline-Update
           path: master-update.zip
+      - name: Publish rolling "latest" release (direct curl download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload latest master-update.zip --clobber -R "$GITHUB_REPOSITORY" \
+            || gh release create latest master-update.zip -R "$GITHUB_REPOSITORY" -t "أحدث نسخة (تلقائي)" -n "بناء تلقائي من آخر commit" --latest
 
   # بعد البناء: نسطّب كل تطبيق على محاكي أندرويد ونتأكد إنه بيفتح من غير ما يقفل
   smoke:

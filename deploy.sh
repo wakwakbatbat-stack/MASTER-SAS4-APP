@@ -23,18 +23,20 @@ else
   echo "⚠️ مالقيتش venv في /opt/master-topup — تخطّيت pytesseract/Pillow"
 fi
 
-echo "== (2/4) تجهيز حزمة التحديث =="
+echo "== (2/4) تنزيل حزمة التحديث من GitHub =="
 rm -rf "$WORK"; mkdir -p "$WORK"
-if [ -f /root/Offline-Update.zip ]; then
-  echo "استخدام /root/Offline-Update.zip الموجود"
+REL_URL="https://github.com/$REPO/releases/latest/download/master-update.zip"
+if curl -fSL "$REL_URL" -o "$WORK/master-update.zip"; then
+  echo "اتنزّلت أحدث نسخة من GitHub Release ✓"
+elif [ -f /root/Offline-Update.zip ]; then
+  echo "تعذّر التنزيل من GitHub — استخدام /root/Offline-Update.zip الموجود"
   unzip -q -o /root/Offline-Update.zip -d "$WORK"
 elif command -v gh >/dev/null 2>&1; then
-  echo "تنزيل أحدث Offline-Update من GitHub..."
+  echo "تنزيل عن طريق gh..."
   RID="$(gh run list -R "$REPO" -w build.yml -s success -L 1 --json databaseId -q '.[0].databaseId')"
-  [ -n "$RID" ] || { echo "❌ مالقيتش بناء ناجح على GitHub"; exit 1; }
-  gh run download -R "$REPO" "$RID" -n Offline-Update -D "$WORK"
+  [ -n "$RID" ] && gh run download -R "$REPO" "$RID" -n Offline-Update -D "$WORK"
 else
-  echo "❌ محتاج تنزّل Offline-Update.zip في /root/ ، أو تسطّب gh وتسجّل دخول (gh auth login). وقفت."
+  echo "❌ تعذّر تنزيل حزمة التحديث من GitHub. اتأكد إن السيرفر بيوصل لـ github.com، أو نزّل Offline-Update.zip في /root/."
   exit 1
 fi
 
