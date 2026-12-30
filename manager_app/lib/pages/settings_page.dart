@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart';
 import '../main.dart';
@@ -41,6 +42,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   String? _payUpdated;
   bool _paySaving = false;
   bool _notif = false;
+  bool _alertSound = true;
   List<Map> _apps = [];
   Set<String> _vfPkgs = {};
   Set<String> _ipaPkgs = {};
@@ -166,6 +168,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     try {
       _notif = await Native.hasNotifAccess();
       _batteryOptimized = await Native.isBatteryOptimized();
+      _alertSound = (await SharedPreferences.getInstance()).getBool('alerts_sound') ?? true;
     } catch (_) {}
     if (mounted) setState(() {});
   }
@@ -279,6 +282,22 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.only(top: 12, bottom: 24), children: [
       const QuietCard(),
+      CardBox(
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: Icon(_alertSound ? Icons.volume_up : Icons.volume_off,
+              color: _alertSound ? kAccent : kMuted),
+          value: _alertSound,
+          onChanged: (v) async {
+            await (await SharedPreferences.getInstance()).setBool('alerts_sound', v);
+            if (mounted) setState(() => _alertSound = v);
+          },
+          title: const Text('صوت التنبيهات'),
+          subtitle: Text(_alertSound
+              ? 'التنبيهات تشتغل بصوت وصفّارة'
+              : 'صامتة — تظهر في شريط الإشعارات بدون صوت'),
+        ),
+      ),
       _keepRunningCard(),
       CardBox(
         child: ListTile(

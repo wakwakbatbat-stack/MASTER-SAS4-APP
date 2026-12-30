@@ -26,6 +26,25 @@ object Alerts {
     private const val SIG_ID = 4407
     private const val LISTENER_ID = 4408
     private const val AG_ID = 4409
+    private const val CHANNEL_SILENT = "reviews_silent"
+
+    /** صوت التنبيهات مفعّل؟ (توجل من برنامج المدير، محفوظ في SharedPreferences المشترك مع Flutter) */
+    private fun soundOn(context: Context): Boolean =
+        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            .getBoolean("flutter.alerts_sound", true)
+
+    /** يرجّع قناة الإشعار المناسبة (بصوت أو صامتة) وبيتأكد إن الاتنين موجودين */
+    private fun chan(context: Context, nm: NotificationManager): String {
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (nm.getNotificationChannel(CHANNEL) == null)
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "طلبات مستنية موافقة",
+                    NotificationManager.IMPORTANCE_HIGH).apply { setShowBadge(true) })
+            if (nm.getNotificationChannel(CHANNEL_SILENT) == null)
+                nm.createNotificationChannel(NotificationChannel(CHANNEL_SILENT, "تنبيهات صامتة",
+                    NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(true); setSound(null, null) })
+        }
+        return if (soundOn(context)) CHANNEL else CHANNEL_SILENT
+    }
 
     @Synchronized
     fun check(context: Context) {
@@ -50,21 +69,16 @@ object Alerts {
         val isNew = lastId > seen
         show(context, nm, count, j.optString("last", ""), isNew)
         if (isNew) {
-            beep()
+            if (soundOn(context)) beep()
             state.edit().putLong("last_id", lastId).apply()
         }
     }
 
     private fun show(context: Context, nm: NotificationManager, count: Int, last: String, alert: Boolean) {
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "طلبات مستنية موافقة", NotificationManager.IMPORTANCE_HIGH)
-            ch.setShowBadge(true)
-            nm.createNotificationChannel(ch)
-        }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
         val pi = PendingIntent.getActivity(context, 0, launch,
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
-        val n = NotificationCompat.Builder(context, CHANNEL)
+        val n = NotificationCompat.Builder(context, chan(context, nm))
             .setSmallIcon(context.applicationInfo.icon)
             .setContentTitle("$count طلب شحن مستني موافقتك")
             .setContentText(if (last.isNotEmpty()) "آخر طلب: $last" else "افتح «الطلبات» وراجعها")
@@ -147,15 +161,10 @@ object Alerts {
         }
         val changed = key != state.getString(stateKey, "")   // جديد = صفارة، غير كده الإشعار يفضل ظاهر بس
         if (changed) state.edit().putString(stateKey, key).apply()
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            val ch = NotificationChannel(CHANNEL, "طلبات مستنية موافقة", NotificationManager.IMPORTANCE_HIGH)
-            ch.setShowBadge(true)
-            nm.createNotificationChannel(ch)
-        }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
         val pi = PendingIntent.getActivity(context, id, launch,
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
-        val n = NotificationCompat.Builder(context, CHANNEL)
+        val n = NotificationCompat.Builder(context, chan(context, nm))
             .setSmallIcon(context.applicationInfo.icon)
             .setContentTitle(title(count))
             .setContentText(text)
@@ -169,7 +178,7 @@ object Alerts {
             .setContentIntent(pi)
             .build()
         try { nm.notify(id, n) } catch (e: SecurityException) { }
-        if (changed) beep()
+        if (changed && soundOn(context)) beep()
     }
 
     /** المدير مسح إشعار من النوع اللي ينفع يتمسح: نحفظ البيانات اللي اتمسح عليها */
