@@ -38,6 +38,8 @@ let sock = null;
 let lastQR = null;          // آخر QR كنص (للـ /qr)
 let connected = false;
 let starting = false;
+let pairNumber = null;      // رقم الربط بالكود (لو المستخدم طلب ربط من برنامج المدير)
+let lastPair = null;        // { code, at }
 
 // ------------------------------------------------------------------ طابور الإرسال مع تأخير وحد أقصى
 const MIN_DELAY = parseFloat(process.env.WA_MIN_DELAY || '4');   // ثواني بين الرسالة والتانية (أقل حد)
@@ -88,6 +90,21 @@ function enqueue(to, text) {
   });
 }
 
+// ------------------------------------------------------------------ كود الربط (بدل الـ QR — عشان الربط من برنامج المدير على نفس الموبايل)
+async function tryPair() {
+  if (connected || !sock || !pairNumber) return;
+  try {
+    if (sock.authState && sock.authState.creds && sock.authState.creds.registered) return;
+    const num = String(pairNumber).replace(/\D/g, '');
+    if (!num) return;
+    const code = await sock.requestPairingCode(num);
+    lastPair = { code, at: Date.now() };
+    console.log('كود الربط: ' + code + '  (اكتبه في واتساب ← الأجهزة المرتبطة ← ربط برقم الهاتف)');
+  } catch (e) {
+    // الحالة لسه مش جاهزة — هيتعاد مع أول حدث qr
+  }
+}
+
 // ------------------------------------------------------------------ Baileys
 async function start() {
   if (starting) return;
@@ -104,12 +121,17 @@ async function start() {
       const { connection, lastDisconnect, qr } = u;
       if (qr) {
         lastQR = qr;
-        console.log('\n==== امسح الـ QR ده من واتساب الرقم المخصص: الأجهزة المرتبطة ← ربط جهاز ====\n');
-        qrTerminal.generate(qr, { small: true });
-        console.log('\n(أو افتح http://127.0.0.1:' + PORT + '/qr من على السيرفر)\n');
+        if (pairNumber) {
+          // المستخدم طالب ربط بالكود من برنامج المدير — نطلع كود بدل ما نعرض QR
+          if (!lastPair || Date.now() - lastPair.at > 60000) tryPair();
+        } else {
+          console.log('\n==== امسح الـ QR ده من واتساب الرقم المخصص: الأجهزة المرتبطة ← ربط جهاز ====\n');
+          qrTerminal.generate(qr, { small: true });
+          console.log('\n(أو افتح http://127.0.0.1:' + PORT + '/qr من على السيرفر)\n');
+        }
       }
       if (connection === 'open') {
-        connected = true; lastQR = null;
+        connected = true; lastQR = null; pairNumber = null; lastPair = null;
         console.log('واتساب متصل ✓');
         pump();
       }
@@ -155,7 +177,21 @@ app.use((req, res, next) => {
 });
 
 app.get('/status', (req, res) => {
-  res.json({ ok: true, connected, hasQR: !!lastQR, queue: queue.length, optout: Object.keys(optout).length });
+  res.json({
+    ok: true, connected, hasQR: !!lastQR, queue: queue.length, optout: Object.keys(optout).length,
+    pairCode: (!connected && lastPair) ? lastPair.code : null,
+  });
+});
+
+// طلب كود ربط (8 حروف) — يتكتب في واتساب: الأجهزة المرتبطة ← ربط برقم الهاتف
+app.post('/pair', async (req, res) => {
+  if (connected) return res.json({ ok: true, connected: true });
+  const num = String((req.body && req.body.number) || '').replace(/\D/g, '');
+  if (!num) return res.status(400).json({ ok: false, err: 'number required' });
+  pairNumber = num;
+  lastPair = null;
+  await tryPair();
+  res.json({ ok: true, code: lastPair ? lastPair.code : null, pending: !lastPair });
 });
 
 app.get('/qr', async (req, res) => {

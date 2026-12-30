@@ -7,7 +7,7 @@ import re
 import requests
 
 WA_KEYS = (
-    "wa_enabled", "wa_url", "wa_key", "wa_company", "wa_country",
+    "wa_enabled", "wa_url", "wa_key", "wa_company", "wa_country", "wa_number",
     "wa_on_deposit", "wa_on_addon", "wa_on_expiry", "wa_on_quota",
     "wa_tpl_deposit", "wa_tpl_addon", "wa_tpl_expiry", "wa_tpl_q80", "wa_tpl_q100",
     "wa_expiry_days", "wa_expiry_hour", "wa_min_delay", "wa_state",
@@ -18,6 +18,7 @@ DEFAULTS = {
     "wa_url": "http://127.0.0.1:8099",
     "wa_key": "",
     "wa_company": "",
+    "wa_number": "",
     "wa_country": "20",
     "wa_on_deposit": "1",
     "wa_on_addon": "1",
@@ -99,3 +100,31 @@ def status(cfg, timeout=8):
         return r.json()
     except (requests.RequestException, ValueError):
         return None
+
+
+def _headers(cfg):
+    h = {}
+    if cfg.get("wa_key"):
+        h["X-WA-Key"] = cfg.get("wa_key")
+    return h
+
+
+def pair(cfg, number, timeout=20):
+    """بيطلب كود ربط (8 حروف) من الخدمة. بيرجّع (dict, err)."""
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    try:
+        r = requests.post(base + "/pair", json={"number": number}, headers=_headers(cfg), timeout=timeout)
+        if r.status_code >= 400:
+            return None, "gateway %s" % r.status_code
+        return r.json(), None
+    except (requests.RequestException, ValueError) as e:
+        return None, str(e)
+
+
+def logout(cfg, timeout=15):
+    base = (cfg.get("wa_url") or DEFAULTS["wa_url"]).rstrip("/")
+    try:
+        r = requests.post(base + "/logout", headers=_headers(cfg), timeout=timeout)
+        return r.status_code < 400
+    except requests.RequestException:
+        return False

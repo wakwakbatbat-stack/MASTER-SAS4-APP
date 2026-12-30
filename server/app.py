@@ -5633,6 +5633,7 @@ def _wa_view():
         "settings": {
             "enabled": wa_client.enabled(cfg),
             "company": cfg.get("wa_company") or "",
+            "number": cfg.get("wa_number") or "",
             "country": cfg.get("wa_country") or "20",
             "has_key": bool(cfg.get("wa_key")),
             "url": cfg.get("wa_url") or "",
@@ -5656,6 +5657,7 @@ def _wa_view():
 class WASettingsIn(BaseModel):
     enabled: Optional[bool] = None
     company: Optional[str] = None
+    number: Optional[str] = None
     country: Optional[str] = None
     key: Optional[str] = None
     url: Optional[str] = None
@@ -5684,6 +5686,8 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_enabled"] = "1" if body.enabled else "0"
     if body.company is not None:
         m["wa_company"] = body.company
+    if body.number is not None:
+        m["wa_number"] = re.sub(r"\D", "", body.number)
     if body.country is not None:
         m["wa_country"] = re.sub(r"\D", "", body.country) or "20"
     if body.key is not None:
@@ -5732,4 +5736,32 @@ def manager_wa_test(body: WATestIn):
     _wa_log("ok" if ok else "err", (u"تجربة لـ %s" % body.number) if ok else (u"تجربة فشلت لـ %s: %s" % (body.number, err)))
     if not ok:
         raise HTTPException(502, err or "فشل الإرسال")
+    return {"ok": True}
+
+
+class WAPairIn(BaseModel):
+    number: str
+
+
+@app.post("/api/manager/wa/pair", dependencies=[Depends(manager_auth)])
+def manager_wa_pair(body: WAPairIn):
+    """يطلب كود ربط للرقم ده من الخدمة. بيحفظ الرقم للمرة الجاية كمان."""
+    num = re.sub(r"\D", "", body.number or "")
+    if not num:
+        raise HTTPException(400, "اكتب رقم الواتساب")
+    cfg = _wa_get()
+    _wa_set(wa_number=num)
+    res, err = wa_client.pair(cfg, num)
+    if res is None:
+        raise HTTPException(502, err or "الخدمة مش شغّالة على السيرفر")
+    if res.get("connected"):
+        return {"connected": True}
+    return {"code": res.get("code"), "pending": res.get("pending", not res.get("code"))}
+
+
+@app.post("/api/manager/wa/logout", dependencies=[Depends(manager_auth)])
+def manager_wa_logout():
+    ok = wa_client.logout(_wa_get())
+    if not ok:
+        raise HTTPException(502, "تعذّر فصل الواتساب")
     return {"ok": True}

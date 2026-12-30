@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../api.dart';
 import '../main.dart';
@@ -18,6 +19,9 @@ class _WaPageState extends State<WaPage> {
   List _log = [];
 
   final _company = TextEditingController();
+  final _number = TextEditingController();
+  String? _pairCode;
+  Timer? _poll;
   final _depTpl = TextEditingController();
   final _addTpl = TextEditingController();
   final _expTpl = TextEditingController();
@@ -52,6 +56,8 @@ class _WaPageState extends State<WaPage> {
         _expDays = (s['expiry_days'] ?? 3) as int;
         _expHour = (s['expiry_hour'] ?? 11) as int;
         _company.text = (s['company'] ?? '').toString();
+        _number.text = (s['number'] ?? '').toString();
+        _pairCode = (r['status'] is Map) ? (r['status']['pairCode'] as String?) : _pairCode;
         _depTpl.text = (s['tpl_deposit'] ?? '').toString();
         _addTpl.text = (s['tpl_addon'] ?? '').toString();
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
@@ -147,6 +153,131 @@ class _WaPageState extends State<WaPage> {
   }
 
   @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _pair() async {
+    final num = _number.text.trim();
+    if (num.isEmpty) {
+      snack(context, 'اكتب رقم الواتساب المخصص الأول');
+      return;
+    }
+    try {
+      final r = await Api.waPair(num);
+      if (r['connected'] == true) {
+        if (mounted) snack(context, 'متصل بالفعل ✅');
+        _load();
+        return;
+      }
+      setState(() => _pairCode = r['code'] as String?);
+      // لو الكود لسه مش جاهز، نعيد المحاولة كمان شوية
+      if (_pairCode == null) {
+        await Future.delayed(const Duration(seconds: 2));
+        final r2 = await Api.waPair(num);
+        setState(() => _pairCode = r2['code'] as String?);
+      }
+      _startPoll();
+    } catch (e) {
+      if (mounted) snack(context, 'خطأ: $e');
+    }
+  }
+
+  void _startPoll() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(seconds: 4), (t) async {
+      try {
+        final r = await Api.waGet();
+        final st = r['status'] as Map?;
+        if (st != null && st['connected'] == true) {
+          t.cancel();
+          if (mounted) {
+            setState(() => _pairCode = null);
+            snack(context, 'اتربط ✅');
+            _load();
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _logout() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('فصل الواتساب'),
+        content: const Text('هيتفصل الربط وهتحتاج تربط تاني بكود. متأكد؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('فصل')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await Api.waLogout();
+      if (mounted) snack(context, 'اتفصل — اطلب كود ربط جديد');
+      _load();
+    } catch (e) {
+      if (mounted) snack(context, 'خطأ: $e');
+    }
+  }
+
+  Widget _linkCard() {
+    final connected = _status != null && _status!['connected'] == true;
+    if (connected) {
+      return CardBox(
+        child: Row(children: [
+          const Expanded(child: Text('الواتساب مربوط وشغّال')),
+          TextButton.icon(
+            onPressed: _logout,
+            icon: const Icon(Icons.link_off, size: 18),
+            label: const Text('إعادة ربط'),
+          ),
+        ]),
+      );
+    }
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('ربط الواتساب', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const SizedBox(height: 4),
+        const Text('اكتب رقم الواتساب المخصص، اطلب كود، وادخله في واتساب بيزنس:\n'
+            'الأجهزة المرتبطة ← ربط جهاز ← «ربط برقم الهاتف».',
+            style: TextStyle(color: kMuted, fontSize: 12.5)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _number,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(labelText: 'رقم الواتساب المخصص', hintText: '01xxxxxxxxx'),
+        ),
+        const SizedBox(height: 10),
+        if (_pairCode != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            decoration: BoxDecoration(color: kAccent.withOpacity(.12), borderRadius: BorderRadius.circular(10)),
+            child: Center(
+              child: Text(
+                _pairCode!,
+                style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, letterSpacing: 6, color: kAccent),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text('اكتب الكود ده في واتساب بيزنس خلال دقيقة. الصفحة بتتحدّث لوحدها لما يتربط.',
+              style: TextStyle(color: kMuted, fontSize: 11.5)),
+          const SizedBox(height: 8),
+        ],
+        FilledButton.icon(
+          onPressed: _pair,
+          icon: const Icon(Icons.link),
+          label: Text(_pairCode == null ? 'اطلب كود ربط' : 'اطلب كود جديد'),
+        ),
+      ]),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('واتساب العملاء'), actions: [
@@ -159,6 +290,7 @@ class _WaPageState extends State<WaPage> {
               : ListView(padding: const EdgeInsets.all(12), children: [
                   _statusChip(),
                   const SizedBox(height: 10),
+                  _linkCard(),
                   CardBox(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       SwitchListTile(
