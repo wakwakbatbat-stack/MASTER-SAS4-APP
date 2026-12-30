@@ -840,7 +840,6 @@ class _DiagPageState extends State<_DiagPage> {
   void initState() {
     super.initState();
     _load();
-    _ensureCharger();   // يتأكد إن الموبايل ده شغّال كموبايل شحن (ويعيد تشغيل الخدمة لو وقفت)
   }
 
   Future<void> _load() async {
