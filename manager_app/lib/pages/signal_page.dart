@@ -1032,7 +1032,7 @@ class _DdwrtChannelSheetState extends State<_DdwrtChannelSheet> {
                 style: TextStyle(color: kMuted, fontSize: 12)),
             const SizedBox(height: 14),
             FilledButton.icon(
-              onPressed: (_sel != null && _sel != _cur && !_sending) ? _send : null,
+              onPressed: (_sel != null && !_sending) ? _send : null,
               icon: _sending
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.wifi_channel),

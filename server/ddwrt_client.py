@@ -178,7 +178,10 @@ class DDWrt:
                 continue
             if worst is None or c["signal"] < worst["signal"]:
                 worst = c
-        ch_mhz = _num(v.get("wl_channel"))
+        # wl_channel جاي كنص زي "64 + 58 (5320 MHz VHT80)" — نطلّع التردد من جوه القوسين
+        ch_str = v.get("wl_channel") or ""
+        _mm = re.search(r"\((\d+)\s*MHz", ch_str)
+        ch_mhz = int(_mm.group(1)) if _mm else _num(ch_str)
         return {
             "kind": "ddwrt",
             "role": "ap",
@@ -240,8 +243,17 @@ class DDWrt:
         for om in re.finditer(r"<option\b([^>]*)>([\s\S]*?)</option>", m.group(0), re.I):
             ov = re.search(r"\bvalue=['\"]([^'\"]*)['\"]", om.group(1), re.I)
             mhz = _num(ov.group(1)) if ov else None
-            label = re.sub(r"\s+", " ", om.group(2)).strip()
-            out.append({"mhz": mhz, "ch": _MHZ_TO_CH.get(mhz), "label": label})
+            if mhz is None:
+                continue
+            # أسماء الخيارات في الصفحة بتتبني بالـ JS ("+share.auto+" إلخ) — نبنيها من التردد بدلها
+            ch = _MHZ_TO_CH.get(mhz)
+            if mhz == 0:
+                label = "تلقائي (Auto)"
+            elif ch is not None:
+                label = "قناة %d — %d MHz" % (ch, mhz)
+            else:
+                label = "%d MHz" % mhz
+            out.append({"mhz": mhz, "ch": ch, "label": label})
         return out
 
     @staticmethod
@@ -290,7 +302,9 @@ class DDWrt:
         """أمر إعادة التشغيل (مؤكّد حي: submit_button=Management + action=Reboot على apply.cgi).
         الجهاز بيقطع الاتصال وهو بيعمل restart، فأي خطأ اتصال بعد الإرسال = نجاح (مش فشل)."""
         try:
-            self._req("/apply.cgi", data={"submit_button": "Management", "action": "Reboot"}, timeout=12)
+            # commit=1 ضروري عشان apply.cgi ينفّذ فعلاً (ملتقط حي 2026-12-31 — من غيره مابيعملش restart)
+            self._req("/apply.cgi", data={"submit_button": "Management", "action": "Reboot",
+                                          "submit_type": "", "change_action": "", "commit": "1"}, timeout=12)
         except DDWrtError as e:
             if "401" in str(e):   # 401 بس = فشل حقيقي (مفتاح/دخول غلط)
                 raise
