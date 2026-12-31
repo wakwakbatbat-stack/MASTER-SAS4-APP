@@ -1765,6 +1765,10 @@ def user_action(uid: int, a: UserActionIn):
                             "transaction_id": _uuid.uuid4().hex}, "خصم سعر الباقة من رصيد المشترك")
         else:
             res = sas_or_502(sas_admin.call, "POST", "user/activate", {**base, "method": "credit"}, "التفعيل")
+        try:  # إشعار واتساب للعميل بتجديد الباقة (نفس زرار الباقة الإضافية)
+            _wa_notify_renew(sas_admin.get_user(uid))
+        except Exception as e:  # noqa: BLE001 — الإشعار ماينفعش يكسر التجديد
+            log.error("wa renew notify: %s", e)
     elif act == "change_profile":
         if not a.profile_id:
             raise HTTPException(400, "اختار الباقة")
@@ -4260,7 +4264,7 @@ def sig_ddwrt_set_channel(did: int, body: SigDDWrtChanIn):
 
     def run():
         try:
-            _ddwrt.DDWrt(d["host"], d["username"], d["password"], timeout=20).set_channel(body.mhz, body.bw)
+            _ddwrt.DDWrt(d["host"], d["username"], d["password"], timeout=20).set_channel(body.mhz)
             _sig_log("info", "📶 %s: اتبعت أمر تغيير القناة لـ %s MHz — الوايرلس ممكن يقطع ثواني" %
                      (lab, body.mhz or "Auto"))
         except _ddwrt.DDWrtError as e:
@@ -5664,6 +5668,21 @@ def _wa_notify_addon(info, addon):
     _wa_fire(phone, text)
 
 
+def _wa_notify_renew(info):
+    """تجديد الباقة الأساسية — بيتحكم فيه نفس زرار «عند تفعيل باقة إضافية» (wa_on_addon)."""
+    cfg = _wa_get()
+    if not wa_client.enabled(cfg) or str(cfg.get("wa_on_addon") or "1") not in ("1", "true", "True"):
+        return
+    phone = _first(info or {}, "phone", "mobile")
+    if not phone:
+        return
+    text = wa_client.render(cfg.get("wa_tpl_renew"),
+                            name=_first(info or {}, "name", "firstname") or "",
+                            expiry=_first(info or {}, "expiration") or "",
+                            company=cfg.get("wa_company"))
+    _wa_fire(phone, text)
+
+
 def _wa_on(cfg, key):
     return wa_client.enabled(cfg) and str(cfg.get(key) or "1") in ("1", "true", "True")
 
@@ -5788,6 +5807,7 @@ def _wa_view():
             "expiry_hour": int(float(cfg.get("wa_expiry_hour") or 11)),
             "tpl_deposit": cfg.get("wa_tpl_deposit") or "",
             "tpl_addon": cfg.get("wa_tpl_addon") or "",
+            "tpl_renew": cfg.get("wa_tpl_renew") or "",
             "tpl_expiry": cfg.get("wa_tpl_expiry") or "",
             "tpl_q80": cfg.get("wa_tpl_q80") or "",
             "tpl_q100": cfg.get("wa_tpl_q100") or "",
@@ -5812,6 +5832,7 @@ class WASettingsIn(BaseModel):
     expiry_hour: Optional[int] = None
     tpl_deposit: Optional[str] = None
     tpl_addon: Optional[str] = None
+    tpl_renew: Optional[str] = None
     tpl_expiry: Optional[str] = None
     tpl_q80: Optional[str] = None
     tpl_q100: Optional[str] = None
@@ -5853,6 +5874,8 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_tpl_deposit"] = body.tpl_deposit
     if body.tpl_addon is not None:
         m["wa_tpl_addon"] = body.tpl_addon
+    if body.tpl_renew is not None:
+        m["wa_tpl_renew"] = body.tpl_renew
     if body.tpl_expiry is not None:
         m["wa_tpl_expiry"] = body.tpl_expiry
     if body.tpl_q80 is not None:

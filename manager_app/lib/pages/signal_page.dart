@@ -282,7 +282,7 @@ class _SignalPageState extends State<SignalPage> {
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'check', child: Text('افحص دلوقتي')),
               if (isAp && !isDdwrt) const PopupMenuItem(value: 'radio', child: Text('تغيير التردد / عرض الموجة')),
-              if (isDdwrt) const PopupMenuItem(value: 'channel', child: Text('تغيير القناة')),
+              if (isDdwrt && isAp) const PopupMenuItem(value: 'channel', child: Text('تغيير القناة')),
               const PopupMenuItem(value: 'reboot', child: Text('إعادة تشغيل الجهاز')),
               const PopupMenuItem(value: 'edit', child: Text('تعديل')),
               const PopupMenuItem(value: 'del', child: Text('حذف', style: TextStyle(color: kStRed))),
@@ -494,7 +494,7 @@ class _DeviceFormState extends State<_DeviceForm> {
         'host': _host.text.trim(),
         'username': _user.text.trim(),
         if (_pass.text.isNotEmpty) 'password': _pass.text,
-        'role': _isDdwrt ? 'ap' : _role,
+        'role': _isDdwrt ? (_role == 'sta' ? 'sta' : 'ap') : _role,
         'lan_expect': _isDdwrt ? 0 : _lan,
         if (!_isEdit) 'kind': _kind,
         if (_isEdit) 'enabled': _enabled,
@@ -578,12 +578,23 @@ class _DeviceFormState extends State<_DeviceForm> {
               decoration: InputDecoration(
                   labelText: 'الباسورد', helperText: _isEdit ? 'سيبه فاضي لو مش هتغيّره' : null)),
           const SizedBox(height: 12),
-          if (_isDdwrt)
+          if (_isDdwrt) ...[
+            DropdownButtonFormField<String>(
+              initialValue: _role == 'sta' ? 'sta' : 'ap',
+              decoration: const InputDecoration(
+                  labelText: 'الوظيفة', helperText: 'تغيير القناة بيتعمل من جهاز الإرسال بس'),
+              items: const [
+                DropdownMenuItem(value: 'ap', child: Text('إرسال (AP)')),
+                DropdownMenuItem(value: 'sta', child: Text('استقبال (Client)')),
+              ],
+              onChanged: (v) => setState(() => _role = v ?? 'ap'),
+            ),
             const Padding(
               padding: EdgeInsets.only(top: 8),
-              child: Text('جهاز DD-WRT (Access Point) — هتشوف الأجهزة المتصلة بإشارتها، وتقدر تغيّر القناة وتعمل Restart.',
+              child: Text('جهاز DD-WRT — هتشوف الأجهزة المتصلة بإشارتها، وتعمل Restart. تغيير القناة لجهاز الإرسال (على VHT80).',
                   style: TextStyle(fontSize: 12, color: kMuted)),
             ),
+          ],
           if (!_isDdwrt) ...[
             DropdownButtonFormField<String>(
               initialValue: _role,

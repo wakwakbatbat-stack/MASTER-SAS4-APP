@@ -41,6 +41,17 @@ _MHZ_TO_CH = {
 _STA_FIELDS = ("mac", "name", "iface", "uptime", "txrate", "rxrate", "info",
                "signal", "noise", "snr", "quality10", "ch1", "ch2", "ch3", "ch4")
 
+# nctrlsb (القناة الثانوية) لكل قناة في وضع VHT80 — ملتقط حي من دالة setChannelProperties
+# بتاعة الجهاز نفسه يوم 2026-12-31 (مش تخمين). النمط بيتكرر كل 4 قنوات: ulu, ull, luu, lul.
+_NCTRLSB_VHT80 = {
+    5180: "ulu", 5200: "ull", 5220: "luu", 5240: "lul",
+    5260: "ulu", 5280: "ull", 5300: "luu", 5320: "lul",
+    5500: "ulu", 5520: "ull", 5540: "luu", 5560: "lul",
+    5580: "ulu", 5600: "ull", 5620: "luu", 5640: "lul",
+    5660: "ulu", 5680: "ull", 5700: "luu", 5720: "lul",
+    5745: "ulu", 5765: "ull", 5785: "luu", 5805: "lul",
+}
+
 
 def valid_host(h: str) -> bool:
     h = (h or "").strip()
@@ -195,56 +206,32 @@ class DDWrt:
 
     # ------------------------------------------------------------ تغيير القناة (تطبيق حي)
     @staticmethod
-    def _form_fields(html: str, form_name: str = "wireless") -> List[Tuple[str, str]]:
-        """بيطلّع كل حقول الفورم (name,value) — inputs (غير الأزرار) + selected option + textarea.
-        بيعيد تشغيل نفس اللي المتصفح بيبعته (DD-WRT بيبعت الفورم كامل)."""
-        # نقص الـ HTML على الفورم المطلوب
-        fm = re.search(r"<form[^>]*name=['\"]%s['\"][\s\S]*?</form>" % re.escape(form_name), html, re.I)
-        scope = fm.group(0) if fm else html
-        fields = []  # type: List[Tuple[str, str]]
-        # inputs
-        for m in re.finditer(r"<input\b([^>]*)>", scope, re.I):
-            attrs = m.group(1)
-            n = re.search(r"\bname=['\"]([^'\"]+)['\"]", attrs, re.I)
-            if not n:
-                continue
-            t = re.search(r"\btype=['\"]([^'\"]+)['\"]", attrs, re.I)
-            typ = (t.group(1).lower() if t else "text")
-            if typ in ("button", "submit", "reset", "file", "image"):
-                continue
-            val = re.search(r"\bvalue=['\"]([^'\"]*)['\"]", attrs, re.I)
-            if typ in ("checkbox", "radio"):
-                if re.search(r"\bchecked\b", attrs, re.I):
-                    fields.append((n.group(1), val.group(1) if val else "on"))
-                continue
-            fields.append((n.group(1), val.group(1) if val else ""))
-        # textareas
-        for m in re.finditer(r"<textarea\b([^>]*)>([\s\S]*?)</textarea>", scope, re.I):
-            n = re.search(r"\bname=['\"]([^'\"]+)['\"]", m.group(1), re.I)
-            if n:
-                fields.append((n.group(1), m.group(2)))
-        # selects → القيمة المختارة (أو أول option لو مفيش selected)
-        for m in re.finditer(r"<select\b([^>]*)>([\s\S]*?)</select>", scope, re.I):
-            n = re.search(r"\bname=['\"]([^'\"]+)['\"]", m.group(1), re.I)
-            if not n:
-                continue
-            opts = re.findall(r"<option\b([^>]*)>", m.group(2), re.I)
-            chosen = None
-            first = None
-            for o in opts:
-                ov = re.search(r"\bvalue=['\"]([^'\"]*)['\"]", o, re.I)
-                oval = ov.group(1) if ov else ""
-                if first is None:
-                    first = oval
-                if re.search(r"\bselected\b", o, re.I):
-                    chosen = oval
-                    break
-            fields.append((n.group(1), chosen if chosen is not None else (first or "")))
-        return fields
+    def _pick_radio(html: str, prefer: Optional[str] = None) -> str:
+        """الراديو اللي عليه قناة تتغيّر = اللي عنده أكبر عدد اختيارات قنوات في الفورم.
+        لو عرفنا راديو العميل المتصل (prefer) وعنده قنوات، نفضّله."""
+        counts = {}
+        for rad in ("wlan0", "wlan1", "wlan2"):
+            m = re.search(r"name=['\"]%s_channel['\"][\s\S]*?</select>" % rad, html, re.I)
+            counts[rad] = len(re.findall(r"<option", m.group(0))) if m else 0
+        if prefer and counts.get(prefer, 0) > 0:
+            return prefer
+        best = max(counts, key=lambda k: counts[k])
+        return best if counts[best] > 0 else (prefer or "wlan1")
+
+    def _link_radio(self):
+        """راديو الوصلة من iface العميل المتصل (لو موجود)."""
+        try:
+            ifaces = [c["iface"] for c in self.status()["clients"] if c.get("iface")]
+            if ifaces:
+                return max(set(ifaces), key=ifaces.count)
+        except DDWrtError:
+            pass
+        return None
 
     def channel_options(self) -> List[Dict]:
-        """خيارات القناة المتاحة من فورم الراديو: [{mhz, ch, label}]."""
+        """خيارات القناة المتاحة من فورم الراديو الفعّال: [{mhz, ch, label}]."""
         html = self._req("/Wireless_Basic.asp")
+        self.radio = self._pick_radio(html, self._link_radio())
         field = "%s_channel" % self.radio
         m = re.search(r"<select\b[^>]*name=['\"]%s['\"][\s\S]*?</select>" % re.escape(field), html, re.I)
         out = []
@@ -257,37 +244,57 @@ class DDWrt:
             out.append({"mhz": mhz, "ch": _MHZ_TO_CH.get(mhz), "label": label})
         return out
 
-    def set_channel(self, mhz, channelbw=None) -> None:
-        """تغيير قناة الراديو فورًا (ApplyTake). mhz=0 يعني Auto."""
+    @staticmethod
+    def _bw_from_channel_str(s: str):
+        """عرض الموجة من نص wl_channel الحي: '64 + 58 (5320 MHz VHT80)' → 80."""
+        s = s or ""
+        m = re.search(r"VHT(\d+)|HT(\d+)", s)
+        if m:
+            return int(m.group(1) or m.group(2))
+        return None
+
+    def set_channel(self, mhz) -> None:
+        """تغيير قناة الراديو فورًا (ApplyTake) — إرسال مختصر مؤكّد حي يوم 2026-12-31:
+        القناة + nctrlsb (من الجدول الملتقط) + عرض الموجة + النمط + حقول التحكم.
+        بيحافظ على باقي الإعدادات (SNR/العميل بيرجعوا). mhz=0 = Auto.
+        مدعوم على VHT80 (وضع الأرشر C7 عند المالك). عرض تاني غير مدعوم (nctrlsb مختلف) → خطأ واضح."""
+        mhz = int(mhz)
+        # الراديو الفعّال + تأكيد إن القناة متاحة عليه
         html = self._req("/Wireless_Basic.asp")
-        fields = self._form_fields(html, "wireless")
-        chan_field = "%s_channel" % self.radio
-        bw_field = "%s_channelbw" % self.radio
-        data = []  # type: List[Tuple[str, str]]
-        seen_chan = seen_bw = False
-        for (k, val) in fields:
-            if k == chan_field:
-                val = str(mhz)
-                seen_chan = True
-            elif k == bw_field and channelbw is not None:
-                val = str(channelbw)
-                seen_bw = True
-            data.append((k, val))
-        if not seen_chan:
-            data.append((chan_field, str(mhz)))
-        if channelbw is not None and not seen_bw:
-            data.append((bw_field, str(channelbw)))
-        # حقول التحكم لتطبيق حي
-        ctrl = {"submit_button": "Wireless_Basic", "action": "ApplyTake",
-                "submit_type": "save", "change_action": "gozila_cgi"}
-        data = [(k, v) for (k, v) in data if k not in ctrl]
-        for k, v in ctrl.items():
-            data.append((k, v))
-        self._req("/apply.cgi", data=urllib.parse.parse_qsl(urllib.parse.urlencode(data)), timeout=20)
+        self.radio = self._pick_radio(html, self._link_radio())
+        # عرض الموجة الحالي من الحالة الحية
+        try:
+            bw = self._bw_from_channel_str(self.status()["raw_vars"].get("wl_channel", ""))
+        except DDWrtError:
+            bw = None
+        if mhz != 0 and bw not in (80, None):
+            raise DDWrtError("تغيير القناة مدعوم على VHT80 بس دلوقتي — غيّرها من لوحة الجهاز")
+        bw = bw or 80
+        pre = self.radio  # wlan0 / wlan1
+        data = {
+            "submit_button": "Wireless_Basic", "action": "ApplyTake",
+            "submit_type": "save", "change_action": "gozila_cgi",
+            "%s_net_mode" % pre: "mixed",
+            "%s_channelbw" % pre: str(bw),
+            "%s_channel" % pre: str(mhz),
+        }
+        if mhz != 0:
+            nc = _NCTRLSB_VHT80.get(mhz)
+            if nc:
+                data["%s_nctrlsb" % pre] = nc
+                data["wl%s_nctrlsb" % pre[-1]] = nc   # الحقل المخفي القديم wl1_nctrlsb كمان
+        self._req("/apply.cgi", data=data, timeout=20)
 
     # ------------------------------------------------------------ Restart
     def reboot(self) -> None:
-        self._req("/apply.cgi", data={"submit_button": "Management", "action": "Reboot"}, timeout=15)
+        """أمر إعادة التشغيل (مؤكّد حي: submit_button=Management + action=Reboot على apply.cgi).
+        الجهاز بيقطع الاتصال وهو بيعمل restart، فأي خطأ اتصال بعد الإرسال = نجاح (مش فشل)."""
+        try:
+            self._req("/apply.cgi", data={"submit_button": "Management", "action": "Reboot"}, timeout=12)
+        except DDWrtError as e:
+            if "401" in str(e):   # 401 بس = فشل حقيقي (مفتاح/دخول غلط)
+                raise
+            # غير كده (قطع اتصال/timeout) = الجهاز بدأ يعمل restart — عادي
 
 
 def _ascii_test():

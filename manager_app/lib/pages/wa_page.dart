@@ -24,6 +24,7 @@ class _WaPageState extends State<WaPage> {
   Timer? _poll;
   final _depTpl = TextEditingController();
   final _addTpl = TextEditingController();
+  final _renewTpl = TextEditingController();
   final _expTpl = TextEditingController();
   final _q80Tpl = TextEditingController();
   final _q100Tpl = TextEditingController();
@@ -60,6 +61,7 @@ class _WaPageState extends State<WaPage> {
         _pairCode = (r['status'] is Map) ? (r['status']['pairCode'] as String?) : _pairCode;
         _depTpl.text = (s['tpl_deposit'] ?? '').toString();
         _addTpl.text = (s['tpl_addon'] ?? '').toString();
+        _renewTpl.text = (s['tpl_renew'] ?? '').toString();
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
         _q80Tpl.text = (s['tpl_q80'] ?? '').toString();
         _q100Tpl.text = (s['tpl_q100'] ?? '').toString();
@@ -86,6 +88,7 @@ class _WaPageState extends State<WaPage> {
         'expiry_hour': _expHour,
         'tpl_deposit': _depTpl.text,
         'tpl_addon': _addTpl.text,
+        'tpl_renew': _renewTpl.text,
         'tpl_expiry': _expTpl.text,
         'tpl_q80': _q80Tpl.text,
         'tpl_q100': _q100Tpl.text,
@@ -319,7 +322,7 @@ class _WaPageState extends State<WaPage> {
                         contentPadding: EdgeInsets.zero,
                         value: _onAdd,
                         onChanged: (v) => setState(() => _onAdd = v),
-                        title: const Text('عند تفعيل باقة إضافية'),
+                        title: const Text('عند تفعيل باقة إضافية أو تجديد الباقة'),
                       ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
@@ -371,7 +374,9 @@ class _WaPageState extends State<WaPage> {
                       const SizedBox(height: 8),
                       TextField(controller: _depTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الشحن')),
                       const SizedBox(height: 8),
-                      TextField(controller: _addTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الباقة')),
+                      TextField(controller: _addTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الباقة الإضافية')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _renewTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة تجديد الباقة')),
                       const SizedBox(height: 8),
                       TextField(controller: _expTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة قرب الانتهاء')),
                       const SizedBox(height: 8),
