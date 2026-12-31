@@ -73,22 +73,43 @@ class _AgentPageState extends State<AgentPage> {
   }
 
   /// موبايل واحد: نتأكد إن الموبايل ده مفعّل كموبايل شحن وخدمته شغّالة (بتبعت نبضات للسيرفر).
-  /// بيعيد تشغيل الخدمة حتى لو كانت واقفة (بعد تحديث/قفل الشاومي)، من غير ما يعيد الربط لو مربوط.
+  /// بيعيد تشغيل الخدمة لو وقفت، وبيعيد الربط تلقائي لو السيرفر رافض المفتاح (401) — زي ما بيحصل
+  /// لما تغيّر موبايل الشحن: الموبايل الجديد بيفضل فاكر نفسه مربوط بمفتاح قديم والسيرفر بيرفضه.
   Future<void> _ensureCharger() async {
     if (_enabling) return;
     _enabling = true;
     try {
       final m = await Native.chargeGet();
+      // السيرفر شايف الموبايل متصل فعلاً؟ لو مربوط محليًا بس offline عند السيرفر = مفتاح مرفوض (401)
+      bool online = false;
+      try {
+        final r = await Api.req('GET', '/api/manager/agent') as Map;
+        online = ((r['agent'] as Map?)?['online'] == true);
+      } catch (_) {}
       String? key;
-      if (m['paired'] != true) {
+      if (m['paired'] != true || !online) {
         key = '${(await Api.req('POST', '/api/manager/agent/pair') as Map)['key']}';
       }
-      await Native.chargeEnable(true, key: key);   // ensure(): يشغّل/يعيد تشغيل خدمة الـ long-poll
+      await Native.chargeEnable(true, key: key);   // ensure(): يحفظ المفتاح الجديد ويعيد تشغيل خدمة الـ long-poll
       await _loadPhone();
       if (mounted) _load();
     } catch (_) {
     } finally {
       _enabling = false;
+    }
+  }
+
+  /// إعادة ربط يدوية: مفتاح جديد + إعادة تشغيل الخدمة (fallback لو الربط التلقائي ما اتعملش)
+  Future<void> _repair() async {
+    try {
+      final key = '${(await Api.req('POST', '/api/manager/agent/pair') as Map)['key']}';
+      await Native.chargeEnable(true, key: key);
+      if (mounted) snack(context, 'اتعمل ربط جديد — الموبايل هيتصل خلال ثواني');
+      await Future.delayed(const Duration(seconds: 4));
+      await _loadPhone();
+      if (mounted) _load();
+    } catch (e) {
+      if (mounted) snack(context, e is ApiError ? e.message : 'مقدرتش أعيد الربط', error: true);
     }
   }
 
@@ -611,7 +632,14 @@ class _AgentPageState extends State<AgentPage> {
                     '${c['has_cvv'] == true ? ' ✓' : ' (من غير CVV)'}').join('\n')),
             trailing: TextButton(onPressed: _pickCards, child: const Text('هات الكروت')),
           ),
-          TextButton.icon(onPressed: _showLog, icon: const Icon(Icons.receipt_long, size: 18), label: const Text('سجل موبايل الشحن')),
+          Row(children: [
+            Expanded(
+              child: TextButton.icon(onPressed: _showLog, icon: const Icon(Icons.receipt_long, size: 18), label: const Text('سجل موبايل الشحن')),
+            ),
+            Expanded(
+              child: TextButton.icon(onPressed: _repair, icon: const Icon(Icons.link, size: 18), label: const Text('إعادة ربط')),
+            ),
+          ]),
         ],
       ]),
     );
