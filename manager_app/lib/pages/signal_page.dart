@@ -136,6 +136,16 @@ class _SignalPageState extends State<SignalPage> {
     if (mounted) _load();
   }
 
+  Future<void> _ddwrtChannel(Map d) async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kSurface,
+      builder: (_) => _DdwrtChannelSheet(device: d),
+    );
+    if (mounted) _load();
+  }
+
   Future<void> _settings() async {
     final r = await showModalBottomSheet<Map>(
       context: context,
@@ -249,6 +259,7 @@ class _SignalPageState extends State<SignalPage> {
       if (weakest == null || (s['signal'] as num) < (weakest['signal'] as num)) weakest = s;
     }
     final isAp = d['role'] == 'ap';
+    final isDdwrt = d['kind'] == 'ddwrt';
     return CardBox(
       borderColor: col.withValues(alpha: 0.45),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -265,11 +276,13 @@ class _SignalPageState extends State<SignalPage> {
               if (v == 'edit') _edit(d);
               if (v == 'del') _delete(d);
               if (v == 'radio') _radio(d);
+              if (v == 'channel') _ddwrtChannel(d);
               if (v == 'reboot') _reboot(d);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'check', child: Text('افحص دلوقتي')),
-              if (isAp) const PopupMenuItem(value: 'radio', child: Text('تغيير التردد / عرض الموجة')),
+              if (isAp && !isDdwrt) const PopupMenuItem(value: 'radio', child: Text('تغيير التردد / عرض الموجة')),
+              if (isDdwrt) const PopupMenuItem(value: 'channel', child: Text('تغيير القناة')),
               const PopupMenuItem(value: 'reboot', child: Text('إعادة تشغيل الجهاز')),
               const PopupMenuItem(value: 'edit', child: Text('تعديل')),
               const PopupMenuItem(value: 'del', child: Text('حذف', style: TextStyle(color: kStRed))),
@@ -280,13 +293,40 @@ class _SignalPageState extends State<SignalPage> {
           [
             '${d['host']}',
             if (dev['model'] != null) '${dev['model']}',
+            if (isDdwrt && data?['channel_ch'] != null) 'قناة ${_n(data?['channel_ch'])}',
             if (dev['freq'] != null) '${_n(dev['freq'])} MHz',
             if (dev['chanbw'] != null) 'عرض ${_n(dev['chanbw'])}',
+            if (isDdwrt && data?['ssid'] != null) '${data?['ssid']}',
           ].join('  •  '),
           style: const TextStyle(color: kMuted, fontSize: 12),
         ),
         const SizedBox(height: 8),
-        if (data != null && isAp) ...[
+        if (data != null && isDdwrt) ...[
+          Text('المتصلين: ${stations.length}'
+              '${weakest != null ? '  •  الأضعف: ${weakest['hostname'] ?? weakest['mac'] ?? '—'} ${_n(weakest['signal'], ' dBm')}' : ''}'),
+          if (stations.isNotEmpty)
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                initiallyExpanded: stations.length <= 2,
+                title: const Text('الأجهزة المتصلة', style: TextStyle(fontSize: 13)),
+                children: [
+                  for (final s in stations)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('${s['hostname'] ?? s['mac'] ?? '—'}'),
+                      subtitle: Text(
+                          'إشارة ${_n(s['signal'], ' dBm')}  •  تشويش ${_n(s['noise'], ' dBm')}  •  SNR ${_n(s['snr'])}\n'
+                          'جودة ${_n(s['quality'], '%')}  •  TX ${s['txrate'] ?? '—'}  •  RX ${s['rxrate'] ?? '—'}\n'
+                          'النوع ${s['info'] ?? '—'}  •  مدة ${s['uptime'] ?? '—'}'),
+                    ),
+                ],
+              ),
+            ),
+        ],
+        if (data != null && isAp && !isDdwrt) ...[
           Text('متوصل بيه: ${stations.length} مستقبل'
               '${weakest != null ? '  •  الأضعف: ${weakest['hostname'] ?? weakest['ip'] ?? '—'} ${_n(weakest['signal'], ' dBm')}' : ''}'),
           if (stations.isNotEmpty)
@@ -315,7 +355,7 @@ class _SignalPageState extends State<SignalPage> {
           Text('الطرف التاني: ${_sigTxt(rem['signal'], rem['ch'])}'),
           Text('SNR: ${_n(loc['snr'])} / ${_n(rem['snr'])}   •   جودة الوصلة: ${_n(link['dl_score'])}↓ ${_n(link['ul_score'])}↑'),
         ],
-        if (data != null && _capOf(isAp, link, stations) != null) ...[
+        if (data != null && !isDdwrt && _capOf(isAp, link, stations) != null) ...[
           const SizedBox(height: 8),
           _capRow(_capOf(isAp, link, stations)!),
         ],
@@ -441,7 +481,9 @@ class _DeviceFormState extends State<_DeviceForm> {
   final _pass = TextEditingController();
   late String _role = '${widget.device?['role_set'] ?? ''}';
   late int _lan = (widget.device?['lan_expect'] ?? 0) as int;
+  late String _kind = '${widget.device?['kind'] ?? 'ubnt'}';
   late bool _enabled = widget.device?['enabled'] != false;
+  bool get _isDdwrt => _kind == 'ddwrt';
   bool _busy = false;
   String? _test;
 
@@ -452,8 +494,9 @@ class _DeviceFormState extends State<_DeviceForm> {
         'host': _host.text.trim(),
         'username': _user.text.trim(),
         if (_pass.text.isNotEmpty) 'password': _pass.text,
-        'role': _role,
-        'lan_expect': _lan,
+        'role': _isDdwrt ? 'ap' : _role,
+        'lan_expect': _isDdwrt ? 0 : _lan,
+        if (!_isEdit) 'kind': _kind,
         if (_isEdit) 'enabled': _enabled,
       };
 
@@ -465,16 +508,23 @@ class _DeviceFormState extends State<_DeviceForm> {
         'host': _host.text.trim(),
         'username': _user.text.trim(),
         if (_pass.text.isNotEmpty) 'password': _pass.text,
+        'kind': _kind,
       }) as Map;
       if (r['ok'] != true) {
         setState(() => _test = '✗ ${r['error']}');
       } else {
         final sm = r['summary'] as Map;
         final dev = (sm['device'] as Map?) ?? {};
-        final lan = sm['lan'] as Map?;
-        setState(() => _test = '✓ اتصل: ${dev['hostname'] ?? ''} ${dev['model'] ?? ''}\n'
-            'النوع: ${sm['role'] == 'ap' ? 'إرسال' : (sm['role'] == 'sta' ? 'استقبال' : 'مش معروف')}  •  '
-            'الكارت: ${lan?['speed'] ?? '—'} ميجا');
+        if (_isDdwrt) {
+          final n = ((sm['stations'] as List?) ?? []).length;
+          setState(() => _test = '✓ اتصل: ${dev['ssid'] ?? dev['hostname'] ?? 'DD-WRT'}\n'
+              'قناة ${sm['channel_ch'] ?? '—'}  •  متصل بيه: $n جهاز');
+        } else {
+          final lan = sm['lan'] as Map?;
+          setState(() => _test = '✓ اتصل: ${dev['hostname'] ?? ''} ${dev['model'] ?? ''}\n'
+              'النوع: ${sm['role'] == 'ap' ? 'إرسال' : (sm['role'] == 'sta' ? 'استقبال' : 'مش معروف')}  •  '
+              'الكارت: ${lan?['speed'] ?? '—'} ميجا');
+        }
       }
     } on ApiError catch (e) {
       setState(() => _test = '✗ ${e.message}');
@@ -503,9 +553,19 @@ class _DeviceFormState extends State<_DeviceForm> {
       padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).viewInsets.bottom + 16),
       child: SingleChildScrollView(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
-          Text(_isEdit ? 'تعديل الجهاز' : 'إضافة جهاز Ubiquiti',
+          Text(_isEdit ? 'تعديل الجهاز' : 'إضافة جهاز',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _kind,
+            decoration: const InputDecoration(labelText: 'نوع الجهاز'),
+            items: const [
+              DropdownMenuItem(value: 'ubnt', child: Text('Ubiquiti / LiteBeam (AirOS)')),
+              DropdownMenuItem(value: 'ddwrt', child: Text('DD-WRT (TP-Link وغيره)')),
+            ],
+            // النوع مايتغيّرش بعد الإضافة (بروتوكول مختلف)
+            onChanged: _isEdit ? null : (v) => setState(() => _kind = v ?? 'ubnt'),
+          ),
           TextField(controller: _name, decoration: const InputDecoration(labelText: 'الاسم (مثلًا برج المعادي)')),
           TextField(
               controller: _host,
@@ -518,28 +578,36 @@ class _DeviceFormState extends State<_DeviceForm> {
               decoration: InputDecoration(
                   labelText: 'الباسورد', helperText: _isEdit ? 'سيبه فاضي لو مش هتغيّره' : null)),
           const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: _role,
-            decoration: const InputDecoration(labelText: 'نوع الجهاز'),
-            items: const [
-              DropdownMenuItem(value: '', child: Text('تلقائي (من وضع الجهاز)')),
-              DropdownMenuItem(value: 'ap', child: Text('إرسال (AP)')),
-              DropdownMenuItem(value: 'sta', child: Text('استقبال (Station)')),
-            ],
-            onChanged: (v) => setState(() => _role = v ?? ''),
-          ),
-          DropdownButtonFormField<int>(
-            initialValue: _lan,
-            decoration: const InputDecoration(
-                labelText: 'سرعة الكارت المفروضة', helperText: 'لو الكارت اشتغل بأقل منها أو Half يوصلك تنبيه'),
-            items: const [
-              DropdownMenuItem(value: 0, child: Text('من غير تنبيه')),
-              DropdownMenuItem(value: 1000, child: Text('1000 ميجا (جيجا)')),
-              DropdownMenuItem(value: 100, child: Text('100 ميجا')),
-              DropdownMenuItem(value: 10, child: Text('10 ميجا')),
-            ],
-            onChanged: (v) => setState(() => _lan = v ?? 0),
-          ),
+          if (_isDdwrt)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('جهاز DD-WRT (Access Point) — هتشوف الأجهزة المتصلة بإشارتها، وتقدر تغيّر القناة وتعمل Restart.',
+                  style: TextStyle(fontSize: 12, color: kMuted)),
+            ),
+          if (!_isDdwrt) ...[
+            DropdownButtonFormField<String>(
+              initialValue: _role,
+              decoration: const InputDecoration(labelText: 'الوظيفة (إرسال/استقبال)'),
+              items: const [
+                DropdownMenuItem(value: '', child: Text('تلقائي (من وضع الجهاز)')),
+                DropdownMenuItem(value: 'ap', child: Text('إرسال (AP)')),
+                DropdownMenuItem(value: 'sta', child: Text('استقبال (Station)')),
+              ],
+              onChanged: (v) => setState(() => _role = v ?? ''),
+            ),
+            DropdownButtonFormField<int>(
+              initialValue: _lan,
+              decoration: const InputDecoration(
+                  labelText: 'سرعة الكارت المفروضة', helperText: 'لو الكارت اشتغل بأقل منها أو Half يوصلك تنبيه'),
+              items: const [
+                DropdownMenuItem(value: 0, child: Text('من غير تنبيه')),
+                DropdownMenuItem(value: 1000, child: Text('1000 ميجا (جيجا)')),
+                DropdownMenuItem(value: 100, child: Text('100 ميجا')),
+                DropdownMenuItem(value: 10, child: Text('10 ميجا')),
+              ],
+              onChanged: (v) => setState(() => _lan = v ?? 0),
+            ),
+          ],
           if (_isEdit)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -851,6 +919,114 @@ class _RadioSheetState extends State<_RadioSheet> {
                 label: const Text('جرّب وثبّت'),
               ),
             ],
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+/// اختيار قناة لجهاز DD-WRT: بيجيب القنوات المتاحة من الجهاز، وتختار وتبعت التغيير.
+class _DdwrtChannelSheet extends StatefulWidget {
+  final Map device;
+  const _DdwrtChannelSheet({required this.device});
+  @override
+  State<_DdwrtChannelSheet> createState() => _DdwrtChannelSheetState();
+}
+
+class _DdwrtChannelSheetState extends State<_DdwrtChannelSheet> {
+  List<Map> _opts = [];
+  int? _cur;
+  int? _sel;
+  bool _busy = true, _sending = false;
+  String? _err;
+
+  String get _base => '/api/manager/signal/devices/${widget.device['id']}/ddwrt';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() { _busy = true; _err = null; });
+    try {
+      final r = await Api.req('GET', '$_base/channels') as Map;
+      _opts = ((r['options'] as List?) ?? []).cast<Map>();
+      _cur = r['current_mhz'] as int?;
+      _sel = _cur;
+      setState(() => _busy = false);
+    } on ApiError catch (e) {
+      setState(() { _err = e.message; _busy = false; });
+    }
+  }
+
+  Future<void> _send() async {
+    if (_sel == null) return;
+    final lbl = _opts.firstWhere((o) => o['mhz'] == _sel, orElse: () => {'label': '$_sel'})['label'];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('تغيير القناة؟'),
+        content: Text('هتتغيّر القناة لـ «$lbl». الوايرلس ممكن يقطع ثواني ويرجع، والأجهزة المتصلة هتعيد الاتصال.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('غيّر', style: TextStyle(color: kStYellow))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _sending = true);
+    try {
+      final r = await Api.req('POST', '$_base/channel', {'mhz': _sel}) as Map;
+      if (mounted) {
+        snack(context, '${r['msg'] ?? 'اتبعت أمر تغيير القناة'} 📶');
+        Navigator.pop(context);
+      }
+    } on ApiError catch (e) {
+      if (mounted) { snack(context, e.message, error: true); setState(() => _sending = false); }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).viewInsets.bottom + 16),
+      child: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Expanded(child: Text('تغيير قناة «${widget.device['name']}»',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+          ]),
+          const SizedBox(height: 8),
+          if (_busy) const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
+          if (_err != null) Text(_err!, style: const TextStyle(color: kStRed)),
+          if (!_busy && _err == null) ...[
+            DropdownButtonFormField<int>(
+              initialValue: _opts.any((o) => o['mhz'] == _sel) ? _sel : null,
+              decoration: const InputDecoration(labelText: 'القناة'),
+              items: [
+                for (final o in _opts)
+                  DropdownMenuItem(
+                    value: o['mhz'] as int?,
+                    child: Text('${o['label']}${o['mhz'] == _cur ? '  (الحالية)' : ''}'),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _sel = v),
+            ),
+            const SizedBox(height: 10),
+            const Text('التغيير بيتطبّق فورًا على الجهاز. لو اخترت Auto الجهاز بيختار أحسن قناة لوحده.',
+                style: TextStyle(color: kMuted, fontSize: 12)),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: (_sel != null && _sel != _cur && !_sending) ? _send : null,
+              icon: _sending
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.wifi_channel),
+              label: const Text('غيّر القناة'),
+            ),
           ],
         ]),
       ),

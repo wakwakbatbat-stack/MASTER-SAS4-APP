@@ -3694,6 +3694,7 @@ def bk_delete(name: str):
 # أرقام الأجهزة (IP/يوزر/باسورد) بتتخزن هنا بس ومابترجعش للتطبيق أبدًا.
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 import ubnt_client as _ub  # noqa: E402
+import ddwrt_client as _ddwrt  # noqa: E402
 
 q("""CREATE TABLE IF NOT EXISTS sig_devices(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, host TEXT UNIQUE NOT NULL,
@@ -3705,7 +3706,7 @@ q("""CREATE TABLE IF NOT EXISTS sig_history(
   device_id INTEGER NOT NULL, at INTEGER NOT NULL, signal REAL, rsignal REAL, snr REAL, rsnr REAL,
   dl_score REAL, ul_score REAL, dl_mbps REAL, ul_mbps REAL)""", commit=True)
 q("CREATE INDEX IF NOT EXISTS sig_history_dev_at ON sig_history(device_id, at)", commit=True)
-for _col in ("role TEXT", "lan_expect INTEGER DEFAULT 0"):     # أعمدة جديدة (لو الجدول اتعمل قبل كده من غيرها)
+for _col in ("role TEXT", "lan_expect INTEGER DEFAULT 0", "kind TEXT DEFAULT 'ubnt'"):     # أعمدة جديدة (لو الجدول اتعمل قبل كده من غيرها)
     try:
         q("ALTER TABLE sig_devices ADD COLUMN " + _col, commit=True)
     except Exception:  # noqa — العمود موجود
@@ -3810,12 +3811,38 @@ def _sig_notify(d, old, new, reasons, sm, err, cfg, repeat=False):
     return True
 
 
+def _sig_ddwrt_evaluate(sm, limits):
+    """تقييم AP بتاع DD-WRT: الجهاز واصل = تمام على الأقل؛ أي عميل إشارته/SNR وحشة = تنبيه.
+    صفر عملاء = تمام (AP فاضي مش خطأ، بخلاف وصلة نقطة-لنقطة)."""
+    lim = dict(_ub.DEFAULT_LIMITS)
+    lim.update(limits or {})
+    level, reasons = 0, []
+
+    def bump(lv, msg):
+        nonlocal level
+        reasons.append(msg)
+        level = max(level, lv)
+
+    for p in (sm.get("stations") or []):
+        who = " (%s)" % (p.get("hostname") or p.get("ip") or "عميل")
+        s = p.get("signal")
+        if s is not None and s < lim["signal"]:
+            bump(2 if s <= lim["signal"] - 8 else 1, "إشارة%s %g dBm (الحد %g)" % (who, s, lim["signal"]))
+        n = p.get("snr")
+        if n is not None and n < lim["snr"]:
+            bump(2 if n <= lim["snr"] - 8 else 1, "SNR%s %g (الحد %g)" % (who, n, lim["snr"]))
+    return _ub.LEVELS[level], reasons
+
+
 def _sig_apply(d, sm, err, cfg):
     t = now()
     cur = d["level"] or "unknown"
     new, reasons, fails, pend_level, pend_n = cur, [], d["fails"] or 0, d["pend_level"], d["pend_n"] or 0
     if sm:
-        raw, reasons = _ub.evaluate(sm, _sig_limits(cfg), d.get("lan_expect") or None)
+        if _sig_is_ddwrt(d):
+            raw, reasons = _sig_ddwrt_evaluate(sm, _sig_limits(cfg))
+        else:
+            raw, reasons = _ub.evaluate(sm, _sig_limits(cfg), d.get("lan_expect") or None)
         fails = 0
         if cur in ("unknown", "offline"):
             new, pend_level, pend_n = raw, None, 0
@@ -3871,13 +3898,20 @@ def _sig_poll(d, cfg=None, fresh=False):
         lk.release()
 
 
+def _sig_is_ddwrt(d):
+    return (d.get("kind") or "ubnt") == "ddwrt"
+
+
 def _sig_poll_locked(d, cfg=None, fresh=False):
     cfg = cfg or _sig_cfg()
     sm = err = None
     try:
-        cl = _ub.Ubnt(d["host"], d["username"], d["password"]) if fresh else _sig_client(d)
-        sm = _ub.summarize(cl.status())
-    except _ub.UbntError as e:
+        if _sig_is_ddwrt(d):
+            sm = _ddwrt.DDWrt(d["host"], d["username"], d["password"]).summarize()
+        else:
+            cl = _ub.Ubnt(d["host"], d["username"], d["password"]) if fresh else _sig_client(d)
+            sm = _ub.summarize(cl.status())
+    except (_ub.UbntError, _ddwrt.DDWrtError) as e:
         err = str(e)
     except Exception as e:  # noqa
         log.warning("signal poll %s: %s", d.get("host"), e.__class__.__name__)
@@ -3928,7 +3962,7 @@ def _sig_view(r):
             "level": r["level"] or "unknown", "reasons": _sig_json(r.get("reasons"), []),
             "checked_at": r["checked_at"], "ok_at": r["ok_at"], "error": r["error"], "fails": r["fails"] or 0,
             "role_set": r.get("role") or "", "role": r.get("role") or (sm or {}).get("role") or "sta",
-            "lan_expect": r.get("lan_expect") or 0, "data": sm}
+            "lan_expect": r.get("lan_expect") or 0, "kind": r.get("kind") or "ubnt", "data": sm}
 
 
 def _sig_settings_view(cfg):
@@ -3962,11 +3996,14 @@ class SigDeviceIn(BaseModel):
     enabled: Optional[bool] = None
     role: Optional[str] = None          # "" = تلقائي، ap = إرسال، sta = استقبال
     lan_expect: Optional[int] = None    # 0 = من غير تنبيه، 10 / 100 / 1000
+    kind: Optional[str] = None          # "ubnt" (افتراضي، AirOS/LiteBeam) أو "ddwrt"
 
 
 def _sig_check_extra(body):
     if body.role is not None and body.role not in ("", "ap", "sta"):
         raise HTTPException(400, "نوع الجهاز غير صحيح")
+    if getattr(body, "kind", None) is not None and body.kind not in ("", "ubnt", "ddwrt"):
+        raise HTTPException(400, "نوع الجهاز غير مدعوم")
     if body.lan_expect is not None and body.lan_expect not in SIG_LAN_SPEEDS:
         raise HTTPException(400, "سرعة الكارت لازم تكون 10 أو 100 أو 1000 أو من غير تنبيه")
 
@@ -4004,9 +4041,10 @@ def sig_add(body: SigDeviceIn):
         raise HTTPException(400, "وصلت للحد الأقصى للأجهزة")
     if q("SELECT 1 FROM sig_devices WHERE host=?", (host,), one=True):
         raise HTTPException(409, "الجهاز ده مضاف قبل كده")
-    did = q("INSERT INTO sig_devices(name, host, username, password, enabled, created_at, role, lan_expect) "
-            "VALUES(?,?,?,?,1,?,?,?)",
-            ((body.name or "").strip() or host, host, user, pw, now(), body.role or None, body.lan_expect or 0),
+    did = q("INSERT INTO sig_devices(name, host, username, password, enabled, created_at, role, lan_expect, kind) "
+            "VALUES(?,?,?,?,1,?,?,?,?)",
+            ((body.name or "").strip() or host, host, user, pw, now(), body.role or None, body.lan_expect or 0,
+             (body.kind or "ubnt")),
             commit=True)
     _sig_kick(did)
     return sig_status()
@@ -4060,25 +4098,32 @@ class SigTestIn(BaseModel):
     host: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    kind: Optional[str] = None          # "ubnt" (افتراضي) أو "ddwrt"
 
 
 @app.post("/api/manager/signal/devices/test", dependencies=[Depends(manager_auth)])
 def sig_test(body: SigTestIn):
     host, user, pw = (body.host or "").strip(), (body.username or "").strip(), body.password or ""
+    kind = (body.kind or "").strip() or "ubnt"
     if body.id:
         r = _sig_get(body.id)
         # الباسورد المحفوظ بيتبعت بس لنفس عنوان الجهاز المحفوظ — لو العنوان اتغيّر لازم تكتب الباسورد
         if not pw and host and host != r["host"]:
             raise HTTPException(400, "غيّرت عنوان الجهاز: اكتب الباسورد تاني للتجربة")
         host, user, pw = host or r["host"], user or r["username"], pw or r["password"]
+        kind = body.kind or r.get("kind") or "ubnt"
     host = _sig_clean_host(host)
     if not user or not pw:
         raise HTTPException(400, "اليوزر والباسورد مطلوبين")
     try:
-        sm = _ub.summarize(_ub.Ubnt(host, user, pw).status())
-    except _ub.UbntError as e:
+        if kind == "ddwrt":
+            sm = _ddwrt.DDWrt(host, user, pw).summarize()
+            level, reasons = _sig_ddwrt_evaluate(sm, _sig_limits(_sig_cfg()))
+        else:
+            sm = _ub.summarize(_ub.Ubnt(host, user, pw).status())
+            level, reasons = _ub.evaluate(sm, _sig_limits(_sig_cfg()))
+    except (_ub.UbntError, _ddwrt.DDWrtError) as e:
         return {"ok": False, "error": str(e)}
-    level, reasons = _ub.evaluate(sm, _sig_limits(_sig_cfg()))
     return {"ok": True, "summary": sm, "level": level, "reasons": reasons}
 
 
@@ -4171,9 +4216,12 @@ def sig_reboot(did: int):
 
     def run():
         try:
-            _ub.Ubnt(d["host"], d["username"], d["password"], timeout=8).reboot()
+            if _sig_is_ddwrt(d):
+                _ddwrt.DDWrt(d["host"], d["username"], d["password"], timeout=10).reboot()
+            else:
+                _ub.Ubnt(d["host"], d["username"], d["password"], timeout=8).reboot()
             _sig_log("warn", "🔁 %s: اتبعت أمر إعادة التشغيل — الجهاز هيرجع خلال دقيقة-دقيقتين" % lab)
-        except _ub.UbntError as e:
+        except (_ub.UbntError, _ddwrt.DDWrtError) as e:
             _sig_log("warn", "🔁 %s: فشل أمر إعادة التشغيل (%s)" % (lab, e))
         except Exception as e:  # noqa
             log.warning("reboot %s: %s", d["host"], e)
@@ -4181,6 +4229,48 @@ def sig_reboot(did: int):
     # الجهاز بيقطع الاتصال وهو بيعمل restart، فمننتظرش الرد
     threading.Thread(target=run, daemon=True, name="reboot").start()
     return {"ok": True, "msg": "اتبعت أمر إعادة التشغيل لـ %s — هيرجع خلال دقيقة-دقيقتين" % lab}
+
+
+# ---------------------------------------------------------------- DD-WRT: قراءة/تغيير القناة
+@app.get("/api/manager/signal/devices/{did}/ddwrt/channels", dependencies=[Depends(manager_auth)])
+def sig_ddwrt_channels(did: int):
+    d = _sig_get(did)
+    if not _sig_is_ddwrt(d):
+        raise HTTPException(400, "الجهاز ده مش DD-WRT")
+    cl = _ddwrt.DDWrt(d["host"], d["username"], d["password"])
+    try:
+        opts = cl.channel_options()
+        sm = cl.summarize()
+    except _ddwrt.DDWrtError as e:
+        raise HTTPException(502, str(e))
+    return {"current_mhz": sm.get("channel_mhz"), "current_ch": sm.get("channel_ch"), "options": opts}
+
+
+class SigDDWrtChanIn(BaseModel):
+    mhz: int                      # التردد (0 = Auto، 5180 = ق36 … إلخ)
+    bw: Optional[int] = None      # اختياري: 20/2040/40/80/10/5
+
+
+@app.post("/api/manager/signal/devices/{did}/ddwrt/channel", dependencies=[Depends(manager_auth)])
+def sig_ddwrt_set_channel(did: int, body: SigDDWrtChanIn):
+    d = _sig_get(did)
+    if not _sig_is_ddwrt(d):
+        raise HTTPException(400, "الجهاز ده مش DD-WRT")
+    lab = _sig_label(d)
+
+    def run():
+        try:
+            _ddwrt.DDWrt(d["host"], d["username"], d["password"], timeout=20).set_channel(body.mhz, body.bw)
+            _sig_log("info", "📶 %s: اتبعت أمر تغيير القناة لـ %s MHz — الوايرلس ممكن يقطع ثواني" %
+                     (lab, body.mhz or "Auto"))
+        except _ddwrt.DDWrtError as e:
+            _sig_log("warn", "📶 %s: فشل تغيير القناة (%s)" % (lab, e))
+        except Exception as e:  # noqa
+            log.warning("ddwrt channel %s: %s", d["host"], e)
+
+    # تغيير القناة بيعيد تشغيل الوايرلس، فالاتصال ممكن يقطع شوية — مننتظرش الرد
+    threading.Thread(target=run, daemon=True, name="ddwrt-chan").start()
+    return {"ok": True, "msg": "اتبعت أمر تغيير القناة لـ %s — الوايرلس ممكن يقطع ثواني ويرجع" % (body.mhz or "Auto")}
 
 
 class SigRadioIn(BaseModel):

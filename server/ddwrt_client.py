@@ -129,29 +129,68 @@ class DDWrt:
             "clients": clients,
         }
 
+    @staticmethod
+    def _mbps(rate: str):
+        """'234M' → 234 ، '1.2G' → 1200 (للعرض فقط)."""
+        if not rate:
+            return None
+        m = re.match(r"\s*([0-9.]+)\s*([MGK]?)", rate)
+        if not m:
+            return None
+        n = _num(m.group(1))
+        if n is None:
+            return None
+        return n * {"G": 1000, "M": 1, "K": 0.001, "": 1}.get(m.group(2), 1)
+
     def summarize(self) -> Dict:
-        """شكل ثابت للعرض/التقييم. role='ap'، والعملاء في stations."""
+        """شكل متوافق مع summarize() بتاع UBNT عشان يعدّي في نفس مواسير الإشارة.
+        role='ap' والعملاء في stations (كل واحد زي _peer_summary). local = أضعف عميل."""
         st = self.status()
         v = st["raw_vars"]
         clients = st["clients"]
-        sigs = [c["signal"] for c in clients if c["signal"] is not None]
-        snrs = [c["snr"] for c in clients if c["snr"] is not None]
+        stations = []
+        for c in clients:
+            stations.append({
+                "hostname": c["name"] or c["mac"], "model": c["info"], "ip": c["mac"],
+                "signal": c["signal"], "snr": c["snr"], "rsignal": None, "rsnr": None,
+                "ch": [c["ch1"], c["ch2"]] if False else None, "rch": None,
+                "dl_score": None, "ul_score": None,
+                "dl_mbps": self._mbps(c["txrate"]), "ul_mbps": self._mbps(c["rxrate"]),
+                # إضافات DD-WRT للعرض
+                "mac": c["mac"], "noise": c["noise"], "quality": c["quality"],
+                "uptime": c["uptime"], "txrate": c["txrate"], "rxrate": c["rxrate"], "info": c["info"],
+            })
+        # أضعف عميل = مقياس صحة الـ AP (للتقييم والتاريخ)
+        worst = None
+        for c in clients:
+            if c["signal"] is None:
+                continue
+            if worst is None or c["signal"] < worst["signal"]:
+                worst = c
+        ch_mhz = _num(v.get("wl_channel"))
         return {
             "kind": "ddwrt",
             "role": "ap",
+            "peers": len(clients),
+            "lan": {},
             "device": {
-                "hostname": v.get("wl_mac") and None or v.get("router_name"),
-                "ssid": v.get("wl_ssid"),
-                "fw": v.get("wl_firmware") or v.get("firmware"),
-                "channel_mhz": _num(v.get("wl_channel")),
-                "ap_mac": v.get("wl_mac"),
+                "hostname": v.get("router_name") or None, "model": "DD-WRT",
+                "fw": v.get("wl_firmware") or None, "mode": "ap",
+                "freq": ch_mhz, "chanbw": None, "uptime": None, "cpu": None,
+                "ssid": v.get("wl_ssid"), "ap_mac": v.get("wl_mac"),
             },
-            "ap_signal": v.get("wl_rssi"),
-            "clients_count": len(clients),
-            "stations": clients,
-            # لتقييم الجودة: أضعف عميل (الـ AP يتنبّه لو في عميل إشارته وحشة)
-            "worst_signal": (min(sigs) if sigs else None),
-            "worst_snr": (min(snrs) if snrs else None),
+            "channel_mhz": ch_mhz,
+            "channel_ch": _MHZ_TO_CH.get(ch_mhz),
+            "ssid": v.get("wl_ssid"),
+            "stations": stations,
+            "local": {
+                "signal": worst["signal"] if worst else None,
+                "noise": worst["noise"] if worst else None,
+                "snr": worst["snr"] if worst else None, "ch": None,
+            },
+            "remote": None,
+            "link": {"dl_score": None, "ul_score": None, "dl_mbps": None, "ul_mbps": None,
+                     "dl_expect_mbps": None, "ul_expect_mbps": None, "tx_mbps": None, "rx_mbps": None},
         }
 
     # ------------------------------------------------------------ تغيير القناة (تطبيق حي)
