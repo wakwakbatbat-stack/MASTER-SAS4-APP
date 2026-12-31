@@ -601,7 +601,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             secondary: Icon(_notifDismiss ? Icons.notifications_off_outlined : Icons.notifications_none,
                 color: _notifDismiss ? kAccent : kMuted),
             title: const Text('مسح الإشعارات بعد قراءتها'),
-            subtitle: const Text('أول ما البرنامج يقرا إشعار التحويل ويبعته، يمسحه من شريط الإشعارات — عشان لا يحصل تضارب أو تكرار',
+            subtitle: const Text('أول ما البرنامج يقرا إشعار التحويل ويبعته، يمسحه من شريط الإشعارات — عشان لا يحصل تضارب أو تكرار. '
+                'بيمسح بس إشعار تطبيق المحفظة المخصّص؛ مابيلمسش إشعارات الرسائل (SMS) ولا بيكتم صوت الهاتف.',
                 style: TextStyle(fontSize: 12)),
             value: _notifDismiss,
             onChanged: (v) async {

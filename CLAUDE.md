@@ -82,6 +82,14 @@ Not in git (by design): `.env`, `*.db`, `server/proofs/`, `server/releases/`, si
    once a wallet notification is forwarded (and on a later dup hit in the 30s re-scan), so processed notifications are
    cleared from the tray and can't re-conflict. Gated by `flutter.notif_dismiss` (default on), toggle in Settings
    («مسح الإشعارات بعد قراءتها»). Only clearable notifications are cancelled.
+   **SMS-safe (owner report 2026-12-31): `dismiss` NEVER cancels the SMS/Messages app's notification nor any
+   `FLAG_GROUP_SUMMARY`.** When a wallet transfer arrives as SMS, the Messages app shows ONE consolidated notification;
+   cancelling it wiped ALL the owner's SMS (bank OTP, personal) → "the whole phone goes silent / all notifications gone".
+   `NotifListener.isSmsApp()` (default-SMS package via `Telephony.Sms.getDefaultSmsPackage` + a known-SMS-package set)
+   is skipped, as are group summaries — so only a dedicated wallet-APP's own notification (Vodafone Cash / InstaPay app)
+   is cleared. The app never touches the phone's ringer/DND/volume. The manager app's OWN alert sound is a separate,
+   already-scoped toggle: `flutter.alerts_sound` → `Alerts.chan()` posts to `CHANNEL_SILENT` (IMPORTANCE_LOW, setSound null)
+   instead of `CHANNEL`, affecting only the manager app's notifications.
 
 ## 7. WE (Telecom Egypt) line monitor — `we_client.py` + WE section of `app.py`
 All requests captured from https://my.te.eg (Angular app → `https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice`).

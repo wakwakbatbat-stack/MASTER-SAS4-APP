@@ -120,12 +120,34 @@ class NotifListener : NotificationListenerService() {
     }
 
     /** مسح إشعار اتقري/اتبعت خلاص (عشان لا يحصل تضارب أو تكرار في الفحص الدوري).
-     *  بيتحكم فيه إعداد flutter.notif_dismiss (مفعّل افتراضيًا)، وبيمسح الإشعارات اللي تنمسح بس. */
+     *  بيتحكم فيه إعداد flutter.notif_dismiss (مفعّل افتراضيًا)، وبيمسح الإشعارات اللي تنمسح بس.
+     *  مهم: ما بيلمسش إشعارات الرسائل (SMS) ولا الإشعارات المجمّعة — دي مشتركة مع رسائل البنك/الشخصية
+     *  في الهاتف، ومسحها بيخلي كل إشعارات الرسائل (وصوتها) تختفي فيبان كإن الهاتف كله بقى صامت.
+     *  بيمسح بس إشعار تطبيق المحفظة المخصّص (فودافون كاش/إنستاباي كتطبيق لوحده). */
     private fun dismiss(prefs: SharedPreferences, sbn: StatusBarNotification) {
         try {
             if (!prefs.getBoolean("flutter.notif_dismiss", true)) return
-            if (sbn.isClearable) cancelNotification(sbn.key)
+            if (!sbn.isClearable) return
+            val pkg = sbn.packageName ?: return
+            if (isSmsApp(pkg)) return                                  // تطبيق رسائل = مشترك، ما نمسحوش
+            val n = sbn.notification
+            if (n != null && (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return  // ملخص مجمّع = بيشيل غيره
+            cancelNotification(sbn.key)
         } catch (e: Exception) { }
+    }
+
+    /** هل الباكدج ده تطبيق رسائل SMS؟ (الافتراضي + أشهر التطبيقات) — عشان ما نمسحش رسائل البنك/الشخصي. */
+    private fun isSmsApp(pkg: String): Boolean {
+        try {
+            if (pkg == android.provider.Telephony.Sms.getDefaultSmsPackage(this)) return true
+        } catch (e: Exception) { }
+        return pkg in setOf(
+            "com.google.android.apps.messaging",   // Google Messages
+            "com.samsung.android.messaging",       // Samsung Messages
+            "com.android.mms", "com.android.messaging",
+            "com.oppo.mms", "com.coloros.mms", "com.miui.mms", "com.xiaomi.mms",
+            "com.huawei.message", "com.transsion.message", "com.truecaller.messenger",
+        )
     }
 
     /** رسالة OTP من البنك لدفع WE (WE-FBB) → السيرفر، اللي بيقبلها بس لو موبايل الشحن مستنيها والمبلغ مطابق.
