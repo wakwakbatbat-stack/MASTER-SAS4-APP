@@ -90,6 +90,17 @@ Not in git (by design): `.env`, `*.db`, `server/proofs/`, `server/releases/`, si
    is cleared. The app never touches the phone's ringer/DND/volume. The manager app's OWN alert sound is a separate,
    already-scoped toggle: `flutter.alerts_sound` → `Alerts.chan()` posts to `CHANNEL_SILENT` (IMPORTANCE_LOW, setSound null)
    instead of `CHANNEL`, affecting only the manager app's notifications.
+7. **Shape-learning confidence rises GRADUALLY (owner asked 2026-12-31).** `notif_shapes` keeps a `hits` counter per
+   notification shape. Learning now also fires on a **successful auto-credit with a strong match** (sender-phone match or
+   instapay + confidence ≥ `AUTO_CONFIDENCE`), not only on manual approve — `_match_notifications` calls `_learn_from`
+   right after `complete_request` in the auto-credit branch. `notif_ai.analyze` no longer jumps a learned shape to 1.0;
+   for a learned **incoming** shape it keeps using the stored `amount_index` and returns
+   `confidence = min(1.0, base + LEARN_STEP*hits)` (`LEARN_STEP=0.05`, base = the heuristic conf, floor 0.7 if the
+   keywords alone don't read as incoming). So a wallet shape climbs 0.85 → 0.90 → 0.95 → 1.00 over ~4 confirmed
+   transfers, instead of 100% from the first. Why wallet starts ~0.85 while instapay is ~1.0: the wallet/bank SMS also
+   contains the **balance** ("رصيدك الحالي 3,037.79"), a second money-shaped number that competes with the transfer
+   amount and narrows the best-vs-second gap; the instapay message has only one money number (counterparty is an
+   `@instapay` handle, not a number). Server-only change → **no CI auto-build; run `gh workflow run build.yml --ref main`**.
 
 ## 7. WE (Telecom Egypt) line monitor — `we_client.py` + WE section of `app.py`
 All requests captured from https://my.te.eg (Angular app → `https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice`).

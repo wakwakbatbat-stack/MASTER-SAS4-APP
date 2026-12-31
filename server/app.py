@@ -363,6 +363,13 @@ def _match_notifications():
                 by = "auto-notification | العميل كتب %g والمحوَّل فعلاً %g" % (float(target["amount"]), credit)
             q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
             complete_request(target, sms_id=n["id"], amount=credit, by=by)   # المبلغ الفعلي
+            # إضافة تلقائية ناجحة بمطابقة قوية (رقم المحوِّل مطابق أو إنستاباي + ثقة عالية) →
+            # نتعلّم شكل الإشعار ومكان المبلغ فيه، فالمرة الجاية بنفس الشكل بتتقري بثقة 100% من غير
+            # تدخل يدوي. (قبل كده التعلّم كان بس عند الموافقة اليدوية، فأشكال المحافظ كانت بتفضل ~85%.)
+            try:
+                _learn_from(n["id"], incoming=True)
+            except Exception as e:  # noqa: BLE001 — التعلّم ميكسرش الشحن أبدًا
+                log.warning("auto-learn shape: %s", e)
             continue
         note = "مراجعة: " + why
         if diff:
