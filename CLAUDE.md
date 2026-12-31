@@ -72,6 +72,16 @@ Not in git (by design): `.env`, `*.db`, `server/proofs/`, `server/releases/`, si
    `auto_proof_minutes`) the server credits automatically; manager later marks ok/suspect (suspect can withdraw/disable).
    A late notification confirms an auto-credited request.
 4. Max amount per method (default 20000) editable from manager settings.
+5. **Match by SENDER PHONE, credit the ACTUAL transferred amount (2026-12-31).** Clients often type the wrong amount
+   (say 50, send 60; say 20, send 10). So both match paths now match on the sender's phone (`sender_matches`, within the
+   time window) **without** an amount gate, and `complete_request` credits the amount parsed from the SMS/notification
+   (`amount=n/s amount`), not what the client typed. When they differ, the request note records it
+   (`auto… | العميل كتب X والمحوَّل فعلاً Y`). Instapay (no sender phone) still matches by amount. Low parse-confidence →
+   review as before.
+6. **Dismiss the notification after reading (2026-12-31).** `NotifListener.handle` calls `dismiss(sbn)` (cancelNotification)
+   once a wallet notification is forwarded (and on a later dup hit in the 30s re-scan), so processed notifications are
+   cleared from the tray and can't re-conflict. Gated by `flutter.notif_dismiss` (default on), toggle in Settings
+   («مسح الإشعارات بعد قراءتها»). Only clearable notifications are cancelled.
 
 ## 7. WE (Telecom Egypt) line monitor — `we_client.py` + WE section of `app.py`
 All requests captured from https://my.te.eg (Angular app → `https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice`).

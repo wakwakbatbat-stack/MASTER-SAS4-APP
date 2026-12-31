@@ -277,16 +277,19 @@ def try_match():
                     continue
                 if s["method"] and s["method"] != r["method"]:
                     continue
-                if s["amount"] is None or abs(float(s["amount"]) - float(r["amount"])) > 0.01:
-                    continue
+                # المطابقة برقم المحوِّل (مش بالمبلغ) — العميل ممكن يكتب مبلغ غلط
                 if not sender_matches(r["sender"], r["method"], s["phone"] or "", s["body"] or ""):
                     continue
                 # التحويل لازم يكون بعد (أو قبل بقليل) تسجيل الطلب
                 if s["received_at"] < r["created_at"] - SMS_WINDOW_MIN * 60:
                     continue
                 used.add(r["id"])
+                amt = float(s["amount"]) if s["amount"] is not None else None   # المبلغ الفعلي المحوَّل
+                by = "auto"
+                if amt is not None and abs(amt - float(r["amount"])) > 0.01:
+                    by = "auto | العميل كتب %g والمحوَّل فعلاً %g" % (float(r["amount"]), amt)
                 q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (r["id"], s["id"]), commit=True)
-                complete_request(r, sms_id=s["id"])
+                complete_request(r, sms_id=s["id"], amount=amt, by=by)
                 break
         _match_notifications()
 
@@ -313,24 +316,24 @@ def _match_notifications():
     for n in notifs:
         if n["amount"] is None:
             continue
-        allc = [r for r in q("SELECT * FROM requests WHERE created_at BETWEEN ? AND ? AND ("
-                             "status IN ('pending','awaiting_proof','expired') OR (status='review' AND sms_id IS NULL)) "
-                             "ORDER BY created_at",
-                             (n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
-                if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
+        # كل الطلبات في المهلة (من غير فلترة بالمبلغ) — العميل ممكن يكتب مبلغ غلط
+        in_window = q("SELECT * FROM requests WHERE created_at BETWEEN ? AND ? AND ("
+                      "status IN ('pending','awaiting_proof','expired') OR (status='review' AND sms_id IS NULL)) "
+                      "ORDER BY created_at",
+                      (n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
         phone = normalize_phone(n["phone"] or "")
-        # نفس رقم المحوِّل + نفس المبلغ = نفس التحويل، حتى لو طريقة الطلب مختلفة عن البرنامج اللي جه منه الإشعار
-        # (زي AxisPay اللي بيستقبل فودافون كاش وإنستاباي، والعميل اختار «فودافون كاش» في الطلب)
-        same_phone = [r for r in allc if phone and normalize_phone(r["sender"]) == phone]
-        cands = [r for r in allc if r["method"] == n["method"]]
+        # (1) المطابقة بالرقم المحوِّل أولًا — بغض النظر عن المبلغ المكتوب. نشحن المبلغ الفعلي من الإشعار.
+        #     (نفس الرقم = نفس التحويل حتى لو الطريقة مختلفة، زي AxisPay اللي بيستقبل فودافون كاش وإنستاباي)
+        same_phone = [r for r in in_window if phone and normalize_phone(r["sender"]) == phone]
+        # (2) احتياطي بالمبلغ (لإنستاباي اللحظي اللي مفيهوش رقم محوِّل، أو لو الرقم مش موجود)
+        amt_match = [r for r in in_window if abs(float(r["amount"]) - float(n["amount"])) <= 0.01]
+        cands = [r for r in amt_match if r["method"] == n["method"]]
         if not same_phone and not cands:
-            # الطلب ممكن يكون اتضاف تلقائي بعد الصورة قبل ما الإشعار يوصل → الإشعار يأكده
-            # (الطلب يتعلّم «سليمة» لوحده ومش محتاج مراجعة)
+            # الطلب ممكن يكون اتضاف تلقائي بعد الصورة قبل ما الإشعار يوصل → الإشعار يأكده (بالرقم، المبلغ ممكن يختلف)
             auto = [r for r in q("SELECT * FROM requests WHERE status='completed' AND auto_credited=1 AND sms_id IS NULL "
                                  "AND created_at BETWEEN ? AND ? ORDER BY created_at",
                                  (n["received_at"] - SMS_WINDOW_MIN * 60, n["received_at"] + SMS_WINDOW_MIN * 60))
-                    if abs(float(r["amount"]) - float(n["amount"])) <= 0.01
-                    and phone and normalize_phone(r["sender"]) == phone]
+                    if phone and normalize_phone(r["sender"]) == phone]
             if auto and (n["confidence"] or 0) >= AUTO_CONFIDENCE:
                 a = auto[0]
                 q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (a["id"], n["id"]), commit=True)
@@ -338,12 +341,13 @@ def _match_notifications():
                   "note=? WHERE id=?", (n["id"], now(), (a.get("note") or "") + " | اتأكد بإشعار التحويل", a["id"]), commit=True)
             continue
         sure = (n["confidence"] or 0) >= AUTO_CONFIDENCE and n["status"] == "unmatched"
+        credit = float(n["amount"])   # المبلغ الفعلي المحوَّل (مش المكتوب)
         if same_phone:
             target, ok = same_phone[0], sure
             why = f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
         elif n["method"] == "instapay":
-            target, why = cands[0], f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
-            ok = sure
+            target, ok = cands[0], sure
+            why = f"ثقة التحليل {int((n['confidence'] or 0) * 100)}%"
         else:
             target, ok = cands[0], False
             why = (("رقم المحوِّل في الإشعار (" + phone + ") مختلف عن الرقم اللي العميل كتبه") if phone else
@@ -352,12 +356,19 @@ def _match_notifications():
             # الشحن التلقائي موقوف: الإشعار طابق بس بنسيبه للمراجعة اليدوية
             ok = False
             why = "الشحن التلقائي موقوف — طابق الإشعار، محتاج موافقة يدوية"
+        diff = abs(float(target["amount"]) - credit) > 0.01
         if ok:
+            by = "auto-notification"
+            if diff:   # العميل كتب مبلغ غلط — نسجّل الفرق في النوت
+                by = "auto-notification | العميل كتب %g والمحوَّل فعلاً %g" % (float(target["amount"]), credit)
             q("UPDATE sms SET status='matched', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
-            complete_request(target, sms_id=n["id"], by="auto-notification")
+            complete_request(target, sms_id=n["id"], amount=credit, by=by)   # المبلغ الفعلي
             continue
+        note = "مراجعة: " + why
+        if diff:
+            note += " — المكتوب %g والمحوَّل فعلاً %g" % (float(target["amount"]), credit)
         q("UPDATE requests SET status='review', sms_id=?, note=?, updated_at=? WHERE id=?",
-          (n["id"], "مراجعة: " + why, now(), target["id"]), commit=True)
+          (n["id"], note, now(), target["id"]), commit=True)
         q("UPDATE sms SET status='review', request_id=? WHERE id=?", (target["id"], n["id"]), commit=True)
 
 

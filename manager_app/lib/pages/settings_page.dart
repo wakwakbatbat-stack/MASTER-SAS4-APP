@@ -43,6 +43,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   bool _paySaving = false;
   bool _notif = false;
   bool _alertSound = true;
+  bool _notifDismiss = true;
   List<Map> _apps = [];
   Set<String> _vfPkgs = {};
   Set<String> _ipaPkgs = {};
@@ -169,6 +170,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       _notif = await Native.hasNotifAccess();
       _batteryOptimized = await Native.isBatteryOptimized();
       _alertSound = (await SharedPreferences.getInstance()).getBool('alerts_sound') ?? true;
+      _notifDismiss = (await SharedPreferences.getInstance()).getBool('notif_dismiss') ?? true;
     } catch (_) {}
     if (mounted) setState(() {});
   }
@@ -592,6 +594,19 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             onChanged: (v) async {
               setState(() => _keepAlive = v);
               await Native.setKeepAlive(v);
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: Icon(_notifDismiss ? Icons.notifications_off_outlined : Icons.notifications_none,
+                color: _notifDismiss ? kAccent : kMuted),
+            title: const Text('مسح الإشعارات بعد قراءتها'),
+            subtitle: const Text('أول ما البرنامج يقرا إشعار التحويل ويبعته، يمسحه من شريط الإشعارات — عشان لا يحصل تضارب أو تكرار',
+                style: TextStyle(fontSize: 12)),
+            value: _notifDismiss,
+            onChanged: (v) async {
+              setState(() => _notifDismiss = v);
+              await (await SharedPreferences.getInstance()).setBool('notif_dismiss', v);
             },
           ),
           _permTile(!_batteryOptimized, 'العمل في الخلفية', 'مستثنى من توفير البطارية',

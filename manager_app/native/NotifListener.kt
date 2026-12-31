@@ -107,11 +107,25 @@ class NotifListener : NotificationListenerService() {
                 }
                 while (recent.size > 500) recent.remove(recent.keys.first())
             }
-            if (fresh.isEmpty()) { if (!quiet) Diag.log(prefs, pkg, "dup", title); return }
+            if (fresh.isEmpty()) {
+                if (!quiet) Diag.log(prefs, pkg, "dup", title)
+                dismiss(prefs, sbn)   // اتقري قبل كده — امسحه عشان ما يتكررش في الفحص الدوري
+                return
+            }
             for ((ttl, txt, at) in fresh) forward(prefs, pkg, method, ttl, txt, at)
+            dismiss(prefs, sbn)       // اتبعت للسيرفر — امسح الإشعار عشان لا يحصل تضارب في الإشعارات
         } catch (e: Exception) {
             // ما نوقعش الخدمة أبدًا
         }
+    }
+
+    /** مسح إشعار اتقري/اتبعت خلاص (عشان لا يحصل تضارب أو تكرار في الفحص الدوري).
+     *  بيتحكم فيه إعداد flutter.notif_dismiss (مفعّل افتراضيًا)، وبيمسح الإشعارات اللي تنمسح بس. */
+    private fun dismiss(prefs: SharedPreferences, sbn: StatusBarNotification) {
+        try {
+            if (!prefs.getBoolean("flutter.notif_dismiss", true)) return
+            if (sbn.isClearable) cancelNotification(sbn.key)
+        } catch (e: Exception) { }
     }
 
     /** رسالة OTP من البنك لدفع WE (WE-FBB) → السيرفر، اللي بيقبلها بس لو موبايل الشحن مستنيها والمبلغ مطابق.
