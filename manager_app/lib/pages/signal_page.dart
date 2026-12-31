@@ -243,6 +243,31 @@ class _SignalPageState extends State<SignalPage> {
     ]);
   }
 
+  // سطر كارت الشبكة لأجهزة DD-WRT — السرعة جاية من swconfig (حقل data.lan).
+  // شكل البيانات: {speed_mbps, gigabit, duplex, label, physical, ports}
+  Widget _lanLineDdwrt(Map d) {
+    final lan = (d['data'] as Map?)?['lan'] as Map?;
+    if (lan == null || lan.isEmpty || lan['speed_mbps'] == null) {
+      return const SizedBox.shrink();   // مش متأكدين → ما نعرضش سطر فاضي
+    }
+    final giga = lan['gigabit'] == true;
+    final label = (lan['label'] ?? '${lan['speed_mbps']} ميجا') as String;
+    final dup = lan['duplex'];
+    final dupTxt = dup == 'full' ? ' Full' : (dup == 'half' ? ' Half' : '');
+    // physical=false يعني ماقدرناش نميّز منافذ الـ CPU — نبقى أقل تأكيدًا
+    final uncertain = lan['physical'] == false;
+    return Row(children: [
+      Icon(Icons.settings_ethernet, size: 16, color: giga ? kStGreen : kStYellow),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Text(
+          'كارت الشبكة: $label$dupTxt${uncertain ? ' (تقريبي)' : ''}',
+          style: TextStyle(fontSize: 12.5, color: Colors.white70),
+        ),
+      ),
+    ]);
+  }
+
   Widget _deviceCard(Map d) {
     final lv = '${d['level']}';
     final col = d['enabled'] == true ? (_lvColor[lv] ?? kStGrey) : kStGrey;
@@ -325,6 +350,8 @@ class _SignalPageState extends State<SignalPage> {
                 ],
               ),
             ),
+          const SizedBox(height: 6),
+          _lanLineDdwrt(d),
         ],
         if (data != null && isAp && !isDdwrt) ...[
           Text('متوصل بيه: ${stations.length} مستقبل'
@@ -519,8 +546,12 @@ class _DeviceFormState extends State<_DeviceForm> {
         final dev = (sm['device'] as Map?) ?? {};
         if (_isDdwrt) {
           final n = ((sm['stations'] as List?) ?? []).length;
+          final lan = sm['lan'] as Map?;
+          final card = (lan != null && lan['speed_mbps'] != null)
+              ? '  •  الكارت: ${lan['label'] ?? '${lan['speed_mbps']} ميجا'}'
+              : '';
           setState(() => _test = '✓ اتصل: ${dev['ssid'] ?? dev['hostname'] ?? 'DD-WRT'}\n'
-              'قناة ${sm['channel_ch'] ?? '—'}  •  متصل بيه: $n جهاز');
+              'قناة ${sm['channel_ch'] ?? '—'}  •  متصل بيه: $n جهاز$card');
         } else {
           final lan = sm['lan'] as Map?;
           setState(() => _test = '✓ اتصل: ${dev['hostname'] ?? ''} ${dev['model'] ?? ''}\n'

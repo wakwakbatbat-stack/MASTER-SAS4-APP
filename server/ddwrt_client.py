@@ -17,6 +17,7 @@
 import base64
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +52,27 @@ _NCTRLSB_VHT80 = {
     5660: "ulu", 5680: "ull", 5700: "luu", 5720: "lul",
     5745: "ulu", 5765: "ull", 5785: "luu", 5805: "lul",
 }
+
+
+# كاش سرعة كارت الشبكة (منفذ الإيثرنت) لكل جهاز — السرعة نادرًا بتتغيّر فنكاشها
+# عشان الـ poll مايفضلش ينفّذ أمر شل على الجهاز كل دورة. host -> (ts, dict)
+_LAN_CACHE = {}          # type: Dict[str, Tuple[float, Dict]]
+_LAN_TTL = 120.0
+
+# أمر قراءة فقط بيجيب حالة/سرعة منافذ السويتش. أسماء أجهزة السويتش الشائعة على DD-WRT
+# (switch0 على الأرشر C7؛ eth0/eth1 احتياطي لأجهزة تانية). grep link: عشان الرد يرجع صغير.
+_SW_CMD = ("{ swconfig dev switch0 show; swconfig dev eth0 show; "
+           "swconfig dev eth1 show; } 2>/dev/null | grep -i 'link:'")
+
+
+def _lan_label(speed):
+    if not speed:
+        return None
+    if speed >= 1000:
+        return "جيجابت — 1000"
+    if speed >= 100:
+        return "%d ميجا" % speed
+    return "%d ميجا" % speed
 
 
 def valid_host(h: str) -> bool:
@@ -188,11 +210,12 @@ class DDWrt:
         ch_str = v.get("wl_channel") or ""
         _mm = re.search(r"\((\d+)\s*MHz", ch_str)
         ch_mhz = int(_mm.group(1)) if _mm else _num(ch_str)
+        lan = self.lan_speed()   # best-effort (مكاش 120ث) — {} لو ماقدرش، فالكارت مايتعرضش
         return {
             "kind": "ddwrt",
             "role": "ap",
             "peers": len(clients),
-            "lan": {},
+            "lan": lan,
             "device": {
                 "hostname": v.get("router_name") or None, "model": "DD-WRT",
                 "fw": v.get("wl_firmware") or None, "mode": "ap",
@@ -212,6 +235,65 @@ class DDWrt:
             "link": {"dl_score": None, "ul_score": None, "dl_mbps": None, "ul_mbps": None,
                      "dl_expect_mbps": None, "ul_expect_mbps": None, "tx_mbps": None, "rx_mbps": None},
         }
+
+    # ------------------------------------------------------------ سرعة كارت الشبكة (منافذ الإيثرنت)
+    def _run_cmd(self, cmd, timeout=20) -> str:
+        """ينفّذ أمر قراءة عبر Command Shell بتاع DD-WRT (Administration → Commands).
+        POST apply.cgi بـ submit_button=Ping … ping_ip=<الأمر> — والناتج بيرجع في جسم الرد
+        (الصفحة بتحطه في var table=new Array(...)). ملتقط حي من الجهاز 2026-12-31 — مش تخمين.
+        بنستخدمه لأمر قراءة ثابت بس (swconfig show) — مش منفذ أوامر عام."""
+        data = {"submit_button": "Ping", "action": "ApplyTake", "submit_type": "start",
+                "change_action": "gozila_cgi", "ping_ip": cmd}
+        return self._req("/apply.cgi", data=data, timeout=timeout)
+
+    def lan_speed(self, use_cache=True) -> Dict:
+        """سرعة منفذ الإيثرنت المتصل (الكابل) — مفيش endpoint ويب بيعرضها على DD-WRT،
+        فبنجيبها من swconfig عبر الـ Command Shell. الصيغة الحقيقية (ملتقطة حي):
+            link: port:0 link:up speed:1000baseT full-duplex txflow rxflow        ← منفذ CPU داخلي
+            link: port:2 link:up speed:1000baseT full-duplex txflow rxflow auto    ← المنفذ الفيزيائي
+            link: port:1 link:down
+        المنافذ الفيزيائية بتعمل autoneg (كلمة auto في آخر السطر)؛ منافذ الـ CPU الداخلية من غيرها.
+        بيرجّع {} لو ماقدرش — وقتها الكارت مش بيتعرض. منكاش النتيجة 120 ثانية."""
+        now_ = time.time()
+        if use_cache:
+            c = _LAN_CACHE.get(self.host)
+            if c and now_ - c[0] < _LAN_TTL:
+                return c[1]
+        res = {}  # type: Dict
+        try:
+            body = self._run_cmd(_SW_CMD)
+            ports = []
+            for m in re.finditer(r"link:\s*port:(\d+)\s+link:(up|down)([^\"\\\n]*)", body, re.I):
+                rest = m.group(3) or ""
+                sp = re.search(r"speed:(\d+)baseT", rest, re.I)
+                dup = re.search(r"(full|half)-duplex", rest, re.I)
+                ports.append({
+                    "port": int(m.group(1)),
+                    "up": m.group(2).lower() == "up",
+                    "speed": int(sp.group(1)) if sp else None,
+                    "duplex": (dup.group(1).lower() if dup else None),
+                    "auto": re.search(r"\bauto\b", rest, re.I) is not None,
+                })
+            phys = [p for p in ports if p["up"] and p["auto"]]
+            pool = phys if phys else [p for p in ports if p["up"]]
+            if pool:
+                speeds = [p["speed"] for p in pool if p["speed"]]
+                speed = min(speeds) if speeds else None
+                res = {
+                    "speed_mbps": speed,
+                    "gigabit": speed is not None and speed >= 1000,
+                    "duplex": pool[0]["duplex"],
+                    "label": _lan_label(speed),
+                    "physical": bool(phys),   # False = ماقدرناش نميّز منافذ CPU (مفيش auto)
+                    "ports": [{"port": p["port"], "speed": p["speed"], "duplex": p["duplex"]}
+                              for p in pool],
+                }
+        except DDWrtError:
+            res = {}
+        except Exception:  # noqa — الكارت ميزة ثانوية؛ أي عطل مايكسرش الحالة
+            res = {}
+        _LAN_CACHE[self.host] = (now_, res)
+        return res
 
     # ------------------------------------------------------------ تغيير القناة (تطبيق حي)
     @staticmethod
@@ -316,6 +398,24 @@ def _ascii_test():
     assert len(toks) == 15, toks
     assert toks[0] == "EC:08:6B:D6:A5:05" and toks[7] == "-62" and toks[9] == "33"
     print("parse OK:", b.get("wl_ssid"), "clients tokens:", len(toks))
+
+    # تحليل ناتج swconfig الحقيقي (ملتقط حي من .250) — زى ما بيرجع جوه var table=new Array(...)
+    lan_body = ('var table = new Array( "\\tlink: port:0 link:up speed:1000baseT full-duplex txflow rxflow ",'
+                '"\\tlink: port:1 link:down","\\tlink: port:2 link:up speed:1000baseT full-duplex txflow rxflow auto",'
+                '"\\tlink: port:3 link:down","\\tlink: port:6 link:up speed:1000baseT full-duplex txflow rxflow ");')
+    ports = []
+    for m in re.finditer(r"link:\s*port:(\d+)\s+link:(up|down)([^\"\\\n]*)", lan_body, re.I):
+        rest = m.group(3) or ""
+        sp = re.search(r"speed:(\d+)baseT", rest, re.I)
+        ports.append({"port": int(m.group(1)), "up": m.group(2).lower() == "up",
+                      "speed": int(sp.group(1)) if sp else None,
+                      "auto": re.search(r"\bauto\b", rest, re.I) is not None})
+    phys = [p for p in ports if p["up"] and p["auto"]]
+    assert len(ports) == 5, ports
+    assert [p["port"] for p in phys] == [2], phys          # بس المنفذ الفيزيائي (auto)
+    assert phys[0]["speed"] == 1000, phys
+    assert _lan_label(1000).startswith("جيجابت") and _lan_label(100) == "100 ميجا"
+    print("lan parse OK: physical port", phys[0]["port"], "=", _lan_label(phys[0]["speed"]))
 
 
 if __name__ == "__main__":
