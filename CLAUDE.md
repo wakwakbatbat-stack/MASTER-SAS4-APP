@@ -180,3 +180,18 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
 2. Give the assistant this file first. Claude Code reads `CLAUDE.md` automatically when opened in the repo.
 3. For anything touching SAS4/WE: capture the real request first (section 1), then code, then mock-test, then push,
    then tell the owner which Actions run/artifact to deploy.
+
+## 13. DD-WRT access points in the signal group (captured 2026-12-31 from a real device)
+Device: TP-Link Archer C7 v2 running **DD-WRT v3.0 r52894 std**, at http://11.11.11.250 (LAN), AP on wlan1 (5GHz, QCA988x 802.11ac).
+Owner wants DD-WRT APs added to the Master manager **signal group** (`signal_page.dart` / `/api/manager/signal/*`, today UBNT/AirOS-only via `ubnt_client.py`) to: see live stats like the LiteBeam Gen2, change the channel, and reboot. All requests below were captured live from the device (DevTools/JS on the real panel) — do not guess.
+- **Auth:** HTTP Basic Auth (DD-WRT), over **http** (not https). Send `Authorization: Basic base64(user:pass)`. (UBNT devices use https+login cookie; DD-WRT is http+basic — keep a `kind`/`scheme` per device.)
+- **Live status (GET):** `GET /Status_Wireless.live.asp` → DD-WRT text format: a run of `{var::value}` blocks. Key var `active_wireless` = one flat **single-quoted CSV**, **15 fields per client, in order**:
+  `[mac, name, iface, uptime, txrate(e.g. 234M), rxrate, info(e.g. VHT80SGI), signal_dBm(-62), noise_dBm(-95), snr_dB(33), quality_x10(760→76%), chain1_dBm(-63), chain2_dBm(-70), chain3(0), chain4(0)]`.
+  (`Status_Wireless.asp` rendered also shows AP-level: SSID, Channel string e.g. "64 + 58 (5320 MHz VHT80)", Channel Quality %, TX Power 24 dBm, Rate, Encryption WPA2-PSK, Connected Clients, Wireless Packet RX/TX ok/err %. Prefer live.asp for polling.)
+- **Change channel (live apply) (POST):** GET `Wireless_Basic.asp`, collect ALL fields of `form name="wireless"`, override `wlan1_channel` (5GHz radio), then POST to `apply.cgi`.
+  - `wlan1_channel` VALUE = **center freq in MHz**, not the channel number: `0`=Auto, `5180`=ch36 … `5320`=ch64 … `5805`=ch161 (25 options captured). Current 5320.
+  - optional `wlan1_channelbw`: `20`|`2040`(dynamic 20/40)|`40`|`80`(VHT80)|`10`|`5`. Current `80`.
+  - control fields for a **live** apply: `submit_button=Wireless_Basic`, `action=ApplyTake`, `submit_type=save`, `change_action=gozila_cgi` (Save-only, applies on reboot = `action=Apply`). The "Apply Settings" button runs `to_apply`→`applytake()` which sets `action=ApplyTake` and submits the whole form.
+  - NB: 2.4GHz radio would be `wlan0_channel`; this unit's AP is wlan1.
+- **Reboot (POST):** `POST /apply.cgi` with `submit_button=Management` and `action=Reboot` (from the Administration→Management "Reboot Router" button → `to_reboot(form)` → action=Reboot; form name "setup" posts to apply.cgi).
+- Plan: add `kind` (+`scheme`) column to `sig_devices`; new `server/ddwrt_client.py` (status/summarize/set_channel/reboot); branch the poll loop, `/signal/devices/test`, `/reboot`, `/radio` by kind; `signal_page.dart` add-device dialog gets a type picker (LiteBeam-AirOS vs DD-WRT); DD-WRT card shows AP + clients list + channel dropdown + reboot. An AP is multi-client (list of stations), unlike the point-to-point LiteBeam (local+remote) — show per-client signal/noise/snr/rates.
