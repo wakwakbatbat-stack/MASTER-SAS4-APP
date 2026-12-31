@@ -87,10 +87,16 @@ class DDWrt:
         """GET لو data=None، غير كده POST (data = dict → urlencoded)."""
         url = "http://%s%s" % (self.host, path if path.startswith("/") else "/" + path)
         body = None
-        headers = {"Authorization": self._auth_header()}
+        # DD-WRT بيرفض POST لـ apply.cgi من غير Referer/Origin (حماية CSRF — بيرجّع 400).
+        # الروت كـ Referer مقبول (متأكّد حي 2026-12-31). نبعت User-Agent متصفح كمان.
+        headers = {"Authorization": self._auth_header(),
+                   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                 "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
         if data is not None:
             body = urllib.parse.urlencode(data).encode("utf-8")
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+            headers["Referer"] = "http://%s/" % self.host
+            headers["Origin"] = "http://%s" % self.host
         req = urllib.request.Request(url, data=body, headers=headers,
                                      method="POST" if data is not None else "GET")
         try:
@@ -232,27 +238,13 @@ class DDWrt:
         return None
 
     def channel_options(self) -> List[Dict]:
-        """خيارات القناة المتاحة من فورم الراديو الفعّال: [{mhz, ch, label}]."""
-        html = self._req("/Wireless_Basic.asp")
-        self.radio = self._pick_radio(html, self._link_radio())
-        field = "%s_channel" % self.radio
-        m = re.search(r"<select\b[^>]*name=['\"]%s['\"][\s\S]*?</select>" % re.escape(field), html, re.I)
-        out = []
-        if not m:
-            return out
-        for om in re.finditer(r"<option\b([^>]*)>([\s\S]*?)</option>", m.group(0), re.I):
-            ov = re.search(r"\bvalue=['\"]([^'\"]*)['\"]", om.group(1), re.I)
-            mhz = _num(ov.group(1)) if ov else None
-            if mhz is None:
-                continue
-            # أسماء الخيارات في الصفحة بتتبني بالـ JS ("+share.auto+" إلخ) — نبنيها من التردد بدلها
+        """قائمة قنوات VHT80 لجهاز الإرسال. بتتبني من الجدول الملتقط حي من الجهاز نفسه
+        (_NCTRLSB_VHT80) — مش من صفحة الجهاز، لأن أسماء وقيم الخيارات في الصفحة بتتبني بالـ JS
+        (مرة بتطلع فاضية ومرة من غير value) فالقراءة منها غير موثوقة."""
+        out = [{"mhz": 0, "ch": None, "label": "تلقائي (Auto)"}]
+        for mhz in sorted(_NCTRLSB_VHT80):
             ch = _MHZ_TO_CH.get(mhz)
-            if mhz == 0:
-                label = "تلقائي (Auto)"
-            elif ch is not None:
-                label = "قناة %d — %d MHz" % (ch, mhz)
-            else:
-                label = "%d MHz" % mhz
+            label = "قناة %d — %d MHz" % (ch, mhz) if ch is not None else "%d MHz" % mhz
             out.append({"mhz": mhz, "ch": ch, "label": label})
         return out
 
@@ -271,14 +263,16 @@ class DDWrt:
         بيحافظ على باقي الإعدادات (SNR/العميل بيرجعوا). mhz=0 = Auto.
         مدعوم على VHT80 (وضع الأرشر C7 عند المالك). عرض تاني غير مدعوم (nctrlsb مختلف) → خطأ واضح."""
         mhz = int(mhz)
-        # الراديو الفعّال + تأكيد إن القناة متاحة عليه
-        html = self._req("/Wireless_Basic.asp")
-        self.radio = self._pick_radio(html, self._link_radio())
-        # عرض الموجة الحالي من الحالة الحية
+        # الراديو الفعّال من iface العميل المتصل (الصفحة غير موثوقة للقراءة) + عرض الموجة الحالي
+        bw = None
         try:
-            bw = self._bw_from_channel_str(self.status()["raw_vars"].get("wl_channel", ""))
+            st = self.status()
+            ifaces = [c["iface"] for c in st["clients"] if c.get("iface")]
+            if ifaces:
+                self.radio = max(set(ifaces), key=ifaces.count)
+            bw = self._bw_from_channel_str(st["raw_vars"].get("wl_channel", ""))
         except DDWrtError:
-            bw = None
+            pass
         if mhz != 0 and bw not in (80, None):
             raise DDWrtError("تغيير القناة مدعوم على VHT80 بس دلوقتي — غيّرها من لوحة الجهاز")
         bw = bw or 80

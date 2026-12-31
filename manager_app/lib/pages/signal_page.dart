@@ -363,8 +363,10 @@ class _SignalPageState extends State<SignalPage> {
           const SizedBox(height: 8),
           _speedRow(link),
         ],
-        const SizedBox(height: 6),
-        _lanLine(d),
+        if (!isDdwrt) ...[
+          const SizedBox(height: 6),
+          _lanLine(d),
+        ],
         if (reasons.isNotEmpty && lv != 'ok') ...[
           const SizedBox(height: 6),
           for (final r in reasons) Text('• $r', style: TextStyle(color: col, fontSize: 12.5)),
