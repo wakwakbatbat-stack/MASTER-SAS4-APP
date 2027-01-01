@@ -193,7 +193,11 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
 - Server: `server/wa_client.py` (sender + Egypt number format `0..→20..` + template render + status).
   `app.py` WA section: settings (`wa_*` keys), hooks on **deposit** (`complete_request`) and **add-on buy** (`buy_addon`),
   and one periodic `_wa_scan` (every 30 min, single `list_users`) doing:
-  - near-expiry reminder (once/day after `wa_expiry_hour`, within `wa_expiry_days`),
+  - near-expiry reminder (once/day after `wa_expiry_hour`, within `wa_expiry_days`) — **only while `1 ≤ remaining_days ≤
+    wa_expiry_days`** (countdown, template `wa_tpl_expiry`). **Expired (`remaining_days ≤ 0`)** now sends a SEPARATE
+    message `wa_tpl_expired` **ONCE per package cycle** (owner 2027-01-01: expired clients were getting the reminder every
+    day). Persistent dedup `exp0_sent` keyed `username|expiration[:16]` (NOT reset daily, unlike `exp_sent`) → fires once,
+    and again only if they renew (expiration changes) and expire later. Manager wa_page has both templates.
   - quota warning **80% & 100%**, dedup once per package cycle (expiration[:16]),
   - **debt/payment reminder (owner asked 2027-01-01)** — `wa_on_debt` (default **off**), once/day after `wa_debt_hour`
     (dedup `debt_sent`, reset daily → repeats every day until paid). Covers **two separate ledgers**: negative balance

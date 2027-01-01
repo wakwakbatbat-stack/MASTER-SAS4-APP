@@ -5725,6 +5725,7 @@ def _wa_scan(cfg):
     exp_sent = st.get("exp_sent") or {}
     if st.get("exp_day") != today:
         exp_sent, st["exp_day"] = {}, today
+    exp0_sent = st.get("exp0_sent") or {}   # «خلصت الباقة»: مرة واحدة لكل دورة باقة (مش بيتصفّر يوميًا)
     debt_sent = st.get("debt_sent") or {}
     if st.get("debt_day") != today:          # تذكير السداد بيتكرر كل يوم → بنصفّر القائمة يوميًا
         debt_sent, st["debt_day"] = {}, today
@@ -5759,18 +5760,29 @@ def _wa_scan(cfg):
             continue
         name = _first(u, "name", "firstname") or uname
         cycle = str(_first(u, "expiration") or "")[:16]
-        # --- قرب انتهاء المدة
-        if exp_due and uname not in exp_sent:
+        # --- قرب انتهاء المدة / انتهاء الباقة
+        if exp_due:
             try:
                 rd = int(float(_first(u, "remaining_days")))
             except (TypeError, ValueError):
                 rd = None
-            if rd is not None and 0 <= rd <= exp_days:
+            if rd is not None and 1 <= rd <= exp_days and uname not in exp_sent:
+                # قرب الانتهاء (لسه فاضل أيام) — تذكير يومي بالعدّ التنازلي
                 _wa_fire(phone, wa_client.render(cfg.get("wa_tpl_expiry"), name=name, days=rd,
                                                  company=cfg.get("wa_company")))
                 exp_sent[uname] = today
                 ne += 1
                 time.sleep(delay)
+            elif rd is not None and rd <= 0:
+                # خلصت أيام الباقة — رسالة واحدة بس لكل دورة باقة (مش كل يوم). المفتاح بتاريخ
+                # الانتهاء، فلو جدّد واتغيّر الانتهاء يقدر ياخد رسالة تانية لو خلص تاني.
+                ekey = "%s|%s" % (uname, str(_first(u, "expiration") or "")[:16])
+                if ekey not in exp0_sent:
+                    _wa_fire(phone, wa_client.render(cfg.get("wa_tpl_expired"), name=name, days=0,
+                                                     company=cfg.get("wa_company")))
+                    exp0_sent[ekey] = today
+                    ne += 1
+                    time.sleep(delay)
         # --- تحذير الكوتة 80٪ / 100٪
         if do_quota:
             limit = limit_of(_first(u, "profile_id"))
@@ -5815,11 +5827,14 @@ def _wa_scan(cfg):
                 debt_sent[uname] = today
                 nd += 1
                 time.sleep(delay)
-    # تقليم مفاتيح الكوتة القديمة
+    # تقليم المفاتيح القديمة
     if len(q_sent) > 8000:
         for k in list(q_sent)[:len(q_sent) - 6000]:
             q_sent.pop(k, None)
-    st["exp_sent"], st["quota_sent"], st["debt_sent"] = exp_sent, q_sent, debt_sent
+    if len(exp0_sent) > 8000:
+        for k in list(exp0_sent)[:len(exp0_sent) - 6000]:
+            exp0_sent.pop(k, None)
+    st["exp_sent"], st["quota_sent"], st["debt_sent"], st["exp0_sent"] = exp_sent, q_sent, debt_sent, exp0_sent
     _wa_save(st)
     if ne or nq or nd:
         _wa_log("ok", u"تنبيهات: قرب انتهاء %d، كوتة %d، تذكير سداد %d" % (ne, nq, nd))
@@ -5862,6 +5877,7 @@ def _wa_view():
             "tpl_addon": cfg.get("wa_tpl_addon") or "",
             "tpl_renew": cfg.get("wa_tpl_renew") or "",
             "tpl_expiry": cfg.get("wa_tpl_expiry") or "",
+            "tpl_expired": cfg.get("wa_tpl_expired") or "",
             "tpl_q80": cfg.get("wa_tpl_q80") or "",
             "tpl_q100": cfg.get("wa_tpl_q100") or "",
             "tpl_debt": cfg.get("wa_tpl_debt") or "",
@@ -5890,6 +5906,7 @@ class WASettingsIn(BaseModel):
     tpl_addon: Optional[str] = None
     tpl_renew: Optional[str] = None
     tpl_expiry: Optional[str] = None
+    tpl_expired: Optional[str] = None
     tpl_q80: Optional[str] = None
     tpl_q100: Optional[str] = None
     tpl_debt: Optional[str] = None
@@ -5939,6 +5956,8 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_tpl_renew"] = body.tpl_renew
     if body.tpl_expiry is not None:
         m["wa_tpl_expiry"] = body.tpl_expiry
+    if body.tpl_expired is not None:
+        m["wa_tpl_expired"] = body.tpl_expired
     if body.tpl_q80 is not None:
         m["wa_tpl_q80"] = body.tpl_q80
     if body.tpl_q100 is not None:

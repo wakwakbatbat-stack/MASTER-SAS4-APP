@@ -26,6 +26,7 @@ class _WaPageState extends State<WaPage> {
   final _addTpl = TextEditingController();
   final _renewTpl = TextEditingController();
   final _expTpl = TextEditingController();
+  final _expiredTpl = TextEditingController();
   final _q80Tpl = TextEditingController();
   final _q100Tpl = TextEditingController();
   final _debtTpl = TextEditingController();
@@ -66,6 +67,7 @@ class _WaPageState extends State<WaPage> {
         _addTpl.text = (s['tpl_addon'] ?? '').toString();
         _renewTpl.text = (s['tpl_renew'] ?? '').toString();
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
+        _expiredTpl.text = (s['tpl_expired'] ?? '').toString();
         _q80Tpl.text = (s['tpl_q80'] ?? '').toString();
         _q100Tpl.text = (s['tpl_q100'] ?? '').toString();
         _debtTpl.text = (s['tpl_debt'] ?? '').toString();
@@ -96,6 +98,7 @@ class _WaPageState extends State<WaPage> {
         'tpl_addon': _addTpl.text,
         'tpl_renew': _renewTpl.text,
         'tpl_expiry': _expTpl.text,
+        'tpl_expired': _expiredTpl.text,
         'tpl_q80': _q80Tpl.text,
         'tpl_q100': _q100Tpl.text,
         'tpl_debt': _debtTpl.text,
@@ -405,7 +408,9 @@ class _WaPageState extends State<WaPage> {
                       const SizedBox(height: 8),
                       TextField(controller: _renewTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة تجديد الباقة')),
                       const SizedBox(height: 8),
-                      TextField(controller: _expTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة قرب الانتهاء')),
+                      TextField(controller: _expTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة قرب الانتهاء (عدّ تنازلي، يومي)')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _expiredTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة انتهاء الباقة (مرة واحدة بس)')),
                       const SizedBox(height: 8),
                       TextField(controller: _q80Tpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة استهلاك 80٪')),
                       const SizedBox(height: 8),
