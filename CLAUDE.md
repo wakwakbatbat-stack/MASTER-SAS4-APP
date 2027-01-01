@@ -102,6 +102,15 @@ Not in git (by design): `.env`, `*.db`, `server/proofs/`, `server/releases/`, si
    amount and narrows the best-vs-second gap; the instapay message has only one money number (counterparty is an
    `@instapay` handle, not a number). Server-only change → **no CI auto-build; run `gh workflow run build.yml --ref main`**.
 
+8. **Data retention — auto-delete old completed-transfer proofs/records (owner asked 2027-01-02, to shrink data).**
+   Two settings keys: `proof_keep_days` (delete the proof IMAGE of a `status='completed'` request older than N days, keep
+   the row → `proof_path=NULL`) and `tx_keep_days` (delete the completed request ROW + its image). Age from `updated_at`
+   (completion time). **0 = off** (keep forever), both default off. Only `status='completed'` rows are touched — pending /
+   review / awaiting are never deleted. `retention_cleanup()` runs in `_retention_loop` (every 6 h) and **immediately on
+   PUT** (the save returns how many were cleaned). Endpoints `GET/PUT /api/manager/retention` (GET also returns
+   `proof_count` = files in PROOF_DIR, `completed_count`). Manager settings page «تخفيف حجم البيانات» card: two dropdowns
+   (متقفول / أسبوع … سنة) + a permanent-delete warning. Deletion is irreversible (`_delete_request` removes file + row).
+
 ## 7. WE (Telecom Egypt) line monitor — `we_client.py` + WE section of `app.py`
 All requests captured from https://my.te.eg (Angular app → `https://api-my.te.eg/echannel/service/besapp/base/rest/busiservice`).
 Headers: `channelId: 702`, `isSelfcare: true`, `csrftoken: <token from login>`, Origin/Referer `https://my.te.eg`.

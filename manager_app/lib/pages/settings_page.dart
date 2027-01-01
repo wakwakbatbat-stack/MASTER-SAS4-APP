@@ -48,6 +48,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Set<String> _vfPkgs = {};
   Set<String> _ipaPkgs = {};
   bool _batteryOptimized = true;
+  int _proofKeep = 0;        // مسح صور التحويلات بعد كام يوم (0 = متقفول)
+  int _txKeep = 0;           // مسح سجلات التحويلات بعد كام يوم (0 = متقفول)
+  int _proofCount = 0, _completedCount = 0;
+  bool _retSaving = false;
   String? _status;
 
   @override
@@ -86,6 +90,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     _loadDiag();
     _loadPay();
     _loadAutoProof();
+    _loadRetention();
   }
 
   Future<void> _loadAutoProof() async {
@@ -122,6 +127,49 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         setState(() => _autoProof = old);
         snack(context, e.message, error: true);
       }
+    }
+  }
+
+  static const _retDays = [0, 7, 14, 30, 60, 90, 180, 365];
+  String _retLabel(int d) {
+    if (d == 0) return 'متقفول';
+    if (d == 7) return 'أسبوع';
+    if (d == 14) return 'أسبوعين';
+    if (d == 30) return 'شهر';
+    if (d == 60) return 'شهرين';
+    if (d == 90) return '3 شهور';
+    if (d == 180) return '6 شهور';
+    if (d == 365) return 'سنة';
+    return '$d يوم';
+  }
+
+  Future<void> _loadRetention() async {
+    try {
+      final r = await Api.req('GET', '/api/manager/retention') as Map;
+      if (!mounted) return;
+      setState(() {
+        _proofKeep = (r['proof_keep_days'] as num?)?.toInt() ?? 0;
+        _txKeep = (r['tx_keep_days'] as num?)?.toInt() ?? 0;
+        _proofCount = (r['proof_count'] as num?)?.toInt() ?? 0;
+        _completedCount = (r['completed_count'] as num?)?.toInt() ?? 0;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveRetention() async {
+    setState(() => _retSaving = true);
+    try {
+      final r = await Api.req('PUT', '/api/manager/retention',
+          {'proof_keep_days': _proofKeep, 'tx_keep_days': _txKeep}) as Map;
+      if (!mounted) return;
+      final ci = (r['cleaned_images'] as num?)?.toInt() ?? 0;
+      final cr = (r['cleaned_records'] as num?)?.toInt() ?? 0;
+      snack(context, 'اتحفظ. اتمسح دلوقتي: $ci صورة و$cr سجل.');
+      await _loadRetention();
+    } on ApiError catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _retSaving = false);
     }
   }
 
@@ -533,6 +581,45 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 onChanged: (v) => _setAutoProof(v ?? 1),
               ),
             ]),
+        ]),
+      ),
+      CardBox(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('تخفيف حجم البيانات', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text('مسح تلقائي للتحويلات اللي تمت بس — القديمة منها. «متقفول» = يفضل محفوظ للأبد.',
+              style: TextStyle(color: kMuted, fontSize: 12)),
+          const SizedBox(height: 10),
+          Row(children: [
+            const Expanded(child: Text('مسح صور التحويلات بعد')),
+            DropdownButton<int>(
+              value: _retDays.contains(_proofKeep) ? _proofKeep : 0,
+              items: [for (final d in _retDays) DropdownMenuItem(value: d, child: Text(_retLabel(d)))],
+              onChanged: (v) => setState(() => _proofKeep = v ?? 0),
+            ),
+          ]),
+          Text('بيمسح صورة التحويل بس ويسيب السجل. عندك دلوقتي $_proofCount صورة.',
+              style: TextStyle(color: kMuted, fontSize: 11.5)),
+          const SizedBox(height: 10),
+          Row(children: [
+            const Expanded(child: Text('مسح سجلات التحويلات بعد')),
+            DropdownButton<int>(
+              value: _retDays.contains(_txKeep) ? _txKeep : 0,
+              items: [for (final d in _retDays) DropdownMenuItem(value: d, child: Text(_retLabel(d)))],
+              onChanged: (v) => setState(() => _txKeep = v ?? 0),
+            ),
+          ]),
+          Text('بيمسح السجل كله (والصورة معاه). عندك دلوقتي $_completedCount تحويل تمّ.',
+              style: TextStyle(color: kMuted, fontSize: 11.5)),
+          const SizedBox(height: 6),
+          Text('⚠️ المسح نهائي ومبيرجعش. الطلبات المعلّقة/قيد المراجعة مش بتتمسح.',
+              style: TextStyle(color: Colors.orange.shade300, fontSize: 11.5)),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: _retSaving ? null : _saveRetention,
+            icon: const Icon(Icons.cleaning_services),
+            label: Text(_retSaving ? 'جاري الحفظ والتنظيف...' : 'حفظ وتطبيق المسح الآن'),
+          ),
         ]),
       ),
       CardBox(

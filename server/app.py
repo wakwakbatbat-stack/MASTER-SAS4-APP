@@ -2739,6 +2739,90 @@ def set_auto_proof(body: AutoProofIn):
     return {"minutes": m, "auto_topup": _auto_topup_on()}
 
 
+# ================================================================ تخفيف حجم البيانات: مسح صور/سجلات التحويلات القديمة
+def _int_setting(key, default=0):
+    r = q("SELECT value FROM settings WHERE key=?", (key,), one=True)
+    try:
+        return int(float(r["value"])) if r and r["value"] not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def retention_cleanup():
+    """مسح تلقائي لتخفيف حجم البيانات — بيلمس بس الطلبات اللي «تمت» (status='completed'):
+       proof_keep_days = يمسح صورة التحويل الأقدم من المدة دي (يسيب السجل نفسه).
+       tx_keep_days    = يمسح سجل التحويل كله الأقدم من المدة دي (السجل + صورته).
+       0 = مقفول (مفيش مسح). العُمر بيتحسب من updated_at (وقت الإكمال)."""
+    t = now()
+    imgs = recs = 0
+    pd = _int_setting("proof_keep_days", 0)
+    if pd > 0:
+        cut = t - pd * 86400
+        for r in q("SELECT id, proof_path FROM requests WHERE status='completed' "
+                   "AND proof_path IS NOT NULL AND proof_path != '' AND updated_at < ?", (cut,)):
+            try:
+                if r["proof_path"] and os.path.exists(r["proof_path"]):
+                    os.remove(r["proof_path"])
+            except OSError:
+                pass
+            q("UPDATE requests SET proof_path=NULL WHERE id=?", (r["id"],), commit=True)
+            imgs += 1
+    td = _int_setting("tx_keep_days", 0)
+    if td > 0:
+        cut = t - td * 86400
+        for r in q("SELECT * FROM requests WHERE status='completed' AND updated_at < ?", (cut,)):
+            _delete_request(r)   # بيمسح صورة الطلب كمان
+            recs += 1
+    return imgs, recs
+
+
+class RetentionIn(BaseModel):
+    proof_keep_days: Optional[int] = None
+    tx_keep_days: Optional[int] = None
+
+
+@app.get("/api/manager/retention", dependencies=[Depends(manager_auth)])
+def get_retention():
+    n_img = 0
+    try:
+        n_img = sum(1 for f in os.listdir(PROOF_DIR) if os.path.isfile(os.path.join(PROOF_DIR, f)))
+    except OSError:
+        pass
+    done = q("SELECT COUNT(*) AS n FROM requests WHERE status='completed'", one=True)
+    return {"proof_keep_days": _int_setting("proof_keep_days", 0),
+            "tx_keep_days": _int_setting("tx_keep_days", 0),
+            "proof_count": n_img,
+            "completed_count": (done["n"] if done else 0)}
+
+
+@app.put("/api/manager/retention", dependencies=[Depends(manager_auth)])
+def set_retention(body: RetentionIn):
+    if body.proof_keep_days is not None:
+        q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES('proof_keep_days', ?, ?)",
+          (str(max(0, min(int(body.proof_keep_days), 3650))), now()), commit=True)
+    if body.tx_keep_days is not None:
+        q("INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES('tx_keep_days', ?, ?)",
+          (str(max(0, min(int(body.tx_keep_days), 3650))), now()), commit=True)
+    imgs, recs = retention_cleanup()   # طبّق فورًا بعد الحفظ
+    return {"proof_keep_days": _int_setting("proof_keep_days", 0),
+            "tx_keep_days": _int_setting("tx_keep_days", 0),
+            "cleaned_images": imgs, "cleaned_records": recs}
+
+
+def _retention_loop():
+    import time as _t
+    _t.sleep(90)   # استنى بعد الإقلاع
+    while True:
+        try:
+            retention_cleanup()
+        except Exception as e:  # noqa: BLE001 — التنظيف ميوقفش السيرفر
+            log.warning("retention: %s", e)
+        _t.sleep(6 * 3600)   # كل 6 ساعات
+
+
+threading.Thread(target=_retention_loop, daemon=True, name="retention").start()
+
+
 class VerdictIn(BaseModel):
     verdict: str                 # ok | suspect
     withdraw: bool = False       # مع "مشبوهة": اسحب المبلغ من رصيد المشترك
