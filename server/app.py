@@ -5711,17 +5711,24 @@ def _wa_scan(cfg):
     import datetime
     do_exp = _wa_on(cfg, "wa_on_expiry")
     do_quota = _wa_on(cfg, "wa_on_quota")
-    if not (do_exp or do_quota):
+    do_debt = _wa_on(cfg, "wa_on_debt")
+    if not (do_exp or do_quota or do_debt):
         return
     nowc = datetime.datetime.now()
     today = nowc.strftime("%Y-%m-%d")
     exp_days = int(float(cfg.get("wa_expiry_days") or 3))
     exp_hour = int(float(cfg.get("wa_expiry_hour") or 11))
     exp_due = do_exp and nowc.hour >= exp_hour  # تنبيه الانتهاء مرة واحدة في اليوم بعد الساعة
+    debt_hour = int(float(cfg.get("wa_debt_hour") or 11))
+    debt_min = abs(_num(cfg.get("wa_debt_min")) or 0)
+    debt_due = do_debt and nowc.hour >= debt_hour   # تذكير السداد مرة واحدة في اليوم بعد الساعة
     st = _wa_state()
     exp_sent = st.get("exp_sent") or {}
     if st.get("exp_day") != today:
         exp_sent, st["exp_day"] = {}, today
+    debt_sent = st.get("debt_sent") or {}
+    if st.get("debt_day") != today:          # تذكير السداد بيتكرر كل يوم → بنصفّر القائمة يوميًا
+        debt_sent, st["debt_day"] = {}, today
     q_sent = st.get("quota_sent") or {}      # مفتاح: username|cycle|80 / |100  (بيتصفّر مع تجديد الباقة لأن الدورة بتتغير)
     try:
         users = sas_admin.list_users()
@@ -5741,7 +5748,7 @@ def _wa_scan(cfg):
                 plim[pid] = 0
         return plim[pid]
 
-    ne, nq = 0, 0
+    ne, nq, nd = 0, 0, 0
     for u in users:
         if str(_first(u, "enabled")) in ("0", "False", "false"):
             continue
@@ -5782,14 +5789,41 @@ def _wa_scan(cfg):
                         q_sent[key] = today
                         nq += 1
                         time.sleep(delay)
+        # --- تذكير السداد (رصيد سالب و/أو مديونية) — مرة واحدة في اليوم، بيتكرر يوميًا لحد ما يسدّد
+        if debt_due and uname not in debt_sent:
+            bal = _num(_first(u, "balance"))
+            neg_bal = -bal if (bal is not None and bal < 0) else 0.0       # الرصيد السالب (لِيدجر 1)
+            debt_amt = 0.0                                                  # الدين المسجّل (لِيدجر 2، منفصل)
+            try:
+                dd = int(float(_first(u, "debt_days")))
+            except (TypeError, ValueError):
+                dd = 0
+            if dd > 0:   # بنجيب قيمة الدين من SAS للعملاء اللي عليهم دين بس (مش كل العملاء)
+                try:
+                    stt, jd = sas_admin.request("GET", "user/debt/%s" % _first(u, "id"))
+                    if stt < 400:
+                        d = _data(jd)
+                        dv = _first(d, "total", "debt") if isinstance(d, dict) else d
+                        debt_amt = abs(_num(dv) or 0)
+                except Exception:  # noqa: BLE001
+                    debt_amt = 0.0
+            due = round(neg_bal + debt_amt, 2)
+            if due >= max(debt_min, 0.01):
+                _wa_fire(phone, wa_client.render(
+                    cfg.get("wa_tpl_debt"), name=name,
+                    due="%g" % due, debt="%g" % debt_amt, balance="%g" % (bal if bal is not None else 0),
+                    cur=CURRENCY, days=dd, company=cfg.get("wa_company")))
+                debt_sent[uname] = today
+                nd += 1
+                time.sleep(delay)
     # تقليم مفاتيح الكوتة القديمة
     if len(q_sent) > 8000:
         for k in list(q_sent)[:len(q_sent) - 6000]:
             q_sent.pop(k, None)
-    st["exp_sent"], st["quota_sent"] = exp_sent, q_sent
+    st["exp_sent"], st["quota_sent"], st["debt_sent"] = exp_sent, q_sent, debt_sent
     _wa_save(st)
-    if ne or nq:
-        _wa_log("ok", u"تنبيهات: قرب انتهاء %d، كوتة %d" % (ne, nq))
+    if ne or nq or nd:
+        _wa_log("ok", u"تنبيهات: قرب انتهاء %d، كوتة %d، تذكير سداد %d" % (ne, nq, nd))
 
 
 def _wa_loop():
@@ -5821,14 +5855,18 @@ def _wa_view():
             "on_addon": str(cfg.get("wa_on_addon") or "1") in ("1", "true", "True"),
             "on_expiry": str(cfg.get("wa_on_expiry") or "1") in ("1", "true", "True"),
             "on_quota": str(cfg.get("wa_on_quota") or "1") in ("1", "true", "True"),
+            "on_debt": str(cfg.get("wa_on_debt") or "0") in ("1", "true", "True"),
             "expiry_days": int(float(cfg.get("wa_expiry_days") or 3)),
             "expiry_hour": int(float(cfg.get("wa_expiry_hour") or 11)),
+            "debt_hour": int(float(cfg.get("wa_debt_hour") or 11)),
+            "debt_min": _num(cfg.get("wa_debt_min")) or 0,
             "tpl_deposit": cfg.get("wa_tpl_deposit") or "",
             "tpl_addon": cfg.get("wa_tpl_addon") or "",
             "tpl_renew": cfg.get("wa_tpl_renew") or "",
             "tpl_expiry": cfg.get("wa_tpl_expiry") or "",
             "tpl_q80": cfg.get("wa_tpl_q80") or "",
             "tpl_q100": cfg.get("wa_tpl_q100") or "",
+            "tpl_debt": cfg.get("wa_tpl_debt") or "",
         },
         "status": wa_client.status(cfg),
         "log": [{"at": fmt(r["at"]), "level": r["level"], "text": r["text"]} for r in rows],
@@ -5846,14 +5884,18 @@ class WASettingsIn(BaseModel):
     on_addon: Optional[bool] = None
     on_expiry: Optional[bool] = None
     on_quota: Optional[bool] = None
+    on_debt: Optional[bool] = None
     expiry_days: Optional[int] = None
     expiry_hour: Optional[int] = None
+    debt_hour: Optional[int] = None
+    debt_min: Optional[float] = None
     tpl_deposit: Optional[str] = None
     tpl_addon: Optional[str] = None
     tpl_renew: Optional[str] = None
     tpl_expiry: Optional[str] = None
     tpl_q80: Optional[str] = None
     tpl_q100: Optional[str] = None
+    tpl_debt: Optional[str] = None
 
 
 @app.get("/api/manager/wa", dependencies=[Depends(manager_auth)])
@@ -5884,10 +5926,16 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_on_expiry"] = "1" if body.on_expiry else "0"
     if body.on_quota is not None:
         m["wa_on_quota"] = "1" if body.on_quota else "0"
+    if body.on_debt is not None:
+        m["wa_on_debt"] = "1" if body.on_debt else "0"
     if body.expiry_days is not None:
         m["wa_expiry_days"] = str(max(1, min(30, body.expiry_days)))
     if body.expiry_hour is not None:
         m["wa_expiry_hour"] = str(max(0, min(23, body.expiry_hour)))
+    if body.debt_hour is not None:
+        m["wa_debt_hour"] = str(max(0, min(23, body.debt_hour)))
+    if body.debt_min is not None:
+        m["wa_debt_min"] = "%g" % max(0.0, float(body.debt_min))
     if body.tpl_deposit is not None:
         m["wa_tpl_deposit"] = body.tpl_deposit
     if body.tpl_addon is not None:
@@ -5900,6 +5948,8 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_tpl_q80"] = body.tpl_q80
     if body.tpl_q100 is not None:
         m["wa_tpl_q100"] = body.tpl_q100
+    if body.tpl_debt is not None:
+        m["wa_tpl_debt"] = body.tpl_debt
     if m:
         _wa_set(**m)
     return _wa_view()

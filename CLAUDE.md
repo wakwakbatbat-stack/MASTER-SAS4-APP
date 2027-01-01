@@ -194,7 +194,13 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
   `app.py` WA section: settings (`wa_*` keys), hooks on **deposit** (`complete_request`) and **add-on buy** (`buy_addon`),
   and one periodic `_wa_scan` (every 30 min, single `list_users`) doing:
   - near-expiry reminder (once/day after `wa_expiry_hour`, within `wa_expiry_days`),
-  - quota warning **80% & 100%**, dedup once per package cycle (expiration[:16]).
+  - quota warning **80% & 100%**, dedup once per package cycle (expiration[:16]),
+  - **debt/payment reminder (owner asked 2027-01-01)** — `wa_on_debt` (default **off**), once/day after `wa_debt_hour`
+    (dedup `debt_sent`, reset daily → repeats every day until paid). Covers **two separate ledgers**: negative balance
+    (`balance < 0`, from the list) **and** recorded debt (`debt_days > 0` → fetch `user/debt/{uid}` **only for those
+    users**, not all). `due = abs(neg balance) + debt amount`; sends only if `due ≥ wa_debt_min` (default 1). Template
+    `wa_tpl_debt` (vars add `{due}` and `{debt}`). Stops automatically once balance/debt clear. Manager app wa_page:
+    toggle «تذكير السداد» + min-amount field + hour + editable template.
   Quota % reuses the app's own math: `available_traffic` (remaining bytes from the user list) ÷ `_profile_limit_bytes`
   (unlimited profiles limit=0 → skipped). No guessing — same fields the client app uses in `/api/my/usage-alerts`.
   Manager API: `GET/PUT /api/manager/wa`, `POST /api/manager/wa/test`.

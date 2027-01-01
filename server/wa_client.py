@@ -8,9 +8,9 @@ import requests
 
 WA_KEYS = (
     "wa_enabled", "wa_url", "wa_key", "wa_company", "wa_country", "wa_number",
-    "wa_on_deposit", "wa_on_addon", "wa_on_expiry", "wa_on_quota",
-    "wa_tpl_deposit", "wa_tpl_addon", "wa_tpl_renew", "wa_tpl_expiry", "wa_tpl_q80", "wa_tpl_q100",
-    "wa_expiry_days", "wa_expiry_hour", "wa_min_delay", "wa_state",
+    "wa_on_deposit", "wa_on_addon", "wa_on_expiry", "wa_on_quota", "wa_on_debt",
+    "wa_tpl_deposit", "wa_tpl_addon", "wa_tpl_renew", "wa_tpl_expiry", "wa_tpl_q80", "wa_tpl_q100", "wa_tpl_debt",
+    "wa_expiry_days", "wa_expiry_hour", "wa_debt_hour", "wa_debt_min", "wa_min_delay", "wa_state",
 )
 
 DEFAULTS = {
@@ -24,8 +24,11 @@ DEFAULTS = {
     "wa_on_addon": "1",
     "wa_on_expiry": "1",
     "wa_on_quota": "1",
+    "wa_on_debt": "0",
     "wa_expiry_days": "3",
     "wa_expiry_hour": "11",
+    "wa_debt_hour": "11",
+    "wa_debt_min": "1",
     "wa_min_delay": "4",
     "wa_tpl_deposit": "أهلاً {name} 👋\nتم إضافة {amount} {cur} لرصيدك في {company}.\nرصيدك الحالي: {balance} {cur}.",
     "wa_tpl_addon": "تم تفعيل باقة {addon} ✅\nصالحة حتى {expiry}.\n{company}",
@@ -33,6 +36,9 @@ DEFAULTS = {
     "wa_tpl_expiry": "تنبيه ⏰ باقتك قربت تخلص — فاضل {days} يوم.\nجدّد من تطبيق {company} قبل الانقطاع.",
     "wa_tpl_q80": "تنبيه 📊 استهلكت 80٪ من باقتك.\nفاضل لك {remaining}.\nلو محتاج زيادة اشتري جيجات إضافية من تطبيق {company}.",
     "wa_tpl_q100": "خلصت جيجات باقتك ⚠️\nاستهلكت الباقة كلها. اشحن أو اشتري جيجات إضافية من تطبيق {company} علشان النت يرجع بسرعته.",
+    "wa_tpl_debt": ("مساء الخير {name} 🌷\nحابين نذكّرك بلُطف إن عليك مبلغ مستحق {due} {cur} في {company}.\n"
+                    "ياريت تسدّده في أقرب وقت يناسبك علشان الخدمة تفضل شغّالة من غير انقطاع.\n"
+                    "لو سبق وسددت، تجاهل الرسالة — وشكراً لتعاملك معانا 🙏"),
 }
 
 

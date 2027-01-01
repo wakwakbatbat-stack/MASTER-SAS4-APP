@@ -28,8 +28,10 @@ class _WaPageState extends State<WaPage> {
   final _expTpl = TextEditingController();
   final _q80Tpl = TextEditingController();
   final _q100Tpl = TextEditingController();
-  bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true, _onQuota = true;
-  int _expDays = 3, _expHour = 11;
+  final _debtTpl = TextEditingController();
+  final _debtMin = TextEditingController(text: '1');
+  bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true, _onQuota = true, _onDebt = false;
+  int _expDays = 3, _expHour = 11, _debtHour = 11;
 
   @override
   void initState() {
@@ -54,8 +56,11 @@ class _WaPageState extends State<WaPage> {
         _onAdd = s['on_addon'] == true;
         _onExp = s['on_expiry'] == true;
         _onQuota = s['on_quota'] == true;
+        _onDebt = s['on_debt'] == true;
         _expDays = (s['expiry_days'] ?? 3) as int;
         _expHour = (s['expiry_hour'] ?? 11) as int;
+        _debtHour = (s['debt_hour'] ?? 11) as int;
+        _debtMin.text = '${s['debt_min'] ?? 1}';
         _company.text = (s['company'] ?? '').toString();
         _number.text = (s['number'] ?? '').toString();
         _pairCode = (r['status'] is Map) ? (r['status']['pairCode'] as String?) : _pairCode;
@@ -65,6 +70,7 @@ class _WaPageState extends State<WaPage> {
         _expTpl.text = (s['tpl_expiry'] ?? '').toString();
         _q80Tpl.text = (s['tpl_q80'] ?? '').toString();
         _q100Tpl.text = (s['tpl_q100'] ?? '').toString();
+        _debtTpl.text = (s['tpl_debt'] ?? '').toString();
         _loading = false;
       });
     } catch (e) {
@@ -84,14 +90,18 @@ class _WaPageState extends State<WaPage> {
         'on_addon': _onAdd,
         'on_expiry': _onExp,
         'on_quota': _onQuota,
+        'on_debt': _onDebt,
         'expiry_days': _expDays,
         'expiry_hour': _expHour,
+        'debt_hour': _debtHour,
+        'debt_min': double.tryParse(_debtMin.text.trim()) ?? 1,
         'tpl_deposit': _depTpl.text,
         'tpl_addon': _addTpl.text,
         'tpl_renew': _renewTpl.text,
         'tpl_expiry': _expTpl.text,
         'tpl_q80': _q80Tpl.text,
         'tpl_q100': _q100Tpl.text,
+        'tpl_debt': _debtTpl.text,
       });
       if (mounted) snack(context, 'اتحفظ ✅');
       _load();
@@ -363,13 +373,49 @@ class _WaPageState extends State<WaPage> {
                             ),
                           ]),
                         ]),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _onDebt,
+                        onChanged: (v) => setState(() => _onDebt = v),
+                        title: const Text('تذكير السداد (رصيد سالب / مديونية)'),
+                        subtitle: const Text('تذكير يومي مهذّب للعميل اللي عليه مستحقات، لحد ما يسدّد',
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
+                      if (_onDebt)
+                        Row(children: [
+                          Expanded(
+                            child: Row(children: [
+                              const Text('أقل مبلغ'),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 70,
+                                child: TextField(
+                                  controller: _debtMin,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(isDense: true, suffixText: 'ج.م'),
+                                ),
+                              ),
+                            ]),
+                          ),
+                          Row(children: [
+                            const Text('الساعة'),
+                            const SizedBox(width: 8),
+                            DropdownButton<int>(
+                              value: _debtHour,
+                              items: List.generate(24, (h) => h)
+                                  .map((h) => DropdownMenuItem(value: h, child: Text('$h:00')))
+                                  .toList(),
+                              onChanged: (v) => setState(() => _debtHour = v ?? 11),
+                            ),
+                          ]),
+                        ]),
                     ]),
                   ),
                   CardBox(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       const Text('نصوص الرسايل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                       const SizedBox(height: 4),
-                      const Text('المتغيرات: {name} {amount} {balance} {cur} {company} {addon} {expiry} {days} {remaining} {percent}',
+                      const Text('المتغيرات: {name} {amount} {balance} {cur} {company} {addon} {expiry} {days} {remaining} {percent} {due} {debt}',
                           style: TextStyle(color: kMuted, fontSize: 11.5)),
                       const SizedBox(height: 8),
                       TextField(controller: _depTpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة الشحن')),
@@ -383,6 +429,8 @@ class _WaPageState extends State<WaPage> {
                       TextField(controller: _q80Tpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة استهلاك 80٪')),
                       const SizedBox(height: 8),
                       TextField(controller: _q100Tpl, maxLines: 3, decoration: const InputDecoration(labelText: 'رسالة استهلاك 100٪')),
+                      const SizedBox(height: 8),
+                      TextField(controller: _debtTpl, maxLines: 4, decoration: const InputDecoration(labelText: 'رسالة تذكير السداد ({due} = المبلغ المستحق)')),
                     ]),
                   ),
                   Row(children: [
