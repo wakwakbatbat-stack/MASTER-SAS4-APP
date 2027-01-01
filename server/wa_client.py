@@ -10,7 +10,7 @@ WA_KEYS = (
     "wa_enabled", "wa_url", "wa_key", "wa_company", "wa_country", "wa_number",
     "wa_on_deposit", "wa_on_addon", "wa_on_expiry", "wa_on_quota", "wa_on_debt",
     "wa_tpl_deposit", "wa_tpl_addon", "wa_tpl_renew", "wa_tpl_expiry", "wa_tpl_q80", "wa_tpl_q100", "wa_tpl_debt",
-    "wa_expiry_days", "wa_expiry_hour", "wa_debt_hour", "wa_debt_min", "wa_min_delay", "wa_state",
+    "wa_expiry_days", "wa_expiry_hour", "wa_debt_hour", "wa_min_delay", "wa_state",
 )
 
 DEFAULTS = {
@@ -28,7 +28,6 @@ DEFAULTS = {
     "wa_expiry_days": "3",
     "wa_expiry_hour": "11",
     "wa_debt_hour": "11",
-    "wa_debt_min": "1",
     "wa_min_delay": "4",
     "wa_tpl_deposit": "أهلاً {name} 👋\nتم إضافة {amount} {cur} لرصيدك في {company}.\nرصيدك الحالي: {balance} {cur}.",
     "wa_tpl_addon": "تم تفعيل باقة {addon} ✅\nصالحة حتى {expiry}.\n{company}",

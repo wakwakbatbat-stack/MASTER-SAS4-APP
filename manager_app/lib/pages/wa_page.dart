@@ -29,7 +29,6 @@ class _WaPageState extends State<WaPage> {
   final _q80Tpl = TextEditingController();
   final _q100Tpl = TextEditingController();
   final _debtTpl = TextEditingController();
-  final _debtMin = TextEditingController(text: '1');
   bool _enabled = false, _onDep = true, _onAdd = true, _onExp = true, _onQuota = true, _onDebt = false;
   int _expDays = 3, _expHour = 11, _debtHour = 11;
 
@@ -60,7 +59,6 @@ class _WaPageState extends State<WaPage> {
         _expDays = (s['expiry_days'] ?? 3) as int;
         _expHour = (s['expiry_hour'] ?? 11) as int;
         _debtHour = (s['debt_hour'] ?? 11) as int;
-        _debtMin.text = '${s['debt_min'] ?? 1}';
         _company.text = (s['company'] ?? '').toString();
         _number.text = (s['number'] ?? '').toString();
         _pairCode = (r['status'] is Map) ? (r['status']['pairCode'] as String?) : _pairCode;
@@ -94,7 +92,6 @@ class _WaPageState extends State<WaPage> {
         'expiry_days': _expDays,
         'expiry_hour': _expHour,
         'debt_hour': _debtHour,
-        'debt_min': double.tryParse(_debtMin.text.trim()) ?? 1,
         'tpl_deposit': _depTpl.text,
         'tpl_addon': _addTpl.text,
         'tpl_renew': _renewTpl.text,
@@ -378,36 +375,20 @@ class _WaPageState extends State<WaPage> {
                         value: _onDebt,
                         onChanged: (v) => setState(() => _onDebt = v),
                         title: const Text('تذكير السداد (رصيد سالب / مديونية)'),
-                        subtitle: const Text('تذكير يومي مهذّب للعميل اللي عليه مستحقات، لحد ما يسدّد',
+                        subtitle: const Text('لأي رصيد سالب أو مديونية مهما كان المبلغ — تذكير يومي مهذّب لحد ما يسدّد',
                             style: TextStyle(fontSize: 11.5)),
                       ),
                       if (_onDebt)
-                        Row(children: [
-                          Expanded(
-                            child: Row(children: [
-                              const Text('أقل مبلغ'),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 70,
-                                child: TextField(
-                                  controller: _debtMin,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: const InputDecoration(isDense: true, suffixText: 'ج.م'),
-                                ),
-                              ),
-                            ]),
+                        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                          const Text('الساعة'),
+                          const SizedBox(width: 8),
+                          DropdownButton<int>(
+                            value: _debtHour,
+                            items: List.generate(24, (h) => h)
+                                .map((h) => DropdownMenuItem(value: h, child: Text('$h:00')))
+                                .toList(),
+                            onChanged: (v) => setState(() => _debtHour = v ?? 11),
                           ),
-                          Row(children: [
-                            const Text('الساعة'),
-                            const SizedBox(width: 8),
-                            DropdownButton<int>(
-                              value: _debtHour,
-                              items: List.generate(24, (h) => h)
-                                  .map((h) => DropdownMenuItem(value: h, child: Text('$h:00')))
-                                  .toList(),
-                              onChanged: (v) => setState(() => _debtHour = v ?? 11),
-                            ),
-                          ]),
                         ]),
                     ]),
                   ),

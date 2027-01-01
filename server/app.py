@@ -5720,7 +5720,6 @@ def _wa_scan(cfg):
     exp_hour = int(float(cfg.get("wa_expiry_hour") or 11))
     exp_due = do_exp and nowc.hour >= exp_hour  # تنبيه الانتهاء مرة واحدة في اليوم بعد الساعة
     debt_hour = int(float(cfg.get("wa_debt_hour") or 11))
-    debt_min = abs(_num(cfg.get("wa_debt_min")) or 0)
     debt_due = do_debt and nowc.hour >= debt_hour   # تذكير السداد مرة واحدة في اليوم بعد الساعة
     st = _wa_state()
     exp_sent = st.get("exp_sent") or {}
@@ -5808,7 +5807,7 @@ def _wa_scan(cfg):
                 except Exception:  # noqa: BLE001
                     debt_amt = 0.0
             due = round(neg_bal + debt_amt, 2)
-            if due >= max(debt_min, 0.01):
+            if due > 0.005:   # أي رصيد سالب أو أي مديونية مهما كان المبلغ (مفيش حد أدنى)
                 _wa_fire(phone, wa_client.render(
                     cfg.get("wa_tpl_debt"), name=name,
                     due="%g" % due, debt="%g" % debt_amt, balance="%g" % (bal if bal is not None else 0),
@@ -5859,7 +5858,6 @@ def _wa_view():
             "expiry_days": int(float(cfg.get("wa_expiry_days") or 3)),
             "expiry_hour": int(float(cfg.get("wa_expiry_hour") or 11)),
             "debt_hour": int(float(cfg.get("wa_debt_hour") or 11)),
-            "debt_min": _num(cfg.get("wa_debt_min")) or 0,
             "tpl_deposit": cfg.get("wa_tpl_deposit") or "",
             "tpl_addon": cfg.get("wa_tpl_addon") or "",
             "tpl_renew": cfg.get("wa_tpl_renew") or "",
@@ -5888,7 +5886,6 @@ class WASettingsIn(BaseModel):
     expiry_days: Optional[int] = None
     expiry_hour: Optional[int] = None
     debt_hour: Optional[int] = None
-    debt_min: Optional[float] = None
     tpl_deposit: Optional[str] = None
     tpl_addon: Optional[str] = None
     tpl_renew: Optional[str] = None
@@ -5934,8 +5931,6 @@ def manager_wa_set(body: WASettingsIn):
         m["wa_expiry_hour"] = str(max(0, min(23, body.expiry_hour)))
     if body.debt_hour is not None:
         m["wa_debt_hour"] = str(max(0, min(23, body.debt_hour)))
-    if body.debt_min is not None:
-        m["wa_debt_min"] = "%g" % max(0.0, float(body.debt_min))
     if body.tpl_deposit is not None:
         m["wa_tpl_deposit"] = body.tpl_deposit
     if body.tpl_addon is not None:

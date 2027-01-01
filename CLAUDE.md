@@ -198,9 +198,10 @@ pay-by-saved-card dialog, Telegram/e-mail settings). `api.dart`: note PUT/PATCH 
   - **debt/payment reminder (owner asked 2027-01-01)** — `wa_on_debt` (default **off**), once/day after `wa_debt_hour`
     (dedup `debt_sent`, reset daily → repeats every day until paid). Covers **two separate ledgers**: negative balance
     (`balance < 0`, from the list) **and** recorded debt (`debt_days > 0` → fetch `user/debt/{uid}` **only for those
-    users**, not all). `due = abs(neg balance) + debt amount`; sends only if `due ≥ wa_debt_min` (default 1). Template
-    `wa_tpl_debt` (vars add `{due}` and `{debt}`). Stops automatically once balance/debt clear. Manager app wa_page:
-    toggle «تذكير السداد» + min-amount field + hour + editable template.
+    users**, not all). `due = abs(neg balance) + debt amount`; sends when **`due > 0`** — i.e. ANY negative balance or
+    ANY debt, **no minimum** (owner 2027-01-01: reminded even a -0.5 balance; a small *positive* balance under 1 EGP with
+    no debt is NOT reminded). Template `wa_tpl_debt` (vars add `{due}` and `{debt}`). Stops automatically once
+    balance/debt clear. Manager app wa_page: toggle «تذكير السداد» + hour + editable template (min-amount field removed).
   Quota % reuses the app's own math: `available_traffic` (remaining bytes from the user list) ÷ `_profile_limit_bytes`
   (unlimited profiles limit=0 → skipped). No guessing — same fields the client app uses in `/api/my/usage-alerts`.
   Manager API: `GET/PUT /api/manager/wa`, `POST /api/manager/wa/test`.
